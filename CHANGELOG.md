@@ -80,6 +80,22 @@
   チャンネルごとの最大の差で判定するように直し、直す前の版で落ちるテストを足した。直した版は、スマホ幅のトップで `sizes="auto"` により選ばれる画像が変わった竹輪タイルだけを、
   変更による差として示した。/shop/ と商品詳細の文字（「〜」の周り）の数ピクセルの差は、変更前を 2 回測っても同じ場所に出る、測るたびのぶれだった。
   そこで、画像と重ならない小さな差に注記を付け、手順書に同じ状態を 2 回測って見分ける手順を足した
+- `review-loop`: `scripts/mutate-batch.py` を追加。変異の一覧（JSON）を受け取り、1 件ごとに `mutate-check.sh` を呼ぶ（復元・復元の検証・no-op の拒否・判定はそのまま）。
+  OLD・NEW は一時ファイル経由の `--replace-file` で渡すので、複数行でもシェルの引用符に悩まない。各件は `replace`（[OLD, NEW]）か `delete_matching`（Python の正規表現）で、
+  `name`・`file`・`test_cmd`・`expect`・`only`・`allow_errors`・`failure_line`・`allow_dirty` はトップに書けば全件の既定になる（`only` は `expect` が無ければ JSON の誤りとして断る。`mutate-check.sh` が断るため）。
+  OLD がファイルに 0 回（古くなった件）・2 回以上（`mutate-check.sh` は最初の 1 か所だけ変える）の件は ERROR にして、残りの件は続ける。
+  1 件ごとにファイルを件の前の控えとバイト単位で比べ、違えば書き戻して止まる。Ctrl-C は子の trap に任せて待ち、走っている件が戻してから exit 130 で止まる
+  （`subprocess.run` は KeyboardInterrupt で子を殺し、変異が残る）。1 件ごとに CAUGHT・NOT CAUGHT・ERROR の 1 行、最後に件数と捕まらなかった件の名前を出す。
+  終了コード: 0 全件 CAUGHT / 1 捕まらない件あり / 2 ERROR の件・書き戻し・JSON の誤り（1 より優先）/ 130 Ctrl-C。`--dry-run`（全件がまだ当たるか）・`--verbose`。
+  シナリオテスト 52 件（`scripts/test-mutate-batch.sh`。使い捨てのリポジトリと偽のランナーで、本物の `mutate-check.sh` を呼ぶ。
+  書き戻しと回と回の間の Ctrl-C は偽の `mutate-check.sh` で、Ctrl-C はプロセスグループへの SIGINT で確かめる）。Python 3.9・3.14 で通る。
+  本体の 23 か所（古い OLD・あいまいな OLD・書き戻し・シグナル・ERROR の優先・`--dry-run`・判定の行・未知のキー・既定の引き継ぎ・複数行の OLD・`only` と `expect` など）は、
+  このスクリプト自身で壊して、どれも `test-mutate-batch.sh` が落ちることを確かめた（各件に `expect` は付けていないので、どのテストが落ちたかまでは見ていない。
+  初めに残った 2 か所〔回と回の間の Ctrl-C、複数行の OLD の 2 行目以降〕はテストを足した）。
+  `SKILL.md` の「ミューテーション検証」に使い方を足した。`mutate-check.sh` は変えていない。
+  受け入れの確認: jp4wc-pro の `trunk` で、PR #120 の G1〜G3 の変異 15 個（手書きのループで確かめたもの）を流し、15 個とも CAUGHT、作業ツリーはきれいなまま。
+  背景: jp4wc-pro PR #120 で、変異をまとめて試す使い捨ての Python のループを 6 回書いた。うち 2 回は、古くなった 1 件の `assert` で止まって後ろの件が走らなかった
+  （post-merge の手順 6 で提案し、ユーザーの指示で実装）。
 - `wp-i18n`: `scripts/po-remove-entry.py` を追加（1.2.0）。`po-add-entry.py` と対になるスクリプトで、コードを消した PR でその文字列を `.pot` と各 `.po` から手で消し、`.mo` を作り直す。
   文字列がまだ使われていれば消さない。PHP の gettext 呼び出しは `git grep` で探す（`vendor/`・`node_modules/`・`test(s)/` を除くのは `make-pot` と同じ）。
   PHP の行でない参照（ビルドした JS・`block.json`・プラグインヘッダー）は、参照先のファイルに文字列が残っていないかを見る（JSON のエスケープも見る）。
