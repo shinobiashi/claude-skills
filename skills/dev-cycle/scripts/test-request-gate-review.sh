@@ -70,6 +70,8 @@ EOS
 #                          workflow) | dynamic (only the dynamic Copilot workflow, as in a repository with no CI)
 #                          | error (gh prints the API's error JSON and exits 1)
 #   FAKE_REVIEWS_AT        time: Copilot and Codex reviews of FAKE_HEAD exist from the start, submitted then
+#   FAKE_REVIEWS_FAIL_FROM nth reviews probe from which gh prints an error that is not JSON and exits 1
+#                          (a transient failure: the probe reads it as 0)
 #   FAKE_REVIEWS_BEFORE_T  1: Copilot and Codex reviews of FAKE_HEAD exist, submitted before T
 #                          (the previous round's reviews when a round is asked again on the same head)
 #   FAKE_HEAD_MOVES_TO     sha: from the 2nd `gh pr view` on, the PR head is this (a push during the wait,
@@ -171,6 +173,10 @@ case "$1 $2" in
 				fi ;;
 			*/reviews)
 				n="$(count reviews)"
+				if [ -n "${FAKE_REVIEWS_FAIL_FROM:-}" ] && [ "$n" -ge "$FAKE_REVIEWS_FAIL_FROM" ]; then
+					echo "error connecting to api.github.com"
+					exit 1
+				fi
 				items=""
 				[ -n "${FAKE_COPILOT_STALE:-}" ] && items="{\"user\":{\"login\":\"copilot-pull-request-reviewer[bot]\"},\"commit_id\":\"$FAKE_COPILOT_STALE\",\"submitted_at\":\"$(now)\"}"
 				if [ -n "${FAKE_COPILOT_AFTER:-}" ] && [ "$n" -ge "$FAKE_COPILOT_AFTER" ]; then
@@ -411,6 +417,26 @@ FAKE_COPILOT_AFTER=1 FAKE_CODEX_AFTER=12 run 5 --wait-only --timeout 900
 check "Copilot first, Codex 5 polls later: exit 0" rc_is 0
 check "the time waiting for Codex counts towards the window (5 polls, not 10)" call_count "sleep 60" 5
 check "no settle wait left once Codex answered" hasnt "every bot has responded; waiting"
+
+echo "== A probe fails after the bots answered, past the deadline (jp4wc-pro PR #98 G1): the responses are kept"
+FAKE_COPILOT_AFTER=1 FAKE_REVIEWS_FAIL_FROM=2 run 5 --wait-only --copilot-only --timeout 0
+check "Copilot: exit 0" rc_is 0
+check "Copilot: the failed probes are reported" has "probe failed"
+check "Copilot: no timeout" hasnt "timed out waiting"
+check "Copilot: waited the whole settle window (5 x 60s)" call_count "sleep 60" 5
+check "Copilot: COPILOT=responded" has "^COPILOT=responded$"
+check "Copilot: DONE" has "^DONE$"
+
+# Two reviews probes per poll (Copilot, then Codex's review): both answered in the first.
+FAKE_COPILOT_AFTER=1 FAKE_CODEX_AFTER=1 FAKE_REVIEWS_FAIL_FROM=3 run 5 --wait-only --timeout 0
+check "both bots: exit 0" rc_is 0
+check "both bots: no timeout" hasnt "timed out waiting"
+check "both bots: CODEX=responded" has "^CODEX=responded$"
+check "both bots: DONE" has "^DONE$"
+
+FAKE_REVIEWS_FAIL_FROM=1 run 5 --wait-only --copilot-only --timeout 0
+check "no response ever seen: still a timeout (exit 1)" rc_is 1
+check "no response ever seen: COPILOT=timeout" has "^COPILOT=timeout$"
 
 echo "== Copilot already pending before the run (leftover request)"
 FAKE_PENDING_INITIAL=1 FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=30 run 5 --copilot-only --timeout 5

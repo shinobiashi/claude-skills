@@ -774,12 +774,18 @@ while :; do
 		settle_left="$copilot_settle"
 	fi
 
+	# A response once seen is kept: a probe that fails later reports 0
+	# (probe_count), and reading that as "no response" turned a round whose
+	# bots had both answered into a timeout once the deadline had passed
+	# during the --copilot-settle wait (jp4wc-pro PR #98 G1, 2026-11-22).
 	all=1
 	if [ "$want_copilot" -eq 1 ]; then
-		if [ "$c" -ge 1 ]; then copilot_status=responded; else all=0; fi
+		if [ "$c" -ge 1 ]; then copilot_status=responded; fi
+		if [ "$copilot_status" != responded ]; then all=0; fi
 	fi
 	if [ "$want_codex" -eq 1 ]; then
-		if [ "$x" -ge 1 ]; then codex_status=responded; else all=0; fi
+		if [ "$x" -ge 1 ]; then codex_status=responded; fi
+		if [ "$codex_status" != responded ]; then all=0; fi
 	fi
 
 	if [ "$all" -eq 1 ]; then
