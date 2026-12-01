@@ -334,6 +334,7 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `dev-cycle`: `request-gate-review.sh` が、両 bot の応答を見た後の `--copilot-settle` の待ちの間に GitHub への問い合わせが一時的に失敗すると（`probe_count` は失敗を 0 と読む）、その回を「未応答」に戻し、締め切り（`--timeout`）を過ぎていれば「timed out」・exit 1 で抜けていた（最後の行は `COPILOT=responded` / `CODEX=responded` のまま。jp4wc-pro PR #98 G1: マシンのスリープで待ちが締め切りを越えた後、jq の `Invalid numeric literal` が 4 回続いた）。一度見た応答は保持する。ただし `--copilot-settle` の待ちの間に Copilot の問い合わせが失敗した回があれば、同じ HEAD への 2 本目の Copilot レビューを見落としたかもしれないと標準エラー出力に出す（exit 0・`DONE` は変えない。Step 7 の確認ゲートの前に `gate-threads.sh status` を取り直す手順で拾う。review-loop R1-1）。`probe_count` は失敗を 0 と読むままにし、失敗を見分ける `probe_raw` を足した。シナリオテスト 3 場面（10 件。応答の保持の 7 件と警告の 2 件は旧版で落ちる）
 - `release-bump`: `check` が readme.txt の各セクションの語数を見ていなかった。WordPress.org は changelog と FAQ を 5,000 語、それ以外のセクションを
   2,500 語で切って表示し、コミッターだけに見える取り込み警告を出す。Japanized for WooCommerce 3.1.0 は changelog が 5,822 語あり、公開後に
   "The Changelog section is too long and was truncated." の警告が出た。2.9.10 の途中から後ろと「Earlier versions」のリンクは表示されなかった。
