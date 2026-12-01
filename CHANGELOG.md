@@ -90,7 +90,7 @@
   Ctrl-C は子の trap に任せて待ち、走っている件が戻してから exit 130 で止まる（`subprocess.run` は KeyboardInterrupt で子を殺し、変異が残る）。
   Ctrl-C・SIGTERM がこちらにだけ届いたときは、走っている件の判定（CAUGHT・NOT CAUGHT）を残してから止まる。1 件ごとに CAUGHT・NOT CAUGHT・ERROR の 1 行、最後に件数と捕まらなかった件の名前を出す。
   終了コード: 0 全件 CAUGHT / 1 捕まらない件あり / 2 ERROR の件・書き戻し・JSON の誤り（1 より優先）/ 130 Ctrl-C / 143 SIGTERM。`--dry-run`（全件がまだ当たるか）・`--verbose`。
-  シナリオテスト 87 件（`scripts/test-mutate-batch.sh`。使い捨てのリポジトリと偽のランナーで、本物の `mutate-check.sh` を呼ぶ。
+  シナリオテスト 90 件（`scripts/test-mutate-batch.sh`。使い捨てのリポジトリと偽のランナーで、本物の `mutate-check.sh` を呼ぶ。
   書き戻し・書き戻せない場合・回と回の間の Ctrl-C・SIGTERM・`mutate-check.sh` へ渡す引数は偽の `mutate-check.sh` で、Ctrl-C はプロセスグループへの SIGINT で確かめる）。Python 3.9・3.14 で通る。
   本体の 23 か所（古い OLD・あいまいな OLD・書き戻し・シグナル・ERROR の優先・`--dry-run`・判定の行・未知のキー・既定の引き継ぎ・複数行の OLD・`only` と `expect` など）は、
   このスクリプト自身で壊して、どれも `test-mutate-batch.sh` が落ちることを確かめた（各件に `expect` は付けていないので、どのテストが落ちたかまでは見ていない。

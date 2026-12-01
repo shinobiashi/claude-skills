@@ -71,6 +71,7 @@ while [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
 exit 0
 EOF
 # A stand-in for mutate-check.sh that mutates the file and never restores it.
+# Its output is not ASCII: --verbose cannot print it to an ASCII-only stdout.
 cat > leaky-check.sh <<'EOF'
 #!/usr/bin/env bash
 while [ $# -gt 0 ]; do
@@ -81,7 +82,7 @@ while [ $# -gt 0 ]; do
 done
 echo leaked >> leaks.txt
 echo "// mutated" >> "$file"
-echo "CAUGHT: the tests failed with the guard broken."
+echo "CAUGHT: the tests failed with the guard broken — leaked."
 exit 0
 EOF
 # A stand-in for mutate-check.sh that finishes CAUGHT (NOT CAUGHT with
@@ -381,6 +382,15 @@ check "crlf: an OLD that is not there is still stale" "$( [ "$STATUS" -eq 2 ] &&
 write lf.json '{"name": "crlf old", "replace": ["\tif ( empty( $ids ) ) {\r\n\t\treturn array();\r\n\t}\r\n", ""]}'
 OUT="$(batch lf.json)"; STATUS=$?
 check "crlf: an OLD written with \\r\\n applies to an LF file" "$( [ "$STATUS" -eq 0 ] && has 'CAUGHT      crlf old' && clean_tree && echo 0 || echo 1)"
+
+# ---- 19. the batch fails on an entry after mutate-check.sh changed the file
+#      (--verbose cannot print the output to an ASCII-only stdout): the file
+#      is still compared and written back, and the batch stops
+reset; write leak-crash.json "$COVERED" "$BLOCK"
+OUT="$(PYTHONIOENCODING=ascii:strict MUTATE_BATCH_CHECK="$PWD/leaky-check.sh" python3 -B "$SCRIPT" leak-crash.json --verbose 2>&1)"; STATUS=$?
+check "failed entry: the batch failed on it (its output was not printed)" "$(! has '--- capability' && ! has 'Traceback' && echo 0 || echo 1)"
+check "failed entry: the file is still compared and written back" "$(has 'guard.php was not as before "capability" after it ran; wrote back the copy taken before it. Stopping.' && clean_tree && echo 0 || echo 1)"
+check "failed entry: exits 2, no entry after it runs" "$( [ "$STATUS" -eq 2 ] && [ "$(grep -c . leaks.txt)" -eq 1 ] && echo 0 || echo 1 )"
 
 echo
 echo "passed: $PASS, failed: $FAIL"
