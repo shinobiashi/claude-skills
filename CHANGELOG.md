@@ -80,6 +80,32 @@
   チャンネルごとの最大の差で判定するように直し、直す前の版で落ちるテストを足した。直した版は、スマホ幅のトップで `sizes="auto"` により選ばれる画像が変わった竹輪タイルだけを、
   変更による差として示した。/shop/ と商品詳細の文字（「〜」の周り）の数ピクセルの差は、変更前を 2 回測っても同じ場所に出る、測るたびのぶれだった。
   そこで、画像と重ならない小さな差に注記を付け、手順書に同じ状態を 2 回測って見分ける手順を足した
+- `review-loop`: `scripts/mutate-batch.py` を追加。変異の一覧（JSON）を受け取り、1 件ごとに `mutate-check.sh` を呼ぶ（復元・復元の検証・no-op の拒否・判定はそのまま）。
+  OLD・NEW は一時ファイル経由の `--replace-file` で渡すので、複数行でもシェルの引用符に悩まない。各件は `replace`（[OLD, NEW]）か `delete_matching`（Python の正規表現）で、
+  各件には `name`・`file`・`test_cmd`・`expect`・`only`・`allow_errors`・`failure_line`・`allow_dirty` を書ける。トップに書けるのは `file`・`test_cmd`・`failure_line`・`allow_dirty` だけで、
+  全件の既定になる（各件の値が優先。トップの値の型は、全件が上書きしていても確かめる。ほかのキーをトップに書くと JSON の誤りとして断る）。`only` は `expect` が無ければ JSON の誤りとして断る（`mutate-check.sh` が断るため）。
+  OLD がファイルに 0 回（古くなった件）・2 回以上（重なる位置も数える。`mutate-check.sh` は最初の 1 か所だけ変える）の件は ERROR にして、残りの件は続ける。
+  数えるときは `mutate-check.sh` と同じく改行を `\n` にそろえる（CRLF のファイルでも `\n` で書いた OLD が当たる）。JSON の文字列に UTF-8 にできないもの（`\ud800` など）があれば JSON の誤りとして断る。
+  1 件ごとにファイルを件の前の控えとバイト単位で比べ、違えば書き戻して止まる（書き戻せなければそう言って止まる）。このスクリプト自身が 1 件の途中で失敗したときは、比べたうえでその件を ERROR にして続ける。
+  Ctrl-C は子の trap に任せて待ち、走っている件が戻してから exit 130 で止まる（`subprocess.run` は KeyboardInterrupt で子を殺し、変異が残る）。
+  Ctrl-C・SIGTERM がこちらにだけ届いたときは、走っている件の判定（CAUGHT・NOT CAUGHT）を残してから止まる。1 件ごとに CAUGHT・NOT CAUGHT・ERROR の 1 行、最後に件数と捕まらなかった件の名前を出す。
+  ASCII しか出せない出力先でも、日本語の名前や出力はエスケープして出す（例外で止まらない）。
+  終了コード: 0 全件 CAUGHT / 1 捕まらない件あり / 2 ERROR の件・書き戻し・JSON の誤り（1 より優先）/ 130 Ctrl-C / 143 SIGTERM。`--dry-run`（全件がまだ当たるか）・`--verbose`。
+  シナリオテスト 99 件（`scripts/test-mutate-batch.sh`。使い捨てのリポジトリと偽のランナーで、本物の `mutate-check.sh` を呼ぶ。
+  書き戻し・書き戻せない場合・回と回の間の Ctrl-C・SIGTERM・`mutate-check.sh` へ渡す引数は偽の `mutate-check.sh` で、Ctrl-C はプロセスグループへの SIGINT で確かめる）。Python 3.9・3.14 で通る。
+  本体の 23 か所（古い OLD・あいまいな OLD・書き戻し・シグナル・ERROR の優先・`--dry-run`・判定の行・未知のキー・既定の引き継ぎ・複数行の OLD・`only` と `expect` など）は、
+  このスクリプト自身で壊して、どれも `test-mutate-batch.sh` が落ちることを確かめた（各件に `expect` は付けていないので、どのテストが落ちたかまでは見ていない。
+  初めに残った 2 か所〔回と回の間の Ctrl-C、複数行の OLD の 2 行目以降〕はテストを足した）。
+  レビュー（R1）で、壊しても落ちない所（`mutate-check.sh` の exit 2・引数の受け渡し・各件の値の優先・トップの未知のキー・SIGTERM・型の検査・読めないファイル・書き戻せない場合）と、
+  上の CRLF・UTF-8 にできない文字列・途中の例外・シグナルの後の NOT CAUGHT の不具合が見つかり、直してテストを足した。
+  足したテストが見る 25 か所はこのスクリプト自身で壊し、どれも `expect` に名指ししたテストが落ちることを確かめた。
+  CRLF・UTF-8 にできない文字列・途中の例外・書き戻せない場合・シグナルの後の NOT CAUGHT のテスト 9 件は、直す前の版で落ちることも確かめた（書き戻せないと、直す前は例外で exit 1 になっていた）。
+  Copilot のゲート（G1）で、ASCII の出力先での表示・全件が上書きするトップの既定値の型・重なる OLD の数え方を直し、どれも直す前の版で落ちるテストを足した。
+  G2 で、シグナルハンドラーから出力を外した（書き込みの途中に届くと reentrant call で落ち、走っていた件の判定を失うため。止まる旨は本流から出す）。
+  `SKILL.md` の「ミューテーション検証」に使い方を足した。`mutate-check.sh` は変えていない。
+  受け入れの確認: jp4wc-pro の `trunk` で、PR #120 の G1〜G3 の変異 15 個（手書きのループで確かめたもの）を流し、15 個とも CAUGHT、作業ツリーはきれいなまま。
+  背景: jp4wc-pro PR #120 で、変異をまとめて試す使い捨ての Python のループを 6 回書いた。うち 2 回は、古くなった 1 件の `assert` で止まって後ろの件が走らなかった
+  （post-merge の手順 6 で提案し、ユーザーの指示で実装）。
 - `wp-i18n`: `scripts/po-remove-entry.py` を追加（1.2.0）。`po-add-entry.py` と対になるスクリプトで、コードを消した PR でその文字列を `.pot` と各 `.po` から手で消し、`.mo` を作り直す。
   文字列がまだ使われていれば消さない。PHP の gettext 呼び出しは `git grep` で探す（`vendor/`・`node_modules/`・`test(s)/` を除くのは `make-pot` と同じ）。
   PHP の行でない参照（ビルドした JS・`block.json`・プラグインヘッダー）は、参照先のファイルに文字列が残っていないかを見る（JSON のエスケープも見る）。
@@ -103,6 +129,40 @@
   コードを削除前（8997804）に戻すと、`esc_html_e()` の行を名指しして拒否する。
   2 つのテストの SC2046・SC2319（`check "…" $(…; echo $?)` の書き方による警告）は、ファイルの先頭で理由を書いて無効にし、`shellcheck -x skills/wp-i18n/scripts/*.sh` が通るようにした。
   背景: JP4WC の #280 と #348 で、同じ手作業（`.pot`・`.po` から手で消す → `msgfmt` → `msgunfmt` で前後を比べる）を繰り返した（post-merge の手順 6 で提案し、ユーザーの指示で実装）。
+- `jetpack-boost-css-check`: 新規。Jetpack Boost をローカルで有効にせずに、本番で Boost が出す CSS の並びを確かめる。
+  `scripts/render.php` は WP-CLI の `eval` で WordPress の中で動き（Studio の WP-CLI はサイトの外のファイルを読めないので `eval-file` は使わない）、
+  無効な Boost の autoloader と minify のヘルパーを読み込み、`$wp_styles` を `Concatenate_CSS` に差し替え、`Display_Critical_CSS` の非同期化と
+  Critical CSS の出力を Boost と同じフックに掛けてから、指定したページを `template-loader.php` で描画する。プラグインが無効だと無い `jetpack_boost_ds_get()` は、
+  除外リスト（`--css-excludes`、既定は Boost の既定値）だけを返す代わりの関数で補う。Boost は連結のパスを option に書き、
+  読み込んだ Boost の Jetpack autoloader は WordPress の `shutdown` アクションで、無効な Boost を含むプラグインのパスを transient に書く。
+  そのため、Boost を読み込んでからプロセスの終わりまでを 1 つのトランザクションにまとめ、`shutdown` アクションより後に動く PHP の shutdown 関数で巻き戻す
+  （描画の直後に巻き戻すと、autoloader の書き込みがコミットされた。MySQL の DDL など、巻き戻せないものは SKILL.md の「再現しないもの」に書いた）。
+  リダイレクト・`exit`・致命的なエラーは shutdown で拾って exit 2 にし（リダイレクトは行き先を、`exit`・致命的なエラーは PHP のエラーと出力の最後を表示する。
+  WordPress が途中までのページを先に出すので、エラーの印は改行してから出す）、Boost が有効なサイトでは描画しない。
+  `START TRANSACTION` が失敗したら `shutdown` アクションを外して（何も書かない）Boost を読み込まずに、`ROLLBACK` が失敗したら（ページの後でも）エラーにする。`run.sh` はページの後で WP-CLI が失敗した
+  （0 以外で終わった）ときもページを使わずに exit 2 にし、ページの外の出力を表示する。Critical CSS は、`Display_Critical_CSS::HEAD_PRIORITY` があればその優先度で、
+  無ければ Boost 4.7 と同じ 0 で `wp_head` に掛ける（4.7 の `Critical_CSS`・`Cloud_CSS` は 0、新しい版は定数で 7）。
+  描画中にテーマやプラグインが開いたままにした出力バッファー（HTML のフィルターなど）は、ページを取り出す前に自分のバッファーへ流し込む。
+  `--path` には同じサイト（ホストとポートが同じ。スキームは問わない）の URL も渡せ（パスとクエリにする。別のサイトは exit 2）、リダイレクトのエラーは行き先を描画するための `--path` を表示する。
+  `scripts/run.sh` が入口で、設定は base64 の JSON で渡し（引用符で壊れない）、HTML を取り出して `scripts/head-report.py` に渡す。
+  `head-report.py` は `<link rel=stylesheet>`・`<style>` を文書の順に、場所・`<noscript>`・`async`（`media="not all"` と `data-media`）・`concat`
+  （`/_jb_static/`・`/boost-cache/static/`）の印つきで並べ、`--present`・`--absent`・`--after A:B`（B は A より後）・`--async`・`--not-async` を判定する（id はワイルドカード可）。
+  exit 0 合格 / 1 不合格 / 2 描画できない。
+  背景: anchor-base-ec PR #13 でテーマの CSS を `<link>` から `<style>` に変えたとき、本番の DB の複製で Jetpack を有効にできない（Identity Crisis）ので、
+  同じ処理を `studio wp eval` に手で書いて確かめた（ユーザー指示でスキル化）。
+  検証: Studio（Boost 4.7.0・WordPress 7.1.5・SQLite）の anchor-base-ec で、トップ・ショップ・`--no-critical`・`--no-concat`・`--css-excludes`・
+  リダイレクト（空のカートのチェックアウト）・404 を描画し、連結のパスの option が増えないこと（巻き戻し）を確かめた。MySQL（wp-env）と Boost 4.8 以降は未検証。
+  `shutdown` アクションの書き込みの巻き戻しとエラーの表示は、スタブ（`test-render.sh`）でだけ確かめた（実際のサイトでは未確認）。
+  シナリオテスト 161 件（`test-head-report.sh` 41・`test-run.sh` 52・`test-render.sh` 68）。`test-head-report.sh` と `test-run.sh` は偽の WP-CLI と HTML の雛形で動く。
+  `test-render.sh` は `render.php` を実際に動かす（`run.sh` が作るコードを偽の WP-CLI が php で実行し、偽の `$wpdb` が SQL を順に記録する。
+  WordPress のフックと `shutdown` アクション・テンプレート・Boost はスタブ。php が無ければ飛ばす）。トランザクションが描画より前に始まり、
+  `shutdown` アクションの書き込みより後に巻き戻ること（成功・リダイレクト・`exit`・致命的なエラー・クラスの無い Boost）、Boost が有効・無いときはトランザクションを始めず描画もしないこと、
+  `START TRANSACTION`・`ROLLBACK` の失敗、`shutdown` アクションでの致命的なエラー、Critical CSS の優先度（定数の有無）、開いたままの出力バッファー、URL の `--path`・リダイレクトの `--path` の表示、
+  除外リストの代わりの関数、リクエストの組み立て、エラーの印が行の頭に出ることを確かめる。
+  `<noscript>` の扱い・非同期の判定（`media="not all"` と `data-media` のそれぞれ）・`--after` の比べ方（最後の A と最初の B）・`--not-async` の `<noscript>` の写し・
+  エラーの表示・終わりの印の確認・`<?php` の除去・除外リストの既定・`--cwd`・404 の警告、`render.php` の 28 か所（`START TRANSACTION`・`ROLLBACK` の削除、
+  描画の直後の巻き戻し、Boost が有効かの確認の削除、autoloader の読み込みより後の `START TRANSACTION`、エラーの前の改行、`START TRANSACTION`・`ROLLBACK` の結果の
+  見落とし（`false` と 0 の取り違えを含む）、優先度の決め打ちなど）、`run.sh` の 11 か所（エラーの表示 10・`--help` 1）は、壊すと名指しのテストが落ちることを確かめた
 - `dependabot-batch`: 新規。Dependabot の PR をまとめて捌く。CI の色だけでは判断できないところ（緑のまま検出力が落ちる、赤でも更新が原因ではない、
   最初の失敗の先が見えない、人が手を入れた PR は Dependabot がリベースしない）に答えてから、マージの順番を渡す。リポジトリ固有の知識は持たず、
   各リポジトリの `docs/`・`CLAUDE.md`・`.github/dependabot.yml` のコメントを読む。`scripts/inventory.py` が `gh pr checks` に出ない情報（再実行で緑に
@@ -357,6 +417,7 @@
   手順 3 の PHPCS の除外を、アンカー付きの `/tools/mu-plugins/[^/]+\.php$` に直した（`exclude-pattern` は絶対パスへの正規表現で、アンカーが無いと
   パスに `/tools/mu-plugins/` を含む場所の clone で本体全体の検査が外れる。wcpdf-jp-v1 の review-loop R1-1）。接頭辞を検査する製品向けに
   `PrefixAllGlobals.NonPrefixedClassFound` の除外も書いた。jp4wc-pro の `phpcs.xml` はまだアンカーが無い
+- `dev-cycle`: `request-gate-review.sh` が、両 bot の応答を見た後の `--copilot-settle` の待ちの間に GitHub への問い合わせが一時的に失敗すると（`probe_count` は失敗を 0 と読む）、その回を「未応答」に戻し、締め切り（`--timeout`）を過ぎていれば「timed out」・exit 1 で抜けていた（最後の行は `COPILOT=responded` / `CODEX=responded` のまま。jp4wc-pro PR #98 G1: マシンのスリープで待ちが締め切りを越えた後、jq の `Invalid numeric literal` が 4 回続いた）。一度見た応答は保持する。ただし `--copilot-settle` の待ちの間に Copilot の問い合わせが失敗した回があれば、同じ HEAD への 2 本目の Copilot レビューを見落としたかもしれないと標準エラー出力に出す（exit 0・`DONE` は変えない。Step 7 の確認ゲートの前に `gate-threads.sh status` を取り直す手順で拾う。review-loop R1-1）。`probe_count` は失敗を 0 と読むままにし、失敗を見分ける `probe_raw` を足した。シナリオテスト 3 場面（10 件。応答の保持の 7 件と警告の 2 件は旧版で落ちる）
 - `release-bump`: `check` が readme.txt の各セクションの語数を見ていなかった。WordPress.org は changelog と FAQ を 5,000 語、それ以外のセクションを
   2,500 語で切って表示し、コミッターだけに見える取り込み警告を出す。Japanized for WooCommerce 3.1.0 は changelog が 5,822 語あり、公開後に
   "The Changelog section is too long and was truncated." の警告が出た。2.9.10 の途中から後ろと「Earlier versions」のリンクは表示されなかった。

@@ -475,19 +475,27 @@ CODEX_SUMMARY_MARK='<!-- codex-pull-request-review-summary -->'
 # Array pages (timeline, reviews, comments) are flattened into one list of
 # items; object pages (`requested_reviewers` returns `{users, teams}`) are
 # kept whole, so the expression sees `.[]` as either one item or one page
-# object. Prints 0 after reporting a transient failure, so a single bad
-# request never aborts the poll.
-probe_count() {
+# object. Prints F after reporting a transient failure, so a single bad
+# request never aborts the poll and a caller that must tell a failure from
+# "none yet" can (the settle wait below); probe_count reads F as 0.
+probe_raw() {
 	local out rc=0
 	out="$(gh api --paginate "$1" 2>&1 | jq -s "[.[] | if type == \"array\" then .[] else . end] | $2" 2>&1)" || rc=$?
 	case "$out" in
 		''|*[!0-9]*)
 			echo "request-gate-review: probe failed (exit $rc): $out" >&2
-			echo 0
+			echo F
 			return 0
 			;;
 	esac
 	printf '%s' "$out"
+}
+
+probe_count() {
+	local n
+	n="$(probe_raw "$@")"
+	[ "$n" = F ] && n=0
+	printf '%s' "$n"
 }
 
 # `<status>@<commit>` from Codex's summary comment, read off its table row
@@ -738,6 +746,9 @@ codex_summary=none
 copilot_seen=0
 settle_left=0
 settle_said=0
+# Copilot probes that failed during the settle window: a second review may
+# have arrived unseen, so the end of the wait says so (jp4wc-pro PR #98 G1).
+settle_failed=0
 deadline=$((SECONDS + timeout))
 while :; do
 	c=-
@@ -755,7 +766,11 @@ while :; do
 	# with no commit, and its 👍 a reaction, so both are matched by time (T,
 	# inclusive) instead. The summary comment is left out (see header).
 	if [ "$want_copilot" -eq 1 ]; then
-		c="$(probe_count "repos/$slug/pulls/$pr/reviews" "[.[] | select(((.user // {}) | $COPILOT) and .commit_id == \"$head_sha\" and (.submitted_at // \"\") >= \"$T\")] | length")"
+		c="$(probe_raw "repos/$slug/pulls/$pr/reviews" "[.[] | select(((.user // {}) | $COPILOT) and .commit_id == \"$head_sha\" and (.submitted_at // \"\") >= \"$T\")] | length")"
+		if [ "$c" = F ]; then
+			c=0
+			[ "$copilot_status" = responded ] && settle_failed=$((settle_failed + 1))
+		fi
 	fi
 	summary_note=""
 	if [ "$want_codex" -eq 1 ]; then
@@ -774,16 +789,25 @@ while :; do
 		settle_left="$copilot_settle"
 	fi
 
+	# A response once seen is kept: a probe that fails later reports 0
+	# (probe_count), and reading that as "no response" turned a round whose
+	# bots had both answered into a timeout once the deadline had passed
+	# during the --copilot-settle wait (jp4wc-pro PR #98 G1, 2026-11-22).
 	all=1
 	if [ "$want_copilot" -eq 1 ]; then
-		if [ "$c" -ge 1 ]; then copilot_status=responded; else all=0; fi
+		if [ "$c" -ge 1 ]; then copilot_status=responded; fi
+		if [ "$copilot_status" != responded ]; then all=0; fi
 	fi
 	if [ "$want_codex" -eq 1 ]; then
-		if [ "$x" -ge 1 ]; then codex_status=responded; else all=0; fi
+		if [ "$x" -ge 1 ]; then codex_status=responded; fi
+		if [ "$codex_status" != responded ]; then all=0; fi
 	fi
 
 	if [ "$all" -eq 1 ]; then
-		[ "$settle_left" -le 0 ] && finish "$(exit_code_for 0)"
+		if [ "$settle_left" -le 0 ]; then
+			[ "$settle_failed" -gt 0 ] && echo "request-gate-review: $settle_failed Copilot probe(s) failed during the --copilot-settle wait, so a second Copilot review of ${head_sha:0:7} may have been missed — take gate-threads.sh status again before acting on this round" >&2
+			finish "$(exit_code_for 0)"
+		fi
 		if [ "$settle_said" -eq 0 ]; then
 			echo "request-gate-review: every bot has responded; waiting ${settle_left}s more in case Copilot reviews ${head_sha:0:7} again (--copilot-settle)"
 			settle_said=1

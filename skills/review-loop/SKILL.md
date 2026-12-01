@@ -211,7 +211,7 @@ S=<Base directory for this skill>/scripts/snapshot.sh
      (`git stash`/`checkout` で戻さない。未コミット差分を巻き込むため)。テストコマンドは CLAUDE.md の品質チェックに従う
      (実績: PR #61 で R1-1「トートロジーのテスト」の解消を、分岐に 1 行足して当該テストが失敗することで確認できた)。
      独立サブエージェントに検証を渡す場合は、この手順と「実測後に元へ戻す」ことをプロンプトで明示する
-   - **この手順は手書きせず、同梱の `scripts/mutate-check.sh` を使う**(次節)
+   - **この手順は手書きせず、同梱の `scripts/mutate-check.sh` を使う**(次節。何個もまとめて試すときは `scripts/mutate-batch.py`)
 2. R1 の修正によって**新たに混入した**問題のみ、新規指摘として [R2-連番] で報告する
    (新規 Medium が見つかった場合、その場で簡単に直せるなら修正してよい。無理に修正せず
    backlog へ送ってもよい。いずれも収束判定には影響しない — 影響するのは新規 Critical/High のみ)
@@ -304,6 +304,49 @@ null の参照や型エラーは、ガードを外して正当に起きるので
 
 `bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（60件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
+
+### 何個もまとめて試す（`scripts/mutate-batch.py`）
+
+ラウンドの修正のガードを何個も確かめるときは、変異の一覧を JSON に書いて `mutate-batch.py` に渡す。1 件ごとに
+`mutate-check.sh` を呼ぶので、復元・復元の検証・no-op の拒否・判定はそのまま効く。手書きの Python のループには戻さない。
+
+```bash
+B=<Base directory for this skill>/scripts/mutate-batch.py
+
+cat > /path/to/scratchpad/r2.json <<'EOF'
+{
+  "file": "includes/class-foo.php",
+  "test_cmd": "composer test -- --filter Test_Foo",
+  "mutations": [
+    {"name": "R1-1 権限の確認", "replace": ["current_user_can( 'edit_post', $id )", "true"], "expect": "test_denies_others"},
+    {"name": "R1-2 フィルターの登録", "delete_matching": "add_filter\\( 'foo_bar'"},
+    {"name": "R1-3 空のときの早期 return", "replace": ["\tif ( empty( $ids ) ) {\n\t\treturn array();\n\t}\n", ""],
+     "expect": "test_empty_ids", "only": true}
+  ]
+}
+EOF
+python3 -B "$B" /path/to/scratchpad/r2.json             # 1 件ごとに CAUGHT / NOT CAUGHT / ERROR の 1 行
+python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当たるか（テストは走らせない）
+```
+
+- 各件は `"replace": [OLD, NEW]`（文字どおり。複数行でよい。一時ファイル経由の `--replace-file` で渡すので、シェルの引用符に悩まない）か、
+  `"delete_matching": "<Python の正規表現>"` のどちらか 1 つ。各件には `name`・`file`・`test_cmd`・`expect`・`only`・`allow_errors`・
+  `failure_line`・`allow_dirty` を書ける。トップに書けるのは `file`・`test_cmd`・`failure_line`・`allow_dirty` だけで、全件の既定になる（各件に書いた値が優先。型の誤りは、全件が上書きしていても断る）。
+  ほかのキー（`expect`・`only` など）をトップに書くと JSON の誤りとして断る。`only` は `expect` と一緒に（無ければ JSON の誤りとして断る）。JSON は scratchpad に置く（リポジトリに置くと未追跡のファイルになる）
+- **OLD はファイルの中にちょうど 1 回**（重なる位置も数える。`aa` は `aaa` の中に 2 回）。0 回（古くなった件）と 2 回以上（`mutate-check.sh` は最初の 1 か所だけを変えるので、ガードと違う所を壊しうる）は
+  ERROR にして、残りの件は続ける。手書きのループは `assert` で止まり、後ろの件が走らないまま終わっていた。
+  数えるときは `mutate-check.sh` と同じく改行を `\n` にそろえるので、`\n` で書いた複数行の OLD は CRLF のファイルにも当たる
+- 1 件ごとに、ファイルが件の前と 1 バイトも違わないかを自分の控えで比べる。違えば（強制終了など）控えから書き戻して止まる。
+  このスクリプト自身が 1 件の途中で失敗したときも、その件を ERROR にして（比べるのは省かない）残りの件を続ける
+- Ctrl-C は端末から `mutate-check.sh` にも届き、その trap が戻す。こちらは待つだけで、走っている件が戻してから止まる
+  （`subprocess.run` だと KeyboardInterrupt で子を殺し、変異が残る）。Ctrl-C・SIGTERM がこちらにだけ届いたときは、走っている件を最後まで待ち、
+  その判定（CAUGHT・NOT CAUGHT）を残してから止まる
+- 最後に件数と、捕まらなかった件の名前を出す。ほかのガードが同じ場面を守っている二重の守りもここに出るので、穴かどうかは読む人が決める。
+  ASCII しか出せない出力先では、日本語の名前や出力をエスケープして出す（例外で止まらない）
+- 終了コード: `0` 全件 CAUGHT（`--dry-run` は全件 APPLIES）/ `1` 捕まらない件あり / `2` ERROR の件・書き戻し・JSON の誤り
+  （ERROR は何も判定していないので 1 より優先）/ `130` Ctrl-C / `143` SIGTERM。`--verbose` で各件の `mutate-check.sh` の出力も出す
+
+`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（99件）が走る。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 
