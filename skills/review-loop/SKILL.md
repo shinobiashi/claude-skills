@@ -346,7 +346,7 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
 - 終了コード: `0` 全件 CAUGHT（`--dry-run` は全件 APPLIES）/ `1` 捕まらない件あり / `2` ERROR の件・書き戻し・JSON の誤り
   （ERROR は何も判定していないので 1 より優先）/ `130` Ctrl-C / `143` SIGTERM。`--verbose` で各件の `mutate-check.sh` の出力も出す
 
-`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（97件）が走る。
+`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（99件）が走る。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 

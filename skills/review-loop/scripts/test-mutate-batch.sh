@@ -156,6 +156,66 @@ def run_then_raise(args):
 batch.run = run_then_raise
 sys.exit(batch.main(sys.argv[2:]))
 EOF
+# Runs the batch (argv: the script, then its arguments) with stdout and stderr
+# as one stream that refuses a write starting while another is in progress
+# (as io.BufferedWriter does: "reentrant call"). Writing the first verdict
+# line sends this process a SIGTERM, whose handler runs in mid-write.
+cat > reentrant-signal.py <<'EOF'
+import importlib.util
+import os
+import signal
+import sys
+
+spec = importlib.util.spec_from_file_location('mutate_batch', sys.argv[1])
+batch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(batch)
+
+
+class OneStream:
+    encoding = 'utf-8'
+
+    def __init__(self):
+        self.text, self.busy, self.fired, self.mid_write = [], False, False, None
+
+    def write(self, text):
+        if self.busy:
+            raise RuntimeError('reentrant call inside OneStream.write')
+        self.busy = True
+        try:
+            self.text.append(text)
+            if not self.fired and text.startswith('CAUGHT '):
+                self.fired = True
+                os.kill(os.getpid(), signal.SIGTERM)
+                for _ in range(100000):  # the handler runs in here
+                    if self.mid_write is not None:
+                        break
+        finally:
+            self.busy = False
+        return len(text)
+
+    def flush(self):
+        pass
+
+
+stream = OneStream()
+real_handler = batch.Signals.handler
+
+
+def handler(self, signum, frame):
+    stream.mid_write = stream.busy
+    real_handler(self, signum, frame)
+
+
+batch.Signals.handler = handler
+sys.stdout = sys.stderr = stream
+try:
+    code = batch.main(sys.argv[2:])
+finally:
+    sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__
+    sys.stdout.write(''.join(stream.text) + f'handler ran mid-write: {stream.mid_write}\n')
+    sys.stdout.flush()
+sys.exit(code)
+EOF
 chmod +x runner.sh runner-two.sh slow.sh leaky-check.sh late-signal-check.sh argv-check.sh vanish-check.sh runner-crlf.sh
 printf '%s\n' runs.txt started.txt leaks.txt late.txt argv.txt vanish.txt raised.txt crlf.orig '*.json' > .gitignore
 git add . && git commit -q -m init
@@ -443,6 +503,15 @@ reset
 printf '{"file": "overlap.php", "mutations": [%s]}\n' '{"name": "overlapping", "replace": ["aa", "b"]}' > overlap.json
 OUT="$(batch overlap.json --dry-run)"; STATUS=$?
 check "overlap: an OLD at two overlapping places is an ERROR" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       overlapping: OLD occurs 2 times in overlap.php' && echo 0 || echo 1)"
+
+# ---- 22. a SIGTERM whose handler runs while the batch is writing a line: the
+#      handler writes nothing, so the line and the verdict survive
+reset
+printf '{"file": "guard.php", "test_cmd": "./runner.sh", "mutations": [%s, %s]}\n' \
+	'{"name": "first", "replace": ["current_user_can", "x"]}' '{"name": "second", "replace": ["current_user_can", "y"]}' > reentrant.json
+OUT="$(MUTATE_BATCH_CHECK="$PWD/argv-check.sh" python3 -B reentrant-signal.py "$SCRIPT" reentrant.json 2>&1)"; STATUS=$?
+check "signal mid-write: the verdict is kept, exit 143" "$( [ "$STATUS" -eq 143 ] && has 'handler ran mid-write: True' && has 'CAUGHT      first' && ! has 'reentrant call' && ! has 'Traceback' && echo 0 || echo 1)"
+check "signal mid-write: says it stops, the next entry does not start" "$(has 'mutate-batch.py: stopping after the running entry has restored its file ...' && [ "$(grep -c '^====$' argv.txt)" -eq 1 ] && echo 0 || echo 1)"
 
 echo
 echo "passed: $PASS, failed: $FAIL"

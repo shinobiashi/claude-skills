@@ -116,12 +116,20 @@ class Signals:
 
     def __init__(self):
         self.received = None
+        self.announced = False
         self.saved = {}
 
     def handler(self, signum, frame):
-        if self.received is None:
-            say(f'\n{PROG}: stopping after the running entry has restored its file ...', sys.stderr)
+        # Only the mark. Printing here could re-enter a write the main flow is
+        # in the middle of (RuntimeError: reentrant call) and lose the verdict;
+        # announce() prints from the main flow instead.
         self.received = signum
+
+    def announce(self):
+        """Once a signal has come, say (once) that the batch stops."""
+        if self.received is not None and not self.announced:
+            self.announced = True
+            say(f'\n{PROG}: stopping after the running entry has restored its file ...', sys.stderr)
 
     def __enter__(self):
         for signum in (signal.SIGINT, signal.SIGTERM):
@@ -313,6 +321,7 @@ def main(argv=None):
         work = Path(tmp)
         for entry in entries:
             if signals.received is not None:
+                signals.announce()
                 break
             path = Path(entry['file'])
             try:
@@ -332,6 +341,7 @@ def main(argv=None):
                 # This script failed on the entry: an ERROR for it, not a
                 # crash, and the comparison below still runs.
                 reason = f'{PROG} failed on it: {type(error).__name__}: {error}'
+            signals.announce()
             if not unchanged(path, before):
                 # mutate-check.sh restores and checks the file itself; this is
                 # the net under it (a hard kill, a test that wrote the file).
@@ -372,6 +382,7 @@ def main(argv=None):
         for name in missed:
             say(f'  {name}')
     if signals.received is not None:
+        signals.announce()  # a signal during the last entry's line or later
         return signals.exit_code()
     if any(state == 'ERROR' for _, state, _ in results):
         return 2
