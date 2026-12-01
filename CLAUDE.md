@@ -8,9 +8,12 @@
 - Python は `python3 -c 'import ast; ast.parse(open("x.py").read())'` で構文だけ確かめる（`py_compile` は `__pycache__` を残す）
 - テストを足したら、修正前のスクリプトで落ちることも確かめる。テストの多くは対象スクリプトのパスを引数に取る（`bash test-x.sh <旧版のパス>`）
 - ミューテーション検証（review-loop の `mutate-check.sh`）は `--failure-line '^  FAIL - '` を付ける（`test-*.sh` は失敗を `  FAIL - <名前>` で出す）
+- WordPress に依存する PHP（`wp eval-file` で動かすもの）は `php -l` で済ませず、偽の `$wpdb` と WP / WP-CLI のスタブで実際に動かすテストを書く（見本: `wc-studio-prod-copy/scripts/test-anonymize.sh`・`test-inventory.sh`。PR #5 では洗い出しの追加分が 1 ラウンドの間、一度も実行されていなかった）
 
 ## PR とレビュー
 - コミットは `<type>(<skill>): ...`（例: `fix(dev-cycle): ...`）。変更は `CHANGELOG.md` の `[Unreleased]` に、新しいスキルは `README.md` の一覧にも足す
 - `docs/` は無い。dev-cycle・review-loop の記録（`R*.md`・`G*.md`）は既定の `.git/dev-cycle/<ブランチ>/` に置き（コミットしない）、要約を PR 本文とラウンドのコメントに書く
 - CI が無いので、dev-cycle の CI 待ち（`--wait-ci`・`--ci-only`）は使わない（`CI=none` で止まる）
 - Codex は push では自動レビューしない（`request-gate-review.sh --request-codex`）。Copilot は PR を作った時点で依頼済みになる（PR #2）
+- `main` の作業ツリーには、別のスキルの未コミットの作業が残っていることが多い。PR のブランチの作業は一時ディレクトリの worktree（`git worktree add`）で行い、`main` には触れない。`main` を pull するときは stash して戻す
+- `CHANGELOG.md` は並行する作業どうしで衝突しやすい（どちらも `[Unreleased]` の先頭に足す）。両側のエントリーを残し、両側の行がすべて残ったかを確かめる。PR のブランチへは `main` をマージで取り込む（リベースするとレビューのスレッドが指すコミットが変わり、force push も要る）
