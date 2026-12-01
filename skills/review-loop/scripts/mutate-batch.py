@@ -13,13 +13,18 @@ wrong:
   - OLD must occur exactly once in the file. mutate-check.sh replaces the first
     occurrence; an OLD found twice would break some other place than the
     guard. Such an entry, and one whose OLD is gone (a stale entry), is an
-    ERROR, and the remaining entries still run.
+    ERROR, and the remaining entries still run. OLD is counted the way
+    mutate-check.sh reads the file and OLD (text mode: \\r\\n and a lone \\r
+    read as \\n), so an OLD written with \\n is found in a CRLF file.
   - After every entry the file is compared with its bytes before the entry.
     When it differs (mutate-check.sh was killed hard, ...), it is written back
-    from that copy and the batch stops.
+    from that copy and the batch stops. An entry this script itself fails on
+    is an ERROR, and the comparison still runs.
   - Ctrl-C reaches mutate-check.sh from the terminal, and its trap restores the
     file: this script only waits for it, then stops (subprocess.run would kill
-    it on KeyboardInterrupt and leave the file mutated).
+    it on KeyboardInterrupt and leave the file mutated). A Ctrl-C or SIGTERM
+    that reaches this script alone lets the running entry finish: its verdict
+    is kept, then the batch stops.
 
 The JSON file:
 
@@ -41,7 +46,9 @@ An entry has exactly one of "replace" ([OLD, NEW], literal) or
 "delete_matching" (a Python regex: every matching line is deleted), and may
 set "name", "file", "test_cmd", "expect", "only" (needs "expect": only the
 named tests may fail), "allow_errors", "failure_line" and "allow_dirty" for
-itself. Paths are relative to the current
+itself. The top level takes only "file", "test_cmd", "failure_line" and
+"allow_dirty", as defaults for every entry (an entry's own value wins); any
+other key there is refused. Paths are relative to the current
 directory, where mutate-check.sh also runs (it has to be inside the git work
 tree).
 
@@ -50,6 +57,7 @@ One line per entry as it finishes:
   NOT CAUGHT   they did not (with mutate-check.sh's verdict: NOT CAUGHT,
                NOT CAUGHT BY THE NAMED TEST, NOT CAUGHT CLEANLY or BROKEN)
   ERROR        nothing was concluded (with the reason)
+  STOPPED      a signal interrupted it (the file is as before)
 then the counts and the names of the entries that were not caught. A guard
 that another one already covers shows up there too: whether that is a gap is
 the reader's call.
@@ -129,6 +137,12 @@ def load(path):
         raise Wrong(f'cannot read {path}: {error.strerror}')
     except ValueError as error:
         raise Wrong(f'{path} is not JSON: {error}')
+    try:
+        # JSON allows a lone surrogate ("\ud800"); it could not be written to
+        # a file, an argument or the terminal later, in the middle of the batch.
+        json.dumps(data, ensure_ascii=False).encode('utf-8')
+    except UnicodeEncodeError:
+        raise Wrong(f'{path} has a string that is not valid UTF-8 (a lone surrogate such as \\ud800)')
     if not isinstance(data, dict) or not isinstance(data.get('mutations'), list) or not data['mutations']:
         raise Wrong(f'{path} needs an object with a non-empty "mutations" list')
     unknown = set(data) - TOP_KEYS
@@ -195,12 +209,19 @@ def command(entry, work, dry_run):
     return args
 
 
+def as_read(text):
+    """Text as mutate-check.sh's Python reads it from a file: open() in text
+    mode turns \\r\\n, then a lone \\r, into \\n."""
+    return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
 def precheck(entry, body, dry_run):
     """Why the entry cannot run, or None."""
     if not dry_run and 'test_cmd' not in entry:
         return 'no "test_cmd" (give one at the top or in the entry)'
     if 'replace' in entry:
-        count = body.count(entry['replace'][0])
+        # mutate-check.sh reads the file and OLD (--replace-file) in text mode.
+        count = as_read(body).count(as_read(entry['replace'][0]))
         if count == 0:
             return f'OLD is not in {entry["file"]} (a stale entry?)'
         if count > 1:
@@ -220,13 +241,25 @@ def verdict(code, output):
     return 'ERROR', (reasons[-1] if reasons else (lines[-1] if lines else f'exit {code}'))
 
 
+def unchanged(path, before):
+    """Whether the file still holds exactly these bytes (unreadable: no)."""
+    try:
+        return path.read_bytes() == before
+    except OSError:
+        return False
+
+
 def run(args):
     """Run mutate-check.sh, waiting for it however long it takes (a Ctrl-C
     reaches it from the terminal and its trap restores the file)."""
     process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    output = process.stdout.read().decode('utf-8', errors='replace')
-    process.stdout.close()
-    return process.wait(), output
+    try:
+        output = process.stdout.read().decode('utf-8', errors='replace')
+    finally:
+        # Never leave it running: the file is compared once this returns.
+        process.stdout.close()
+        code = process.wait()
+    return code, output
 
 
 def main(argv=None):
@@ -260,30 +293,42 @@ def main(argv=None):
             path = Path(entry['file'])
             try:
                 before = path.read_bytes()
-            except OSError as error:
-                results.append((entry['name'], 'ERROR', f'cannot read {entry["file"]}: {error.strerror}'))
+            except Exception as error:
+                results.append((entry['name'], 'ERROR', f'cannot read {entry["file"]}: {getattr(error, "strerror", None) or error}'))
                 say(f'{"ERROR":<11} {entry["name"]}: {results[-1][2]}')
                 continue
-            reason = precheck(entry, before.decode('utf-8', errors='replace'), dry_run)
-            if reason is not None:
-                results.append((entry['name'], 'ERROR', reason))
-                say(f'{"ERROR":<11} {entry["name"]}: {reason}')
-                continue
-            code, output = run(command(entry, work, dry_run))
-            if verbose:
-                say(f'--- {entry["name"]}\n{output.rstrip()}')
-            if path.read_bytes() != before:
+            reason = None
+            try:
+                reason = precheck(entry, before.decode('utf-8', errors='replace'), dry_run)
+                if reason is None:
+                    code, output = run(command(entry, work, dry_run))
+                    if verbose:
+                        say(f'--- {entry["name"]}\n{output.rstrip()}')
+            except Exception as error:
+                # This script failed on the entry: an ERROR for it, not a
+                # crash, and the comparison below still runs.
+                reason = f'{PROG} failed on it: {type(error).__name__}: {error}'
+            if not unchanged(path, before):
                 # mutate-check.sh restores and checks the file itself; this is
                 # the net under it (a hard kill, a test that wrote the file).
-                path.write_bytes(before)
-                put_back = path.read_bytes() == before
+                try:
+                    path.write_bytes(before)
+                except OSError:
+                    pass
+                put_back = unchanged(path, before)
                 say(
                     f'{PROG}: {entry["file"]} was not as before "{entry["name"]}" after it ran; '
                     + ('wrote back the copy taken before it. Stopping.' if put_back else 'COULD NOT WRITE IT BACK: recover it by hand. Stopping.'),
                     sys.stderr,
                 )
                 return 2
-            if signals.received is not None and code != 0:
+            if reason is not None:
+                results.append((entry['name'], 'ERROR', reason))
+                say(f'{"ERROR":<11} {entry["name"]}: {reason}')
+                continue
+            if signals.received is not None and code not in (0, 1):
+                # Only mutate-check.sh's trap (exit 2) or a signal ends it so; a
+                # 0 or 1 is a finished verdict, kept before the batch stops.
                 say(f'{"STOPPED":<11} {entry["name"]}: interrupted (the file is as before)')
                 break
             state, why = verdict(code, output)

@@ -25,11 +25,16 @@ git init -q "$W/repo"
 cd "$W/repo" || exit 2
 git config user.email t@example.com
 git config user.name tester
+git config core.autocrlf false
 
 printf '%s\n' '<?php' 'function visible( $ids ) {' \
 	"$(printf '\tif ( empty( $ids ) ) {')" "$(printf '\t\treturn array();')" "$(printf '\t}')" \
 	"$(printf "\treturn array_filter( \$ids, 'current_user_can' );")" '}' \
 	'function hidden() {' "$(printf "\treturn 'secret';")" '}' '// note: note' > guard.php
+# CRLF line ends, as a file checked out on Windows has them.
+printf '<?php\r\nfunction early( $a ) {\r\n\tif ( $a ) {\r\n\t\treturn;\r\n\t}\r\n\techo $a;\r\n}\r\n' > crlf.php
+# The target of the stand-in that leaves it unwritable (guard.php stays intact).
+printf '%s\n' '<?php' "echo 'victim';" > victim.php
 
 # Counts its runs in runs.txt; fails, naming the test, when a covered guard is gone.
 cat > runner.sh <<'EOF'
@@ -79,22 +84,61 @@ echo "// mutated" >> "$file"
 echo "CAUGHT: the tests failed with the guard broken."
 exit 0
 EOF
-# A stand-in for mutate-check.sh that finishes CAUGHT after a Ctrl-C reached
-# the batch alone (between two entries, where no mutate-check.sh gets it).
+# A stand-in for mutate-check.sh that finishes CAUGHT (NOT CAUGHT with
+# LATE_EXIT=1) after a Ctrl-C (LATE_SIGNAL) reached the batch alone (as from
+# `kill`, or between two entries, where no mutate-check.sh gets it).
 cat > late-signal-check.sh <<'EOF'
 #!/usr/bin/env bash
 echo ran >> late.txt
-kill -INT "$PPID"
+kill -"${LATE_SIGNAL:-INT}" "$PPID"
+if [ "${LATE_EXIT:-0}" -eq 1 ]; then
+	echo "NOT CAUGHT: the tests passed with the guard broken — nothing covers it."
+	exit 1
+fi
 echo "CAUGHT: the tests failed with the guard broken."
 exit 0
 EOF
-chmod +x runner.sh runner-two.sh slow.sh leaky-check.sh late-signal-check.sh
-printf '%s\n' runs.txt started.txt leaks.txt late.txt '*.json' > .gitignore
+# A stand-in for mutate-check.sh that records its arguments, one per line,
+# and a ==== line after each run.
+cat > argv-check.sh <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" ==== >> argv.txt
+echo "CAUGHT: the tests failed with the guard broken."
+exit 0
+EOF
+# A stand-in for mutate-check.sh that leaves a directory where the file was:
+# the batch can neither read the file nor write it back.
+cat > vanish-check.sh <<'EOF'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--file) file="$2"; shift ;;
+	esac
+	shift
+done
+echo vanished >> vanish.txt
+rm -f "$file" && mkdir "$file"
+echo "CAUGHT: the tests failed with the guard broken."
+exit 0
+EOF
+# Fails when the early return of crlf.php is gone.
+cat > runner-crlf.sh <<'EOF'
+#!/usr/bin/env bash
+if ! grep -q 'return;' crlf.php; then
+	echo "1) Test_Early::test_returns_early"
+	exit 1
+fi
+echo "OK (1 test, 1 assertion)"
+exit 0
+EOF
+chmod +x runner.sh runner-two.sh slow.sh leaky-check.sh late-signal-check.sh argv-check.sh vanish-check.sh runner-crlf.sh
+printf '%s\n' runs.txt started.txt leaks.txt late.txt argv.txt vanish.txt crlf.orig '*.json' > .gitignore
 git add . && git commit -q -m init
 
 clean_tree() { git diff --quiet -- guard.php; }
 runs() { if [ -f runs.txt ]; then grep -c . runs.txt; else echo 0; fi; }
-reset() { rm -f runs.txt started.txt leaks.txt late.txt; }
+reset() { rm -f runs.txt started.txt leaks.txt late.txt argv.txt vanish.txt; }
+call() { awk -v n="$1" '/^====$/ { c++; next } c + 1 == n' argv.txt; } # call N: the arguments of the Nth run
 
 COVERED='{"name": "capability", "replace": ["current_user_can", "__return_true"], "expect": "test_hides_invisible_items"}'
 BLOCK='{"name": "empty block", "replace": ["\tif ( empty( $ids ) ) {\n\t\treturn array();\n\t}\n", ""]}'
@@ -243,6 +287,100 @@ else
 	kill -KILL -- "-$PID" 2>/dev/null
 	bad "ctrl-c: the slow entry did not start"
 fi
+
+# ---- 11. SIGTERM that reaches the batch alone while an entry runs: the entry
+#      finishes NOT CAUGHT, keeps that verdict, and the batch stops with 143
+reset; write term.json "$UNCOVERED" "$COVERED"
+OUT="$(LATE_SIGNAL=TERM LATE_EXIT=1 MUTATE_BATCH_CHECK="$PWD/late-signal-check.sh" python3 -B "$SCRIPT" term.json 2>&1)"; STATUS=$?
+check "sigterm: exits 143" "$( [ "$STATUS" -eq 143 ] && echo 0 || echo 1 )"
+check "sigterm: a finished NOT CAUGHT keeps its verdict" "$(has 'NOT CAUGHT  secret: NOT CAUGHT: the tests passed' && ! has 'STOPPED' && echo 0 || echo 1)"
+check "sigterm: it is in the summary and the not-caught list" "$(has '1 of 2 entries: 1 NOT CAUGHT' && grep -A1 '^not caught' <<<"$OUT" | grep -q '^  secret$' && echo 0 || echo 1)"
+check "sigterm: the next entry does not start" "$( [ "$(grep -c . late.txt)" -eq 1 ] && echo 0 || echo 1 )"
+
+# ---- 12. settings reach mutate-check.sh; an entry's own value beats the top's
+reset
+printf '{"file": "guard.php", "test_cmd": "./runner.sh", "failure_line": "^TOP", "allow_dirty": true, "mutations": [%s, %s]}\n' \
+	'{"name": "defaults", "replace": ["current_user_can", "x"], "allow_errors": true}' \
+	'{"name": "own", "replace": ["current_user_can", "x"], "test_cmd": "./runner-two.sh", "failure_line": "^OWN", "allow_dirty": false}' > argv.json
+OUT="$(MUTATE_BATCH_CHECK="$PWD/argv-check.sh" python3 -B "$SCRIPT" argv.json 2>&1)"; STATUS=$?
+check "settings: both entries ran" "$( [ "$STATUS" -eq 0 ] && [ "$(grep -c '^====$' argv.txt)" -eq 2 ] && echo 0 || echo 1 )"
+check "settings: failure_line from the top is passed" "$(call 1 | grep -A1 -xF -- '--failure-line' | grep -qxF -- '^TOP' && echo 0 || echo 1)"
+check "settings: allow_dirty from the top is passed" "$(call 1 | grep -qxF -- '--allow-dirty' && echo 0 || echo 1)"
+check "settings: allow_errors is passed" "$(call 1 | grep -qxF -- '--allow-errors' && ! call 2 | grep -qxF -- '--allow-errors' && echo 0 || echo 1)"
+check "settings: the entry's failure_line wins" "$(call 2 | grep -A1 -xF -- '--failure-line' | grep -qxF -- '^OWN' && ! call 2 | grep -qxF -- '^TOP' && echo 0 || echo 1)"
+check "settings: the entry's allow_dirty false wins" "$(! call 2 | grep -qxF -- '--allow-dirty' && echo 0 || echo 1)"
+check "settings: the entry's test_cmd wins" "$(call 2 | grep -A1 -xF -- '--test-cmd' | grep -qxF -- './runner-two.sh' && echo 0 || echo 1)"
+
+# ---- 13. mutate-check.sh refuses (exit 2: here a no-op): ERROR, the rest runs
+reset; write noop.json '{"name": "no-op", "delete_matching": "no_such_line"}' "$COVERED"
+OUT="$(batch noop.json)"; STATUS=$?
+check "refused: exits 2" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
+check "refused: an ERROR with mutate-check.sh's reason" "$(has 'ERROR       no-op: mutate-check.sh: the mutation changed nothing in guard.php' && echo 0 || echo 1)"
+check "refused: the next entry still runs" "$(has 'CAUGHT      capability' && has '2 of 2 entries: 1 CAUGHT, 1 ERROR' && echo 0 || echo 1)"
+
+# ---- 14. a target that cannot be read: ERROR, the rest runs
+reset; write missing.json '{"name": "missing", "file": "missing.php", "replace": ["a", "b"]}' "$COVERED"
+OUT="$(batch missing.json)"; STATUS=$?
+check "unreadable: an ERROR" "$(has 'ERROR       missing: cannot read missing.php: No such file or directory' && echo 0 || echo 1)"
+check "unreadable: exits 2, the next entry still runs" "$( [ "$STATUS" -eq 2 ] && has 'CAUGHT      capability' && echo 0 || echo 1)"
+
+# ---- 15. more wrong files: exit 2 with the reason, before any entry runs
+reset
+wrong() { # wrong NAME TEXT: the file is refused with TEXT and nothing ran
+	OUT="$(batch "$1")"; STATUS=$?
+	[ "$STATUS" -eq 2 ] && has "$2" && ! has ' entries: ' && ! has 'Traceback'
+}
+printf '{"file": "guard.php", "test_cmd": "./runner.sh", "expect": "test_a", "mutations": [%s]}\n' "$COVERED" > topkey.json
+check "wrong file: an entry's key at the top exits 2" "$(wrong topkey.json 'unknown key(s) in topkey.json: expect' && echo 0 || echo 1)"
+write onestr.json '{"replace": ["current_user_can"]}'
+check "wrong file: replace with one string exits 2" "$(wrong onestr.json '"replace" is [OLD, NEW], two strings' && echo 0 || echo 1)"
+write number.json '{"replace": ["current_user_can", 1]}'
+check "wrong file: replace with a number exits 2" "$(wrong number.json '"replace" is [OLD, NEW], two strings' && echo 0 || echo 1)"
+write emptyold.json '{"replace": ["", "x"]}'
+check "wrong file: an empty OLD exits 2" "$(wrong emptyold.json 'OLD of "replace" is empty' && echo 0 || echo 1)"
+write onlystr.json '{"replace": ["current_user_can", "x"], "expect": "test_hides_invisible_items", "only": "yes"}'
+check "wrong file: only not true or false exits 2" "$(wrong onlystr.json '"only" is true or false' && echo 0 || echo 1)"
+printf '{"file": "guard.php", "test_cmd": "./runner.sh", "allow_dirty": "no", "mutations": [%s]}\n' "$COVERED" > dirtystr.json
+check "wrong file: allow_dirty not true or false exits 2" "$(wrong dirtystr.json '"allow_dirty" is true or false' && echo 0 || echo 1)"
+printf '{"file": 3, "test_cmd": "./runner.sh", "mutations": [%s]}\n' "$COVERED" > filenum.json
+check "wrong file: a file that is not a string exits 2" "$(wrong filenum.json '"file" is a non-empty string' && echo 0 || echo 1)"
+write surrogate.json '{"name": "surrogate", "replace": ["current_user_can\ud800", "x"]}'
+check "wrong file: a lone surrogate exits 2" "$(wrong surrogate.json 'not valid UTF-8' && echo 0 || echo 1)"
+check "wrong file: none of them ran a test" "$( [ "$(runs)" -eq 0 ] && echo 0 || echo 1 )"
+
+# ---- 16. the batch fails on one entry (an argument with a NUL): ERROR, no
+#      traceback, the rest runs
+reset; write crash.json '{"name": "nul", "replace": ["current_user_can", "x"], "test_cmd": "./runner.sh\u0000"}' "$COVERED"
+OUT="$(batch crash.json)"; STATUS=$?
+check "crash: an ERROR naming the exception" "$(has 'ERROR       nul: mutate-batch.py failed on it: ValueError' && ! has 'Traceback' && echo 0 || echo 1)"
+check "crash: exits 2, the next entry still runs" "$( [ "$STATUS" -eq 2 ] && has '2 of 2 entries: 1 CAUGHT, 1 ERROR' && echo 0 || echo 1)"
+check "crash: the file is restored" "$(clean_tree && echo 0 || echo 1)"
+
+# ---- 17. the file cannot be written back after an entry: says so, stops
+reset
+printf '{"file": "victim.php", "test_cmd": "./runner.sh", "mutations": [%s, %s]}\n' \
+	'{"name": "vanish", "replace": ["victim", "x"]}' '{"name": "after", "replace": ["victim", "y"]}' > vanish.json
+OUT="$(MUTATE_BATCH_CHECK="$PWD/vanish-check.sh" python3 -B "$SCRIPT" vanish.json 2>&1)"; STATUS=$?
+check "cannot write back: exits 2" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && echo 0 || echo 1 )"
+check "cannot write back: says so" "$(has 'victim.php was not as before "vanish" after it ran; COULD NOT WRITE IT BACK: recover it by hand. Stopping.' && echo 0 || echo 1)"
+check "cannot write back: stops there (no entry after it, no summary)" "$( [ "$(grep -c . vanish.txt)" -eq 1 ] && ! has ' entries: ' && echo 0 || echo 1 )"
+[ -d victim.php ] && rmdir victim.php
+git checkout -q -- victim.php
+
+# ---- 18. CRLF line ends: OLD is matched as mutate-check.sh reads the file
+reset; cp crlf.php crlf.orig
+printf '{"file": "crlf.php", "test_cmd": "./runner-crlf.sh", "mutations": [%s]}\n' \
+	'{"name": "early return", "replace": ["\tif ( $a ) {\n\t\treturn;\n\t}\n", ""]}' > crlf.json
+OUT="$(batch crlf.json)"; STATUS=$?
+check "crlf: an OLD written with \\n applies to a CRLF file (its test failed)" "$( [ "$STATUS" -eq 0 ] && has 'CAUGHT      early return' && echo 0 || echo 1)"
+check "crlf: the file is restored byte for byte" "$(cmp -s crlf.php crlf.orig && echo 0 || echo 1)"
+printf '{"file": "crlf.php", "test_cmd": "./runner-crlf.sh", "mutations": [%s]}\n' \
+	'{"name": "gone", "replace": ["\tif ( $b ) {\n", ""]}' > crlf-stale.json
+OUT="$(batch crlf-stale.json)"; STATUS=$?
+check "crlf: an OLD that is not there is still stale" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       gone: OLD is not in crlf.php' && echo 0 || echo 1)"
+write lf.json '{"name": "crlf old", "replace": ["\tif ( empty( $ids ) ) {\r\n\t\treturn array();\r\n\t}\r\n", ""]}'
+OUT="$(batch lf.json)"; STATUS=$?
+check "crlf: an OLD written with \\r\\n applies to an LF file" "$( [ "$STATUS" -eq 0 ] && has 'CAUGHT      crlf old' && clean_tree && echo 0 || echo 1)"
 
 echo
 echo "passed: $PASS, failed: $FAIL"
