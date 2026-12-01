@@ -169,8 +169,12 @@ def build(opts):
     if php_string(call.get("plugin_or_theme")) != "plugin":
         raise InputError(f"{client_class} in {path} is not created for a plugin; themes are not supported")
 
+    # The client takes any numeric parent ID (is_numeric() then absint()), so a quoted number counts too. A parent
+    # ID that is not a number here (a constant, an expression) cannot be checked; the summary says so.
     raw_parent = (call.get("product_parent_id") or "").strip()
-    parent_id = int(raw_parent) if re.fullmatch(r"\d+", raw_parent) and int(raw_parent) > 0 else None
+    parent_match = re.fullmatch(r"(['\"]?)(\d+)\1", raw_parent)
+    parent_id = (int(parent_match.group(2)) or None) if parent_match else None
+    parent_unread = parent_match is None and raw_parent.lower() not in ("", "null", "''", '""')
 
     raw_id = (call.get("product_id") or "").strip()
     if raw_id.lower() == "null" or raw_id in ("''", '""', "0", ""):
@@ -190,12 +194,13 @@ def build(opts):
         # The client's parent ID marks a variable product. The API Manager keeps a license under the variation that
         # was bought and matches the product ID exactly (3.8.1 filters even its parent fallback by the product ID),
         # so the parent ID never finds the license: "No API resources exist" (jp4wc-pro on shop.okatora.co.jp).
-        if parent_id is not None and parent_id == product_id:
+        if parent_id is not None and parent_id == product_id and not opts.allow_parent_id:
             raise InputError(
-                f"--product-id {product_id} is the parent product ID the plugin passes to the client. The product is "
-                "variable, and the API Manager keeps each license under the variation that was bought and matches the "
+                f"--product-id {product_id} is the parent product ID the plugin passes to the client. For a variable "
+                "product the API Manager keeps each license under the variation that was bought and matches the "
                 "product ID exactly, so the parent ID is refused with \"No API resources exist\". Pass the variation ID "
-                "of the internal order (the ID a customer enters on the client's settings page)"
+                "of the internal order (the ID a customer enters on the client's settings page), or --allow-parent-id "
+                "when the product has since become a simple product whose ID is the parent ID"
             )
     elif re.fullmatch(r"\d+", raw_id):
         client_has_product_id = True
@@ -252,7 +257,12 @@ def build(opts):
         f"client       : {client_class} in {os.path.relpath(path, plugin_dir)}",
         f"plugin file  : {plugin_file}",
         f"product ID   : {product_id} ({'passed to the client' if client_has_product_id else 'supplied through wc_am_product_id_* because the plugin passes null'})"
-        + (f"; the client's parent product ID is {parent_id}" if parent_id else ""),
+        + (f"; the client's parent product ID is {parent_id}" if parent_id else "")
+        + (
+            f"; the client's parent product ID is {raw_parent}, not read (for a variable product, pass the variation ID)"
+            if parent_unread
+            else ""
+        ),
         f"API URL      : {api_url}",
         f"key constant : {key_constant}",
         f"settings page: {settings_page or '(client default)'}",
@@ -304,6 +314,11 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--plugin-dir", required=True, help="plugin repository (its folder name is the slug unless --slug)")
     parser.add_argument("--product-id", type=int, help="API Manager product ID (required when the plugin passes null)")
+    parser.add_argument(
+        "--allow-parent-id",
+        action="store_true",
+        help="accept a --product-id equal to the client's parent product ID (a variable product that became simple)",
+    )
     parser.add_argument("--out", help="output file (default: <slug>-internal-license.php in the current directory)")
     parser.add_argument("--check", action="store_true", help="compare with --out instead of writing; exit 1 on a difference")
     parser.add_argument("--slug", help="installed folder name of the plugin")

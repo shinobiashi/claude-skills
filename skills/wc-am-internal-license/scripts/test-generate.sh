@@ -39,7 +39,12 @@ has "the error asks for --product-id" "pass --product-id"
 run --plugin-dir "$P" --product-id 188 --out "$W/out/a.php"
 status "--product-id equal to the client's parent ID (a variable product) is refused" 2
 has "the error asks for the variation ID" "Pass the variation ID of the internal order"
-[ -e "$W/out/a.php" ] && bad "nothing is written for the parent ID" || ok "nothing is written for the parent ID"
+if [ -e "$W/out/a.php" ]; then bad "nothing is written for the parent ID"; else ok "nothing is written for the parent ID"; fi
+has "the error names the way out for a product that became simple" "or --allow-parent-id"
+
+run --plugin-dir "$P" --product-id 188 --allow-parent-id --out "$W/out/simple.php"
+status "--allow-parent-id accepts the parent ID (a variable product that became simple)" 0
+contains "--allow-parent-id: the product ID is the parent ID" "$W/out/simple.php" "'product_id'            => 188,"
 
 run --plugin-dir "$P" --product-id 190 --out "$W/out/a.php"
 status "null product ID with --product-id writes the file" 0
@@ -231,6 +236,32 @@ printf '<?php\nnew WC_AM_Client_2_12_2( MAIN_FILE, 55, null, "1.0.0", "plugin", 
 run --plugin-dir "$P" --out "$W/out/e.php"
 status "the client call is found in an included file" 0
 has "the summary names that file" "in includes/license.php"
+
+# How the client's parent ID is written -----------------------------------------------------------
+
+P="$W/quoted-parent"
+plugin "$P" quoted-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, '188', '1.0.0', 'plugin', 'https://shop.example.com/', 'Quoted', 'quoted-parent' );"
+run --plugin-dir "$P" --product-id 188 --out "$W/out/qp.php"
+status "a quoted parent ID (the client takes any numeric value) is refused too" 2
+has "the quoted parent ID is named in the error" "--product-id 188 is the parent product ID"
+
+P="$W/const-parent"
+plugin "$P" const-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, LICENSE_PRODUCT_ID, '1.0.0', 'plugin', 'https://shop.example.com/', 'Const', 'const-parent' );"
+run --plugin-dir "$P" --product-id 501 --out "$W/out/cp.php"
+status "a parent ID that is a constant is not checked" 0
+has "the summary says the parent ID was not read" "the client's parent product ID is LICENSE_PRODUCT_ID, not read"
+
+P="$W/null-parent"
+plugin "$P" null-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'No parent', 'null-parent' );"
+run --plugin-dir "$P" --product-id 501 --out "$W/out/np.php"
+status "a null parent ID writes the file" 0
+if printf '%s\n' "$OUT" | grep -qF "parent product ID"; then bad "a null parent ID is not mentioned"; else ok "a null parent ID is not mentioned"; fi
+
+P="$W/literal-both"
+plugin "$P" literal-both.php "new WC_AM_Client_2_12_2( __FILE__, 190, 188, '1.0.0', 'plugin', 'https://shop.example.com/', 'Literal', 'literal-both' );"
+run --plugin-dir "$P" --out "$W/out/lb.php"
+status "a literal product ID with a parent ID writes the file" 0
+has "the summary names the parent ID next to a literal product ID" "190 (passed to the client); the client's parent product ID is 188"
 
 # A plugin with a namespace (like wcpdf-jp-v1) ---------------------------------------------------
 

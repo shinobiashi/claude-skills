@@ -30,7 +30,7 @@ python3 -I "$S/generate.py" --plugin-dir . --product-id 190 --out tools/mu-plugi
 | 条件 | 外れたとき |
 | --- | --- |
 | WC AM クライアント 2.x（`WC_AM_Client_X_Y_Z`）を、プラグインとして（`'plugin'`）作っている | テーマは対象外。generate.py が止める。名前空間の中の完全修飾名（`new \WC_AM_Client_2_12_2(`。wcpdf-jp-v1）も読む |
-| クライアントに渡す商品 ID が `null` か整数のリテラル | `null` なら `--product-id` が必須（顧客が設定画面で入れる値。API Manager の商品 ID）。クライアントに親 ID（3 番目の引数）を渡している製品は可変商品なので、社内用の注文で買った**バリエーションの ID** を渡す。親 ID を渡すと generate.py が止める（下の「商品 ID」）。ただし止めるのは親 ID が整数のリテラルのときだけで、定数（wcpdf-jp-v1 の `LICENSE_PRODUCT_ID`）は読まない。可変商品から単純商品に変えた商品（wcpdf-jp-v1 の 10442）は、親 ID と同じ商品 ID が正しい |
+| クライアントに渡す商品 ID が `null` か整数のリテラル | `null` なら `--product-id` が必須（顧客が設定画面で入れる値。API Manager の商品 ID）。クライアントに親 ID（3 番目の引数）を渡している製品は可変商品なので、社内用の注文で買った**バリエーションの ID** を渡す。親 ID を渡すと generate.py が止める（下の「商品 ID」）。ただし止めるのは親 ID が数字（整数か、引用符付きの数字）のときだけで、定数（wcpdf-jp-v1 の `LICENSE_PRODUCT_ID`）は読まない（要約に `not read` と出る）。可変商品から単純商品に変えた商品（wcpdf-jp-v1 の 10442）は、親 ID と同じ商品 ID が正しい（親 ID が数字なら `--allow-parent-id` を付ける） |
 | 商品 ID が `null` のときは、メインファイルの中で `__FILE__` を渡してクライアントを作っている | 違えば generate.py が止める（クライアントは渡されたファイルのフォルダ名で option を作るので、下位のファイルからだと名前が変わる） |
 | 販売サイトの URL が https の文字列リテラル | 定数などで渡しているなら `--api-url` |
 | ソフトウェア名が英数字と ` ._()&+-` だけ | 違えば `--title` |
@@ -81,7 +81,7 @@ python3 -I "$S/generate.py" --plugin-dir . [--product-id N] --out tools/mu-plugi
 （`parent_product_id`）からバリエーションをたどる処理もあるが、最後に `product_id` の一致で絞り直す（`get_active_api_resources_by_product_id()`）ので、
 親 ID では見つからない。同梱のクライアントが送るのは `product_parent_id` という別の名前なので、その処理も働かない。
 社内用の注文がどのバリエーションかは、販売サイトの注文の画面（商品名の後ろのバリエーション名、「ライセンス管理」の商品 ID）で確かめる。
-クライアントに親 ID を渡している製品で、`--product-id` に同じ値を渡すと generate.py が止める（要約には `the client's parent product ID is N` と出る）。
+商品 ID が `null` で、クライアントに親 ID を数字で渡している製品では、`--product-id` に同じ値を渡すと generate.py が止める（要約には `the client's parent product ID is N` と出る）。可変商品から単純商品に変えて親 ID と同じ ID が正しい商品は `--allow-parent-id` で通す。親 ID が定数などで読めないときは止めず、要約に `…, not read` と出るので、販売サイトで可変商品かどうかを確かめる。
 jp4wc-pro は商品 188 が可変の定期購入（189 = 月間、190 = 年間）で、最初に 188 で作ったファイルが本番（shop.okatora.co.jp）でこのエラーになった。
 wp-env のモックは可変商品を再現しないので、商品 ID の誤りは verify-wp-env.sh では見つからない。
 定数の名前は既定で販売サイトのホストから作る（`wc4jp-pro.work` → `WC4JP_PRO_INTERNAL_API_KEY`。同じ販売サイトの製品は同じ定数を共有する）。
