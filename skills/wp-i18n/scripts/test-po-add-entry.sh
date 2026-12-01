@@ -3,6 +3,8 @@
 # WP-CLI style .pot (no wrapping), a Poedit style ja .po (wrapped at 79
 # columns, nplurals=1) and a .mo built from it. No network.
 # Usage: bash test-po-add-entry.sh [path/to/po-add-entry.py]
+# check "name" $(condition; echo $?) passes the status as one word.
+# shellcheck disable=SC2046,SC2319
 set -uo pipefail
 
 SCRIPT="${1:-$(cd "$(dirname "$0")" && pwd)/po-add-entry.py}"

@@ -1,7 +1,7 @@
 ---
 name: wp-i18n
-version: "1.1.0"
-description: "Use when setting up internationalization (i18n/l10n) for WordPress plugins or themes: text domain configuration, POT file generation, block JSON translations (make-json), wp_set_script_translations, and submitting to translate.wordpress.org."
+version: "1.2.0"
+description: "Use when setting up internationalization (i18n/l10n) for WordPress plugins or themes: text domain configuration, POT file generation, block JSON translations (make-json), wp_set_script_translations, adding or removing a string in the bundled .pot/.po/.mo by hand, and submitting to translate.wordpress.org."
 compatibility: "Targets WordPress 6.6+. Requires WP-CLI 2.x. Node.js / @wordpress/scripts required for JS/block translation workflows."
 ---
 
@@ -14,6 +14,7 @@ Use this skill when working on WordPress plugin or theme internationalization, f
 - Setting up or auditing text domain configuration (plugin header, `load_plugin_textdomain`)
 - Generating or regenerating `.pot` files for translators
 - Adding a single new string to a bundled `.pot` / `.po` / `.mo` by hand inside a feature PR (no `msgmerge`)
+- Removing the strings of deleted code from a bundled `.pot` / `.po` / `.mo` by hand (no `msgmerge`)
 - Generating block translation JSON files (`wp i18n make-json`)
 - Registering `wp_set_script_translations` for JS/block scripts
 - Adding `i18n` npm scripts to `package.json`
@@ -127,6 +128,44 @@ python3 "$P" --msgid 'Payment failed. Please try again.' \
   also add it on translate.wordpress.org (step 8).
 - Tests: `bash scripts/test-po-add-entry.sh "$PWD/scripts/po-add-entry.py"` (60 scenarios, no network; the path must be
   absolute).
+
+### 3c) Remove the strings of deleted code
+
+A PR that deletes code drops its strings the same way: from the bundled `.pot` and each `.po`, with the `.mo` rebuilt,
+and nothing else changed. `scripts/po-remove-entry.py` does this and checks the result (python3 + GNU gettext `msgfmt`):
+
+```bash
+P=<this skill's base directory>/scripts/po-remove-entry.py
+
+python3 "$P" --msgid 'Payment failed. Please try again.' --msgid 'Retry' \
+    --pot i18n/my-plugin.pot --po i18n/my-plugin-ja.po --po i18n/my-plugin-de_DE.po
+# _x() / _nx(): --context 'noun' (applies to every --msgid; run once per context)
+# --dry-run to only print; --allow-used when a reported use is not one
+```
+
+- **Still used**: refused while a gettext call in the PHP files still passes the string (`git grep`, skipping
+  `vendor/`, `node_modules/`, `test/` and `tests/` like `make-pot`), or while a referenced file that is not a PHP line
+  (a built script, `block.json`, the plugin header) still has the text (JSON escapes too). A call of the other kind
+  (`_x()` for an entry without a context, `__()` for one with a context) or with no matching context literal within 4
+  lines is noted as another entry; a literal outside a gettext call is only noted. A referenced file that is not
+  there is noted too: pass `--source-root` when the references are relative to a subdirectory (a plugin under
+  `plugins/<slug>/`). The check runs `git grep`, so outside a git repository it needs `--allow-used`.
+- **Only those lines**: each entry and the blank line after it are deleted; wrapping, line ends and a missing final
+  newline stay as they were. A block that holds two entries with no blank line between them is refused.
+- **The `.mo` check**: each `.po`'s `.mo` (or `--mo`, with one `--po`) is rebuilt and compared with the old one entry by
+  entry. It must lose exactly the removed strings (an untranslated or fuzzy one was never in it); anything else means
+  the old `.mo` was not built from this `.po`, and nothing is written (`--accept-mo-drift` keeps it anyway). A `.po`
+  without a `.mo` gets none; a `.l10n.php` next to it gets a note to regenerate it.
+- **Not found**: a file without the entry is left alone (a second locale after the `.pot` is done); a msgid that no
+  file given has is refused, since it is likely a typo, naming the contexts a file has it with, or saying it is only an
+  obsolete (`#~`) entry.
+- A string a script used is also in its `{domain}-{locale}-{md5}.json` (step 4): when a removed entry referenced a
+  `.js` / `.ts` file, the script says to run `wp i18n make-json` or remove the key by hand.
+- Exit codes: `0` done (with `--dry-run`: would be done) / `1` refused or a check failed, nothing written / `2` usage or
+  setup error.
+- Tests: `bash scripts/test-po-remove-entry.sh "$PWD/scripts/po-remove-entry.py"` (74 scenarios, no network; the path
+  must be absolute). `scripts/po_common.py` holds the parser, the `.mo` reader and the gettext-call search both scripts
+  use.
 
 ### 4) Generate block translation JSON files (if blocks exist)
 
