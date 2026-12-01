@@ -14,6 +14,7 @@ bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 eq()  { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', expected '$3')"; fi }
 status() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (exit $RC, expected $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
 has() { if printf '%s\n' "$OUT" | grep -qE -- "$2"; then ok "$1"; else bad "$1 (no line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
+hasnt() { if printf '%s\n' "$OUT" | grep -qE -- "$2"; then bad "$1 (unexpected line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; else ok "$1"; fi }
 run() { OUT="$(bash "$SCRIPT" --wp "$W/fake-wp" "$@" 2>&1)"; RC=$?; }
 config() { python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))[sys.argv[2]]))' "$W/config.json" "$1"; }
 
@@ -36,6 +37,17 @@ case "${FAKE_MODE:-ok}" in
         printf '@@JBCC status=404\n@@JBCC-HTML-BEGIN@@\n%s\n@@JBCC-HTML-END@@\n' "$page" ;;
     error)
         printf '@@JBCC error=The page redirected (302 http://example.test/cart/). Pass the final URL with --path.\n' ;;
+    midline)
+        # An error printed right after a half page that did not end with a newline.
+        printf '<html><head><style id="a">x</style></head><body><footer>@@JBCC error=The page redirected (302 http://example.test/cart/). Pass the final URL with --path.\n' ;;
+    stopped)
+        # PHP logs a fatal error with a long stack trace, then WordPress flushes the
+        # half page (one long line) before render.php prints its error.
+        printf 'PHP Fatal error:  Uncaught Error: Call to undefined function foo() in theme/functions.php:12\nStack trace:\n'
+        for i in $(seq 0 29); do printf '#%s wp-includes/class-wp-hook.php(324): frame_%s()\n' "$i" "$i"; done
+        printf '  thrown in theme/functions.php on line 12\n<html><head>%s</head><body><footer>\n' "$(printf '<style>.x{}</style>%.0s' $(seq 1 200))"
+        printf '@@JBCC error=The page stopped before it finished rendering (exit, die or a fatal error).\n'
+        exit 255 ;;
     fatal)
         printf 'PHP Fatal error:  Uncaught Error: Call to undefined function foo()\n'; exit 255 ;;
     truncated)
@@ -90,6 +102,20 @@ FAKE_MODE=error run
 status "an error from render.php exits 2" 2
 has "shows the error from render.php" 'The page redirected \(302 http://example\.test/cart/\)'
 
+FAKE_MODE=midline run
+status "an error after a half page exits 2" 2
+has "finds the error after a half page without a newline" '^run\.sh: The page redirected \(302 http://example\.test/cart/\)'
+hasnt "shows no half page for a redirect" '<footer>'
+
+FAKE_MODE=stopped run
+status "a page that stopped exits 2" 2
+has "says the page stopped" '^run\.sh: The page stopped before it finished rendering'
+has "shows PHP's fatal error from above the stack trace" '^  \| Fatal error: +Uncaught Error: Call to undefined function foo\(\) in theme/functions\.php:12$'
+has "shows the last lines of the output" '^  \| +thrown in theme/functions\.php on line 12$'
+has "shows the start of the half page" '^  \| <html><head><style>'
+hasnt "keeps the output short" 'frame_5\(\)'
+if printf '%s\n' "$OUT" | awk 'length > 310 { bad = 1 } END { exit bad }'; then ok "cuts long lines"; else bad "cuts long lines"; fi
+
 FAKE_MODE=fatal run
 status "a fatal error exits 2" 2
 has "shows the last lines of the WP-CLI output" 'Uncaught Error: Call to undefined function foo'
@@ -106,6 +132,8 @@ status "an option without its value exits 2" 2
 OUT="$(bash "$SCRIPT" --help 2>&1)"; RC=$?
 status "--help exits 0" 0
 has "--help shows the options" '--no-critical'
+has "--help says B comes after A for --after A:B" '^  --after A:B +every A comes before the first B \(B is after A\)$'
+has "--help shows the exit codes to the end" 'could not render \(Boost missing or active, redirect, fatal error, no HTML\)\.$'
 
 echo
 echo "$PASS passed, $FAIL failed"

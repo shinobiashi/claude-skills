@@ -13,10 +13,14 @@
  *   css_excludes  array|null. Boost's "minify_css_excludes" (null: Boost's defaults).
  *
  * Output: "@@JBCC key=value" lines, then the HTML between "@@JBCC-HTML-BEGIN@@"
- * and "@@JBCC-HTML-END@@". A failure prints "@@JBCC error=<message>" instead.
+ * and "@@JBCC-HTML-END@@". A failure prints "@@JBCC error=<message>" on a line of
+ * its own instead.
  *
  * Boost writes the concat paths to options (Transient::set() is update_option()),
- * so the whole render runs inside a database transaction that is rolled back.
+ * and the inactive Boost's Jetpack autoloader caches the plugin paths, Boost's
+ * included, with set_transient() in the "shutdown" action. So everything from
+ * loading Boost to the end of the process runs inside one database transaction,
+ * rolled back by a shutdown function that runs after the "shutdown" action.
  */
 
 $jbcc_info = static function ( $key, $value ) {
@@ -43,6 +47,46 @@ foreach ( array( 'vendor/autoload_packages.php', 'app/lib/minify/functions-helpe
 	}
 }
 
+global $wpdb, $wp, $wp_styles;
+
+// From here on, every database write is rolled back, up to the end of the process.
+// PHP runs shutdown functions in the order they were registered, and WordPress
+// registered shutdown_action_hook() (the "shutdown" action) while it loaded, so the
+// ROLLBACK below comes after the whole action, where the Jetpack autoloader that
+// Boost brings writes its transient. A redirect or a die() ends the request early;
+// report it instead of half a page.
+$GLOBALS['jbcc_state'] = array(
+	'done'     => false, // The page, or an error, has been printed.
+	'redirect' => null,
+	'ob_level' => ob_get_level(),
+);
+register_shutdown_function(
+	static function () use ( $jbcc_info ) {
+		global $wpdb;
+		$wpdb->query( 'ROLLBACK' );
+		$state = $GLOBALS['jbcc_state'];
+		if ( $state['done'] ) {
+			return;
+		}
+		// Print what is left of the half-rendered page, PHP's error message included.
+		// WordPress's wp_ob_end_flush_all() in the "shutdown" action has usually done
+		// it already. The page rarely ends with a newline.
+		while ( ob_get_level() > $state['ob_level'] ) {
+			if ( ! ob_end_flush() ) {
+				break; // A buffer that cannot be removed.
+			}
+		}
+		echo "\n";
+		$jbcc_info(
+			'error',
+			$state['redirect']
+				? 'The page redirected (' . $state['redirect'] . '). Pass the final URL with --path.'
+				: 'The page stopped before it finished rendering (exit, die or a fatal error).'
+		);
+	}
+);
+$wpdb->query( 'START TRANSACTION' );
+
 // Boost's data-sync getter is defined by the plugin bootstrap, which does not run
 // while the plugin is inactive. The minify helpers only ask it for the exclude list.
 $GLOBALS['jbcc_css_excludes'] = $jbcc_config['css_excludes'];
@@ -68,6 +112,7 @@ $jbcc_concat_class   = '\Automattic\Jetpack_Boost\Lib\Minify\Concatenate_CSS';
 $jbcc_critical_class = '\Automattic\Jetpack_Boost\Lib\Critical_CSS\Display_Critical_CSS';
 foreach ( array( $jbcc_concat_class, $jbcc_critical_class ) as $jbcc_class ) {
 	if ( ! class_exists( $jbcc_class ) ) {
+		$GLOBALS['jbcc_state']['done'] = true;
 		$jbcc_info( 'error', 'This Boost version has no ' . $jbcc_class . ' (the script was written against Boost 4.7).' );
 		return;
 	}
@@ -89,12 +134,7 @@ if ( $jbcc_query ) {
 	parse_str( $jbcc_query, $_GET );
 }
 
-// A redirect or a die() ends the request early; report it instead of half a page.
-$GLOBALS['jbcc_state'] = array(
-	'done'     => false,
-	'redirect' => null,
-	'ob_level' => ob_get_level(),
-);
+// The shutdown function names the destination of a redirect.
 add_filter(
 	'wp_redirect',
 	static function ( $location, $status ) {
@@ -104,28 +144,6 @@ add_filter(
 	PHP_INT_MAX,
 	2
 );
-register_shutdown_function(
-	static function () use ( $jbcc_info ) {
-		global $wpdb;
-		$state = $GLOBALS['jbcc_state'];
-		if ( $state['done'] ) {
-			return;
-		}
-		$wpdb->query( 'ROLLBACK' );
-		while ( ob_get_level() > $state['ob_level'] ) {
-			ob_end_clean();
-		}
-		$jbcc_info(
-			'error',
-			$state['redirect']
-				? 'The page redirected (' . $state['redirect'] . '). Pass the final URL with --path.'
-				: 'The page stopped before it finished rendering (exit, die or a fatal error).'
-		);
-	}
-);
-
-global $wpdb, $wp, $wp_styles;
-$wpdb->query( 'START TRANSACTION' );
 
 if ( ! defined( 'WP_USE_THEMES' ) ) {
 	define( 'WP_USE_THEMES', true );
@@ -148,7 +166,7 @@ ob_start();
 require ABSPATH . WPINC . '/template-loader.php';
 $jbcc_html = ob_get_clean();
 
-$wpdb->query( 'ROLLBACK' );
+// The transaction stays open: the shutdown function rolls it back.
 $GLOBALS['jbcc_state']['done'] = true;
 
 $jbcc_info( 'boost_version', $jbcc_version['Version'] );

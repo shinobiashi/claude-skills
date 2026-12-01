@@ -1,6 +1,6 @@
 ---
 name: jetpack-boost-css-check
-description: Jetpack Boost をローカルで有効にせずに、本番で Boost が出す CSS の並びを確かめるスキル。ローカルにある無効な Boost プラグインのクラス（CSS の連結 Concatenate_CSS と、Critical CSS による非同期読み込み asynchronize_stylesheets）に WordPress のページを WP-CLI で通して描画し（render.php。DB への書き込みはトランザクションで巻き戻す）、`<link rel=stylesheet>` と `<style>` を文書の順に、`<noscript>` の中か・非同期か・連結されたかの印つきで並べ、「A は B より後」「この id は無い」「この CSS は非同期にならない」などを判定して終了コードで返す（head-report.py）。本番の DB の複製で Jetpack を有効にすると「サイトの重複（Identity Crisis）」が起きるので有効にできない、というときに使う。「本番でだけ CSS の効き方が違う」「Boost の連結で CSS の順番が変わる」「グローバルスタイルより前に出てしまう」「Critical CSS でテーマの CSS が後から効いてページが動く」「この CSS が Boost の連結から外れているか確かめて」「Boost を有効にせずに確かめて」「インラインにした CSS が Boost の後でも正しい位置に出るか」などと言われたら使う。
+description: Jetpack Boost をローカルで有効にせずに、本番で Boost が出す CSS の並びを確かめるスキル。ローカルにある無効な Boost プラグインのクラス（CSS の連結 Concatenate_CSS と、Critical CSS による非同期読み込み asynchronize_stylesheets）に WordPress のページを WP-CLI で通して描画し（render.php。終了時の shutdown までの DB への書き込みをトランザクションで巻き戻す）、`<link rel=stylesheet>` と `<style>` を文書の順に、`<noscript>` の中か・非同期か・連結されたかの印つきで並べ、「B は A より後」「この id は無い」「この CSS は非同期にならない」などを判定して終了コードで返す（head-report.py）。本番の DB の複製で Jetpack を有効にすると「サイトの重複（Identity Crisis）」が起きるので有効にできない、というときに使う。「本番でだけ CSS の効き方が違う」「Boost の連結で CSS の順番が変わる」「グローバルスタイルより前に出てしまう」「Critical CSS でテーマの CSS が後から効いてページが動く」「この CSS が Boost の連結から外れているか確かめて」「Boost を有効にせずに確かめて」「インラインにした CSS が Boost の後でも正しい位置に出るか」などと言われたら使う。
 ---
 
 # jetpack-boost-css-check — Boost を有効にせずに、本番の CSS の並びを確かめる
@@ -15,10 +15,11 @@ Jetpack Boost の「CSS の連結」と「Critical CSS」は、本番でだけ `
 
 | ファイル | 役割 |
 |---|---|
-| `scripts/run.sh` | 入口。WP-CLI の `eval` で `render.php` を実行し、描画した HTML を取り出して `head-report.py` に渡す。exit 0 判定がすべて合格 / 1 不合格がある / 2 描画できなかった（Boost が無い・有効・リダイレクト・致命的なエラー） |
-| `scripts/render.php` | WordPress の中で動く。`$wp_styles` を Boost の `Concatenate_CSS` に差し替え、`Display_Critical_CSS::asynchronize_stylesheets()` を `style_loader_tag` に、`display_critical_css()` を `wp_head` に掛けてから、指定したページを `template-loader.php` で描画する。DB への書き込み（Boost は連結のパスを `jb_transient_concat_paths_*` の option に書く）はトランザクションで巻き戻す |
+| `scripts/run.sh` | 入口。WP-CLI の `eval` で `render.php` を実行し、描画した HTML を取り出して `head-report.py` に渡す。exit 0 判定がすべて合格 / 1 不合格がある / 2 描画できなかった（Boost が無い・有効・リダイレクト・`exit`・致命的なエラー。`exit`・致命的なエラーでは、PHP のエラーと出力の最後を表示する） |
+| `scripts/render.php` | WordPress の中で動く。`$wp_styles` を Boost の `Concatenate_CSS` に差し替え、`Display_Critical_CSS::asynchronize_stylesheets()` を `style_loader_tag` に、`display_critical_css()` を `wp_head` に掛けてから、指定したページを `template-loader.php` で描画する。Boost を読み込んでからプロセスの終わりまでの DB への書き込みを 1 つのトランザクションにまとめ、WordPress の `shutdown` アクションが終わった後に巻き戻す。Boost は連結のパスを `jb_transient_concat_paths_*` の option に書き、Boost の Jetpack autoloader は `shutdown` アクションで、無効な Boost を含むプラグインのパスを `jetpack_autoloader_plugin_paths` の transient に書く（巻き戻せないものは「再現しないもの」） |
 | `scripts/head-report.py` | HTML の `<link rel=stylesheet>` と `<style>` を文書の順に並べる。各行には、場所（head/body）・`<noscript>` の中か・`async`（Boost の非同期）・`concat`（`/_jb_static/` か `/boost-cache/static/`）の印を付ける。指定した判定の結果を `PASS`/`FAIL` で出す |
 | `scripts/test-head-report.sh`・`scripts/test-run.sh` | シナリオテスト（偽の WP-CLI と HTML の雛形で動く。WordPress もネットワークも不要） |
+| `scripts/test-render.sh` | `render.php` を実際に動かすシナリオテスト。`run.sh` が作るコードを偽の WP-CLI が php で実行する。偽の `$wpdb` が SQL を順に記録し、WordPress のフック・`shutdown` アクション・テンプレートと Boost はスタブ（php が無ければ飛ばす） |
 
 必要なもの:
 - ローカルの WordPress（Studio・wp-env など）に、Boost が**無効のまま**インストールされていること。
@@ -58,6 +59,7 @@ bash "$S" --wp "npx wp-env run cli wp" --cwd <project> --path /shop/ --present '
 
 - **`--path`**: サイトのルートからのパス。クエリも付けられる（`/?p=22`）。
   - リダイレクトするページ（空のカートのチェックアウトなど）は exit 2 になり、行き先を表示する。表示された行き先を `--path` に渡し直す。
+  - `exit`・`die`・致命的なエラーで止まったページも exit 2 になり、PHP のエラー（最初の 1 行）と出力の最後の数行を表示する。
   - 404 は警告を出して描画を続ける。下書きの投稿は 404 になる。
 - **判定**（id はシェルのワイルドカード可。連結した CSS は `all-css-*` のように id が毎回変わる）:
 
@@ -84,7 +86,8 @@ bash "$S" --wp "npx wp-env run cli wp" --cwd <project> --path /shop/ --present '
 
 - **JS の連結と「JS の後回し」**（render-blocking-js の出力バッファーでの書き換え）・画像の CDN・ページキャッシュ: どれも通していない。
 - **本物の Critical CSS の中身と、`load` での無効化**: 中身はダミーで、`load` での無効化はブラウザーの JS で行う。
-- **キャッシュのあるローカル**: 永続的なオブジェクトキャッシュ（Redis など）があると、巻き戻した option がキャッシュに残る（Boost が連結の URL を解くときに読むだけで、害は小さい）。MyISAM の表は巻き戻せない。
+- **キャッシュのあるローカル**: 永続的なオブジェクトキャッシュ（Redis など）があると、巻き戻した option がキャッシュに残る（Boost が連結の URL を解くときに読むだけで、害は小さい）。Jetpack の autoloader の transient（`jetpack_autoloader_plugin_paths`）は DB に入らずキャッシュに残るので、巻き戻らない。次のリクエストで、他のプラグインの autoloader が無効な Boost のパッケージも読み込みの候補にすることがある（そのリクエストの終わりに書き直される）。
+- **巻き戻せない書き込み**: MyISAM の表。MySQL では、DDL（`CREATE TABLE`・`ALTER TABLE` など。初めての表示で表を作るプラグイン）と `START TRANSACTION` が暗黙にコミットするので、それを実行するプラグインがあると（`COMMIT` も同じ）、それまでの書き込みも巻き戻らない。描画中に PHP の `register_shutdown_function()` で登録された処理は、巻き戻しの後に動くので、その書き込みも巻き戻らない。
 - **ログイン状態**: WP-CLI からの描画なので、ログインしていない訪問者のページになる。
 
 ## 落とし穴
@@ -107,6 +110,7 @@ anchor-base-ec PR #13（2026-11-26）: テーマの CSS を `<link>` から `<st
 D=~/Dev/claude-skills/skills/jetpack-boost-css-check/scripts
 bash "$D/test-head-report.sh" "$D/head-report.py"
 bash "$D/test-run.sh" "$D/run.sh"
+bash "$D/test-render.sh" "$D/render.php" "$D/run.sh"   # php が要る（無ければ飛ばす）
 shellcheck -x "$D"/*.sh
 php -l "$D/render.php"
 ```

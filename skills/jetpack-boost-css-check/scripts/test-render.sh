@@ -1,0 +1,376 @@
+#!/usr/bin/env bash
+# Scenario tests that run render.php for real: run.sh builds the `wp eval` code from it,
+# and a fake WP-CLI runs that code under plain php against a fake $wpdb that records
+# the queries, stubbed WordPress (hooks, the "shutdown" action, the template loader)
+# and a stub Boost (no WordPress, no network).
+# Usage: bash test-render.sh [path/to/render.php] [path/to/run.sh]
+# head-report.py is taken from run.sh's directory.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+RENDER="${1:-$HERE/render.php}"
+RUN="${2:-$HERE/run.sh}"
+if ! command -v php >/dev/null 2>&1; then
+    echo "test-render.sh: php is not installed; skipped"
+    exit 0
+fi
+W="$(mktemp -d)"
+trap 'rm -rf "$W"' EXIT
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
+status() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (exit $RC, expected $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
+has() { if printf '%s\n' "$OUT" | grep -qE -- "$2"; then ok "$1"; else bad "$1 (no line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
+hasnt() { if printf '%s\n' "$OUT" | grep -qE -- "$2"; then bad "$1 (unexpected line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; else ok "$1"; fi }
+# What WP-CLI printed (render.php's own output), before run.sh read it.
+raw_has() { if grep -qE -- "$2" "$W/raw.txt" 2>/dev/null; then ok "$1"; else bad "$1 (no line matching '$2' in the WP-CLI output)"; sed 's/^/         | /' "$W/raw.txt" 2>/dev/null; fi }
+raw_hasnt() { if grep -qE -- "$2" "$W/raw.txt" 2>/dev/null; then bad "$1 (unexpected line matching '$2' in the WP-CLI output)"; sed 's/^/         | /' "$W/raw.txt"; else ok "$1"; fi }
+# The queries the fake $wpdb received, in order.
+queries() {
+    local got
+    got="$(cat "$W/sql.log" 2>/dev/null)"
+    if [ "$got" = "$2" ]; then
+        ok "$1"
+    else
+        bad "$1"
+        echo "         queries:"; printf '%s\n' "$got" | sed 's/^/         | /'
+        echo "         expected:"; printf '%s\n' "$2" | sed 's/^/         | /'
+    fi
+}
+run() { rm -f "$W/sql.log" "$W/raw.txt"; OUT="$(bash "$W/skill/run.sh" --wp "$W/fake-wp" "$@" 2>&1)"; RC=$?; }
+
+# run.sh reads render.php and head-report.py from its own directory.
+mkdir -p "$W/skill" "$W/wp/wp-includes" "$W/plugins"
+cp "$RUN" "$W/skill/run.sh"
+cp "$RENDER" "$W/skill/render.php"
+cp "$(dirname "$RUN")/head-report.py" "$W/skill/head-report.py"
+
+# The fake WP-CLI: `wp eval CODE` runs CODE in the stubbed WordPress.
+cat >"$W/fake-wp" <<'FAKE'
+#!/usr/bin/env bash
+W="$(cd "$(dirname "$0")" && pwd)"
+[ "$1" = eval ] || { echo "fake-wp: expected eval, got $1"; exit 1; }
+printf '%s' "$2" >"$W/code.php"
+php -n -d display_errors=1 -d log_errors=0 -d error_reporting=-1 "$W/harness.php" "$W/code.php" >"$W/raw.txt" 2>&1
+rc=$?
+cat "$W/raw.txt"
+exit "$rc"
+FAKE
+chmod +x "$W/fake-wp"
+
+# WordPress as WP-CLI has loaded it, just enough for render.php.
+cat >"$W/harness.php" <<'PHP'
+<?php
+define( 'ABSPATH', __DIR__ . '/wp/' );
+define( 'WPINC', 'wp-includes' );
+define( 'WP_PLUGIN_DIR', __DIR__ . '/plugins' );
+
+$GLOBALS['jbcc_test_hooks'] = array();
+function add_filter( $hook, $callback, $priority = 10, $accepted_args = 1 ) {
+	$GLOBALS['jbcc_test_hooks'][ $hook ][ $priority ][] = array( $callback, $accepted_args );
+	return true;
+}
+function add_action( $hook, $callback, $priority = 10, $accepted_args = 1 ) {
+	return add_filter( $hook, $callback, $priority, $accepted_args );
+}
+function jbcc_test_callbacks( $hook ) {
+	$by_priority = isset( $GLOBALS['jbcc_test_hooks'][ $hook ] ) ? $GLOBALS['jbcc_test_hooks'][ $hook ] : array();
+	ksort( $by_priority );
+	return $by_priority ? array_merge( ...array_values( $by_priority ) ) : array();
+}
+function apply_filters( $hook, ...$args ) {
+	foreach ( jbcc_test_callbacks( $hook ) as $entry ) {
+		$args[0] = call_user_func_array( $entry[0], array_slice( $args, 0, $entry[1] ) );
+	}
+	return $args[0];
+}
+function do_action( $hook, ...$args ) {
+	foreach ( jbcc_test_callbacks( $hook ) as $entry ) {
+		call_user_func_array( $entry[0], array_slice( $args, 0, $entry[1] ) );
+	}
+}
+
+// The fake $wpdb appends every query to sql.log, so the log survives exit and fatal errors.
+class Jbcc_Test_Wpdb {
+	public function query( $sql ) {
+		file_put_contents( __DIR__ . '/sql.log', $sql . "\n", FILE_APPEND );
+		return true;
+	}
+}
+function jbcc_test_write( $name, $value = '1' ) {
+	$GLOBALS['wpdb']->query( "UPDATE wp_options SET option_value = '{$value}' WHERE option_name = '{$name}'" );
+}
+function set_transient( $transient, $value ) {
+	jbcc_test_write( '_transient_' . $transient, implode( ',', (array) $value ) );
+	return true;
+}
+
+// wp-settings.php registers shutdown_action_hook() while WordPress loads, and
+// default-filters.php hooks wp_ob_end_flush_all() to "shutdown" at priority 1.
+function shutdown_action_hook() {
+	do_action( 'shutdown' );
+}
+function wp_ob_end_flush_all() {
+	$levels = ob_get_level();
+	for ( $i = 0; $i < $levels; $i++ ) {
+		ob_end_flush();
+	}
+}
+register_shutdown_function( 'shutdown_action_hook' );
+if ( ! getenv( 'FAKE_NO_FLUSH' ) ) {
+	add_action( 'shutdown', 'wp_ob_end_flush_all', 1 );
+}
+// Another plugin that writes to the database at the end of every request.
+add_action(
+	'shutdown',
+	static function () {
+		jbcc_test_write( 'written_at_shutdown' );
+	},
+	PHP_INT_MAX
+);
+
+class WP_Styles {}
+class Jbcc_Test_WP {
+	public function main() {
+		jbcc_test_write( 'written_by_wp_main' );
+	}
+}
+function wp_styles() {
+	global $wp_styles;
+	if ( ! ( $wp_styles instanceof WP_Styles ) ) {
+		$wp_styles = new WP_Styles();
+	}
+	return $wp_styles;
+}
+function home_url( $path = '' ) {
+	$home = getenv( 'FAKE_HOME' ) ? getenv( 'FAKE_HOME' ) : 'http://localhost:8881';
+	return rtrim( $home, '/' ) . '/' . ltrim( $path, '/' );
+}
+function wp_parse_url( $url, $component = -1 ) {
+	return parse_url( $url, $component );
+}
+function get_file_data( $file, $headers ) {
+	$text = (string) file_get_contents( $file );
+	$data = array();
+	foreach ( $headers as $key => $name ) {
+		$data[ $key ] = preg_match( '/^[\s\/*#@]*' . preg_quote( $name, '/' ) . ':(.*)$/mi', $text, $m ) ? trim( $m[1] ) : '';
+	}
+	return $data;
+}
+function is_404() {
+	return (bool) getenv( 'FAKE_404' );
+}
+function wp_redirect( $location, $status = 302 ) {
+	apply_filters( 'wp_redirect', $location, $status );
+	return true;
+}
+if ( getenv( 'FAKE_ACTIVE' ) ) {
+	// Defined by an active Boost.
+	function jetpack_boost_page_optimize_generate_concat_path() {}
+}
+
+$wpdb      = new Jbcc_Test_Wpdb();
+$wp        = new Jbcc_Test_WP();
+$wp_styles = null;
+
+// WP-CLI's `wp eval` runs the code inside a method, so its variables are local.
+function jbcc_test_eval( $code ) {
+	eval( $code );
+}
+jbcc_test_eval( (string) file_get_contents( $argv[1] ) );
+PHP
+
+# The template loader prints the stylesheets through the same hooks as WordPress,
+# then ends the way FAKE_PAGE says.
+cat >"$W/wp/wp-includes/template-loader.php" <<'PHP'
+<?php
+global $wp_styles;
+// Boost writes the concat paths to an option while the page renders.
+jbcc_test_write( 'written_while_rendering' );
+$jbcc_test_link = static function ( $id, $handle, $href ) {
+	echo apply_filters( 'style_loader_tag', "<link rel='stylesheet' id='{$id}' href='{$href}' media='all' />\n", $handle, $href, 'all' );
+};
+if ( getenv( 'FAKE_MINIFY' ) ) {
+	ob_start(
+		static function ( $html ) {
+			return str_replace( "\n", ' ', $html );
+		}
+	);
+}
+echo "<!DOCTYPE html><html><head>\n";
+do_action( 'wp_head' );
+if ( $wp_styles instanceof \Automattic\Jetpack_Boost\Lib\Minify\Concatenate_CSS && $wp_styles->allow_gzip_compression ) {
+	$jbcc_test_link( 'all-css-0', 'all-css-0', 'http://localhost:8881/_jb_static/??/a.css,/b.css' );
+}
+$jbcc_test_link( 'theme-css', 'theme', 'http://localhost:8881/theme.css' );
+echo "<style id='global-styles-inline-css'>:root{}</style>\n";
+echo '<!-- excludes: ' . json_encode( jetpack_boost_ds_get( 'minify_css_excludes' ) ) . ' other: ' . json_encode( jetpack_boost_ds_get( 'minify_js_excludes' ) ) . " -->\n";
+echo '<!-- host: ' . $_SERVER['HTTP_HOST'] . ' name: ' . $_SERVER['SERVER_NAME'] . ' get: ' . json_encode( $_GET ) . " -->\n";
+echo '</head><body><footer>';
+switch ( getenv( 'FAKE_PAGE' ) ) {
+	case 'redirect':
+		wp_redirect( 'http://localhost:8881/cart/', 302 );
+		exit;
+	case 'exit':
+		exit;
+	case 'fatal':
+		jbcc_test_undefined_function();
+}
+echo "</footer></body></html>\n";
+PHP
+
+# A stub Boost: the two classes render.php uses (same behaviour as Boost 4.7 for one
+# <link>), the default exclude list, and the Jetpack autoloader's shutdown handler,
+# which caches the plugin paths, the inactive Boost's included.
+mkdir -p "$W/plugins/jetpack-boost/vendor" "$W/plugins/jetpack-boost/app/lib/minify"
+printf '<?php\n/**\n * Plugin Name: Jetpack Boost\n * Version: 4.7.0\n */\n' >"$W/plugins/jetpack-boost/jetpack-boost.php"
+printf '<?php\n' >"$W/plugins/jetpack-boost/app/lib/minify/functions-helpers.php"
+cat >"$W/plugins/jetpack-boost/vendor/autoload_packages.php" <<'PHP'
+<?php
+namespace Automattic\Jetpack_Boost\Lib\Minify {
+	class Concatenate_CSS extends \WP_Styles {
+		public $allow_gzip_compression = false;
+		public function __construct( $styles ) {}
+	}
+}
+namespace Automattic\Jetpack_Boost\Lib\Critical_CSS {
+	class Display_Critical_CSS {
+		private $css;
+		public function __construct( $css ) {
+			$this->css = $css;
+		}
+		public function asynchronize_stylesheets( $html, $handle, $href, $media ) {
+			$async = str_replace( "media='{$media}'", "media='not all' data-media='{$media}' onload='this.media=this.dataset.media'", $html );
+			return '<noscript>' . $html . '</noscript>' . $async;
+		}
+		public function display_critical_css() {
+			echo '<style id="jetpack-boost-critical-css">' . $this->css . "</style>\n";
+		}
+	}
+}
+namespace Automattic\Jetpack_Boost\Modules\Optimizations\Minify {
+	if ( ! getenv( 'FAKE_NO_DEFAULT_EXCLUDES' ) ) {
+		class Minify_CSS {
+			public static $default_excludes = array( 'boost-default' );
+		}
+	}
+}
+namespace {
+	add_action(
+		'shutdown',
+		static function () {
+			set_transient( 'jetpack_autoloader_plugin_paths', array( '{{WP_PLUGIN_DIR}}/jetpack-boost' ) );
+		}
+	);
+}
+PHP
+# A Boost without the classes; its autoloader still hooks "shutdown".
+mkdir -p "$W/plugins/old-boost/vendor" "$W/plugins/old-boost/app/lib/minify"
+cp "$W/plugins/jetpack-boost/jetpack-boost.php" "$W/plugins/old-boost/jetpack-boost.php"
+cp "$W/plugins/jetpack-boost/app/lib/minify/functions-helpers.php" "$W/plugins/old-boost/app/lib/minify/"
+cat >"$W/plugins/old-boost/vendor/autoload_packages.php" <<'PHP'
+<?php
+add_action(
+	'shutdown',
+	static function () {
+		set_transient( 'jetpack_autoloader_plugin_paths', array( '{{WP_PLUGIN_DIR}}/old-boost' ) );
+	}
+);
+PHP
+
+write() { printf "UPDATE wp_options SET option_value = '%s' WHERE option_name = '%s'" "${2:-1}" "$1"; }
+PLUGIN_AT_SHUTDOWN="$(write written_at_shutdown)"
+# Everything render.php leads to, from WP::main() to the end of the "shutdown" action,
+# between one START TRANSACTION and the ROLLBACK.
+RENDERED="START TRANSACTION
+$(write written_by_wp_main)
+$(write written_while_rendering)
+$(write _transient_jetpack_autoloader_plugin_paths '{{WP_PLUGIN_DIR}}/jetpack-boost')
+$PLUGIN_AT_SHUTDOWN
+ROLLBACK"
+
+echo "render.php: a page"
+run --after 'all-css-*:theme-css' --present jetpack-boost-critical-css --async 'all-css-*' --async theme-css
+status "a rendered page with passing checks exits 0" 0
+has "concatenates and loads the CSS asynchronously like Boost" '^4/4 checks passed$'
+has "reports Boost's version" '^boost_version: 4\.7\.0$'
+raw_has "prints the start marker run.sh looks for" '^@@JBCC-HTML-BEGIN@@$'
+raw_has "prints the end marker run.sh looks for" '^@@JBCC-HTML-END@@$'
+raw_hasnt "no PHP warning, notice or error" '(Warning|Notice|Deprecated|Fatal error)'
+queries "starts the transaction before rendering and rolls it back after the shutdown action" "$RENDERED"
+raw_has "jetpack_boost_ds_get() returns Boost's default exclude list" 'excludes: \["boost-default"\]'
+raw_has "jetpack_boost_ds_get() returns nothing for another key" 'other: null'
+
+run --no-critical --no-concat --css-excludes "a, b" --absent jetpack-boost-critical-css --absent 'all-css-*' --not-async theme-css
+status "--no-critical --no-concat renders" 0
+has "leaves the stylesheets alone" '^3/3 checks passed$'
+raw_has "jetpack_boost_ds_get() returns --css-excludes" 'excludes: \["a","b"\]'
+queries "still rolls everything back" "$RENDERED"
+
+run --css-excludes ""
+raw_has "jetpack_boost_ds_get() returns an empty --css-excludes as is" 'excludes: \[\]'
+
+FAKE_NO_DEFAULT_EXCLUDES=1 run
+raw_has "jetpack_boost_ds_get() falls back to Boost 4.7's defaults without Minify_CSS" 'excludes: \["admin-bar","dashicons","elementor-app"\]'
+
+FAKE_HOME="http://example.test:8080/sub/" run --path 'shop/?orderby=price&x=1'
+has "requests the path under the site's home" '^request: /sub/shop/\?orderby=price&x=1$'
+raw_has "sets the host and the query" 'host: example\.test:8080 name: example\.test get: \{"orderby":"price","x":"1"\}'
+
+FAKE_404=1 run
+has "reports a 404" '^status: 404$'
+has "run.sh warns about the 404" 'WARNING: the page is a 404'
+
+echo "render.php: a page that does not finish"
+FAKE_PAGE=redirect run
+status "a redirect exits 2" 2
+has "names the destination" '^run\.sh: The page redirected \(302 http://localhost:8881/cart/\)\. Pass the final URL with --path\.$'
+raw_has "prints the error on a line of its own after the half page WordPress flushed" '^@@JBCC error=The page redirected'
+queries "a redirect: the render and the shutdown action are rolled back" "$RENDERED"
+
+FAKE_PAGE="exit" run
+status "an exit exits 2" 2
+has "an exit: says the page stopped" '^run\.sh: The page stopped before it finished rendering'
+queries "an exit: the render and the shutdown action are rolled back" "$RENDERED"
+
+FAKE_PAGE=fatal run
+status "a fatal error exits 2" 2
+has "a fatal error: says the page stopped" '^run\.sh: The page stopped before it finished rendering'
+has "shows PHP's fatal error" 'Call to undefined function jbcc_test_undefined_function\(\)'
+queries "a fatal error: the render and the shutdown action are rolled back" "$RENDERED"
+
+# Without wp_ob_end_flush_all(), render.php empties the buffers itself, a plugin's
+# output filter (here a minifier that joins the lines) included.
+FAKE_PAGE=fatal FAKE_NO_FLUSH=1 FAKE_MINIFY=1 run
+has "unflushed buffers: shows PHP's fatal error" 'Call to undefined function jbcc_test_undefined_function\(\)'
+if tail -n 1 "$W/raw.txt" | grep -q '^@@JBCC error=The page stopped'; then
+    ok "unflushed buffers: the error comes last, on a line of its own"
+else
+    bad "unflushed buffers: the error comes last, on a line of its own"; sed 's/^/         | /' "$W/raw.txt"
+fi
+
+echo "render.php: Boost missing, active or too old"
+FAKE_ACTIVE=1 run
+status "an active Boost exits 2" 2
+has "says Boost is active" '^run\.sh: Jetpack Boost is active on this site'
+queries "an active Boost: no transaction, nothing rendered" "$PLUGIN_AT_SHUTDOWN"
+raw_hasnt "an active Boost: no page" '@@JBCC-HTML-BEGIN@@'
+
+run --boost-dir "$W/nowhere"
+status "a missing Boost exits 2" 2
+has "names the missing file" 'Jetpack Boost not found: .*/nowhere/vendor/autoload_packages\.php is missing'
+queries "a missing Boost: no transaction, nothing rendered" "$PLUGIN_AT_SHUTDOWN"
+
+run --boost-dir old-boost
+status "a Boost without the classes exits 2" 2
+has "names the missing class" 'This Boost version has no .*Concatenate_CSS'
+raw_hasnt "reports only the missing class" '@@JBCC error=The page stopped'
+queries "a Boost without the classes: its autoloader's shutdown write is rolled back" "START TRANSACTION
+$(write _transient_jetpack_autoloader_plugin_paths '{{WP_PLUGIN_DIR}}/old-boost')
+$PLUGIN_AT_SHUTDOWN
+ROLLBACK"
+
+echo
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

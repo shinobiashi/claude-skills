@@ -19,7 +19,11 @@
 #   --save-html FILE    keep the rendered HTML
 #
 # Checks (forwarded to head-report.py; IDs may be globs):
-#   --present ID  --absent ID  --after A:B  --async ID  --not-async ID
+#   --present ID    at least one element has the ID
+#   --absent ID     no element has the ID, not even inside <noscript>
+#   --after A:B     every A comes before the first B (B is after A)
+#   --async ID      every matching <link> is loaded asynchronously by Boost
+#   --not-async ID  no matching <link> is async, and none has a <noscript> twin
 #
 # Exit codes: 0 rendered and every check passed, 1 a check failed,
 #             2 could not render (Boost missing or active, redirect, fatal error, no HTML).
@@ -40,6 +44,15 @@ CHECKS=()
 
 die() { echo "run.sh: $*" >&2; exit 2; }
 need() { [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
+# The WP-CLI output without the @@JBCC lines, kept short: the first PHP fatal error
+# (its message can sit above a long stack trace, or at the end of a long line), then
+# the last $1 lines, each cut to 300 characters (a half-rendered page can be one line).
+show_output() {
+    {
+        grep -m 1 -oE '(Fatal|Parse) error.*' "$OUT"
+        grep -v '@@JBCC' "$OUT" | grep -v '^[[:space:]]*$' | tail -n "$1"
+    } | cut -c 1-300 | sed 's/^/  | /' >&2
+}
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -53,7 +66,7 @@ while [ "$#" -gt 0 ]; do
         --css-excludes) [ "$#" -ge 2 ] || die "--css-excludes needs a value"; EXCLUDES="$2"; EXCLUDES_SET=1; shift 2 ;;
         --save-html) need "$@"; SAVE_HTML="$2"; shift 2 ;;
         --present|--absent|--after|--async|--not-async) need "$@"; CHECKS+=("$1" "$2"); shift 2 ;;
-        -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
 done
@@ -91,13 +104,21 @@ else
 fi
 WP_RC=$?
 
-ERROR="$(sed -n 's/^@@JBCC error=//p' "$OUT" | head -1)"
+# render.php prints its error on a line of its own; still find it after output
+# that did not end with a newline.
+ERROR="$(sed -n 's/^.*@@JBCC error=//p' "$OUT" | head -1)"
 if [ -n "$ERROR" ]; then
-    die "$ERROR"
+    echo "run.sh: $ERROR" >&2
+    case "$ERROR" in
+        "The page stopped"*)
+            echo "run.sh: the WP-CLI output (exit $WP_RC) ends with:" >&2
+            show_output 10 ;;
+    esac
+    exit 2
 fi
 if ! grep -q '^@@JBCC-HTML-BEGIN@@$' "$OUT" || ! grep -q '^@@JBCC-HTML-END@@$' "$OUT"; then
     echo "run.sh: no rendered page in the WP-CLI output (exit $WP_RC). Last lines:" >&2
-    grep -v '^@@JBCC' "$OUT" | tail -n 15 | sed 's/^/  | /' >&2
+    show_output 15
     exit 2
 fi
 

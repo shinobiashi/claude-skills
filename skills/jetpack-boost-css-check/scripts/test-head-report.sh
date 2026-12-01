@@ -87,6 +87,23 @@ run "$W/boost.html" --absent missing-css --present fonts-css --absent all-css-ab
 status "one failing check among passing ones exits 1" 1
 has "counts the passed checks" '^2/3 checks passed$'
 
+# Boost's async <link> has both media="not all" and data-media; one half alone is not async.
+cat >"$W/half-async.html" <<'HTML'
+<html><head>
+<link rel="stylesheet" id="data-media-only-css" href="/a.css" media="all" data-media="all">
+<link rel="stylesheet" id="not-all-only-css" href="/b.css" media="not all">
+</head><body></body></html>
+HTML
+run "$W/half-async.html"
+has "data-media with media=\"all\" is not marked async" '^  0  head   link   data-media-only-css$'
+has "media=\"not all\" without data-media is not marked async" '^  1  head   link   not-all-only-css$'
+run "$W/half-async.html" --async data-media-only-css
+status "--async fails for data-media with media=\"all\"" 1
+run "$W/half-async.html" --async not-all-only-css
+status "--async fails for media=\"not all\" without data-media" 1
+run "$W/half-async.html" --not-async data-media-only-css --not-async not-all-only-css
+status "--not-async passes for a link with only one half of Boost's markup" 0
+
 cat >"$W/noscript-only.html" <<'HTML'
 <html><head><noscript><link rel="stylesheet" id="only-css" href="/x.css"></noscript></head><body></body></html>
 HTML
