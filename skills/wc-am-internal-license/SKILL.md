@@ -10,8 +10,8 @@ description: WooCommerce API Manager のクライアント（wc-am-client.php 2.
 
 ```bash
 S=~/.claude/skills/wc-am-internal-license/scripts
-python3 -I "$S/generate.py" --plugin-dir . --product-id 188 --out tools/mu-plugins/jp4wc-pro-internal-license.php
-python3 -I "$S/generate.py" --plugin-dir . --product-id 188 --out tools/mu-plugins/jp4wc-pro-internal-license.php --check   # テンプレートとの差
+python3 -I "$S/generate.py" --plugin-dir . --product-id 190 --out tools/mu-plugins/jp4wc-pro-internal-license.php
+python3 -I "$S/generate.py" --plugin-dir . --product-id 190 --out tools/mu-plugins/jp4wc-pro-internal-license.php --check   # テンプレートとの差
 ```
 
 ## なぜキーが要るのか（キー無しでは更新は取れない）
@@ -29,8 +29,8 @@ python3 -I "$S/generate.py" --plugin-dir . --product-id 188 --out tools/mu-plugi
 
 | 条件 | 外れたとき |
 | --- | --- |
-| WC AM クライアント 2.x（`WC_AM_Client_X_Y_Z`）を、プラグインとして（`'plugin'`）作っている | テーマは対象外。generate.py が止める |
-| クライアントに渡す商品 ID が `null` か整数のリテラル | `null` なら `--product-id` が必須（顧客が設定画面で入れる値。API Manager の商品 ID） |
+| WC AM クライアント 2.x（`WC_AM_Client_X_Y_Z`）を、プラグインとして（`'plugin'`）作っている | テーマは対象外。generate.py が止める。名前空間の中の完全修飾名（`new \WC_AM_Client_2_12_2(`。wcpdf-jp-v1）も読む |
+| クライアントに渡す商品 ID が `null` か整数のリテラル | `null` なら `--product-id` が必須（顧客が設定画面で入れる値。API Manager の商品 ID）。クライアントに親 ID（3 番目の引数）を渡している製品は可変商品なので、社内用の注文で買った**バリエーションの ID** を渡す。親 ID を渡すと generate.py が止める（下の「商品 ID」）。ただし止めるのは親 ID が数字（整数か、引用符付きの数字）のときだけで、定数（wcpdf-jp-v1 の `LICENSE_PRODUCT_ID`）は読まない（要約に `not read` と出る）。可変商品から単純商品に変えた商品（wcpdf-jp-v1 の 10442）は、親 ID と同じ商品 ID が正しい（親 ID が数字なら `--allow-parent-id` を付ける） |
 | 商品 ID が `null` のときは、メインファイルの中で `__FILE__` を渡してクライアントを作っている | 違えば generate.py が止める（クライアントは渡されたファイルのフォルダ名で option を作るので、下位のファイルからだと名前が変わる） |
 | 販売サイトの URL が https の文字列リテラル | 定数などで渡しているなら `--api-url` |
 | ソフトウェア名が英数字と ` ._()&+-` だけ | 違えば `--title` |
@@ -44,7 +44,17 @@ generate.py は、メインのプラグインファイル（`Plugin Name:` の�
 ### 1. 販売サイトで準備する（リポジトリの外。ユーザーが行う）
 
 - 社内用の顧客アカウントを作り、対象の製品の 0 円の注文を作る
-- その注文の有効化数と期限を、使うサイトの数と期間に足りるようにする（**サイトごとに有効化を 1 つ使う**）
+- **定期購入（WooCommerce Subscriptions）の製品は、ストアで購入して作る**（100% 割引のクーポン。割引の種類は「定期購入の割引率（%）」にして更新も 0 円にし、
+  使用制限で社内アカウントのメールアドレスに絞る）。API Manager は定期購入の製品のライセンスを、定期購入の**親注文**（または切り替えの注文）が完了したときにだけ作る
+  （3.8.1 の `WC_AM_Order::update_wc_subscription_order()` が `wcs_get_subscriptions_for_order()` で探し、その既定は親注文と切り替えの注文だけ。注文の側の処理は定期購入の品目を飛ばす）。
+  管理画面で手作りした注文や定期購入には親注文が無いので、ライセンスがいつまでもできず、有効化は「No licensing resources exist」
+  （日本語の販売サイトでは「ライセンスリソースが存在しません」）で断られる。キーと顧客が合っていても同じ（キーが違えば先に「顧客アカウントが存在しません」）。
+  注文の画面の「ライセンス管理」に商品 ID とアクティベーション数（`0 / N`）が出ていれば準備できている。「この注文にはライセンスリソースがありません。」ならできていない
+  （jp4wc-pro で、手作りの定期購入 #10449 の更新注文がこの状態だった。2026-11-19 にストアで買い直した注文でライセンスができ、shop.okatora.co.jp が有効化した）
+- その注文の有効化数と期限を、使うサイトの数と期間に足りるようにする（**サイトごとに有効化を 1 つ使う**。有効化数は商品の設定 × 数量）
+- 有効化が断られたら、販売サイトの WooCommerce → ステータス → ログの `wc-am-api-error-log` で、届いた要求の `wc_am_action`・`product_id`・`object`（サイト）と
+  エラーを確かめられる（要求の中身にキーも書かれるので、読むときは `api_key` の行を除く）。mu-plugin は失敗すると、設定が同じなら 1 時間は試し直さない。
+  販売サイトを直した後は、最長 1 時間待ってから管理画面を開く
 - ユーザーライセンスキーを控える。キーはリポジトリ・チャット・issue に書かない。販売サイトで見られる場所（API Manager 3.8.1 のソースで確認）:
 
   | 場所 | 表示 |
@@ -64,6 +74,16 @@ python3 -I "$S/generate.py" --plugin-dir . [--product-id N] --out tools/mu-plugi
 ```
 
 出力の要約（client・plugin file・product ID・API URL・key constant・settings page）を見て、商品 ID と定数の名前をユーザーに確かめる。
+
+**商品 ID**: API Manager は、注文のライセンス（API リソース）を**買った商品の ID** で持ち、要求の `product_id` と完全に一致するものだけを使う。
+可変商品（定期購入の月間・年間など）では、それはバリエーションの ID で、親の ID ではない。親の ID で有効化すると「No API resources exist」
+（日本語の販売サイトでは「ライセンスリソースが存在しません。マイアカウントにログインして…」）で断られる。API Manager 3.8.1 には親 ID
+（`parent_product_id`）からバリエーションをたどる処理もあるが、最後に `product_id` の一致で絞り直す（`get_active_api_resources_by_product_id()`）ので、
+親 ID では見つからない。同梱のクライアントが送るのは `product_parent_id` という別の名前なので、その処理も働かない。
+社内用の注文がどのバリエーションかは、販売サイトの注文の画面（商品名の後ろのバリエーション名、「ライセンス管理」の商品 ID）で確かめる。
+商品 ID が `null` で、クライアントに親 ID を数字で渡している製品では、`--product-id` に同じ値を渡すと generate.py が止める（要約には `the client's parent product ID is N` と出る）。可変商品から単純商品に変えて親 ID と同じ ID が正しい商品は `--allow-parent-id` で通す。親 ID が定数などで読めないときは止めず、要約に `…, not read` と出るので、販売サイトで可変商品かどうかを確かめる。
+jp4wc-pro は商品 188 が可変の定期購入（189 = 月間、190 = 年間）で、最初に 188 で作ったファイルが本番（shop.okatora.co.jp）でこのエラーになった。
+wp-env のモックは可変商品を再現しないので、商品 ID の誤りは verify-wp-env.sh では見つからない。
 定数の名前は既定で販売サイトのホストから作る（`wc4jp-pro.work` → `WC4JP_PRO_INTERNAL_API_KEY`。同じ販売サイトの製品は同じ定数を共有する）。
 生成したファイルは `php -l` を通してから書く。
 
@@ -81,8 +101,11 @@ python3 -I "$S/generate.py" --plugin-dir . [--product-id N] --out tools/mu-plugi
 ### 3. リポジトリに置く（コード扱い。ブランチと PR で）
 
 - 置き場所は `tools/mu-plugins/`。`.distignore` に `/tools/` を足し、配布 zip に入れない
-- `phpcs.xml` の `WordPress.Files.FileName.InvalidClassFileName` に `<exclude-pattern>tools/mu-plugins/</exclude-pattern>` を足す
-  （ファイル名は製品名、クラス名はテンプレートの版なので一致しない）
+- `phpcs.xml` の `WordPress.Files.FileName.InvalidClassFileName` に `<exclude-pattern>/tools/mu-plugins/[^/]+\.php$</exclude-pattern>` を足す
+  （ファイル名は製品名、クラス名はテンプレートの版なので一致しない）。製品の接頭辞を `PrefixAllGlobals` で検査しているなら、
+  `WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedClassFound` にも同じ除外を足す（クラスは製品共通の `AW_WC_AM_Internal_License_<版>`）。
+  `exclude-pattern` は絶対パスへの正規表現なので、アンカーの無い `tools/mu-plugins/` だと、パスにその文字列を含む場所に clone したとき
+  本体全体の検査が外れる（wcpdf-jp-v1 の review-loop R1-1。jp4wc-pro の `phpcs.xml` はまだアンカーが無い）
 - `composer phpcs`・`phpcbf` の対象と `phpstan.neon` の `paths` に `tools/` を足し、CI で崩れないようにする
 - 生成したファイルは手で直さない。直すならテンプレート（下の「テンプレートを直すとき」）
 
@@ -95,6 +118,8 @@ bash "$S/verify-wp-env.sh" --mu-plugin tools/mu-plugins/<slug>-internal-license.
 ```
 
 - wp-env の development サイトが起動している必要がある（`npx wp-env start`）。管理者は既定で `admin` / `password`（`--user`・`--password`）
+- development の `wp-content/mu-plugins` が無いと「`--mu-dir … is not a directory`」で止まる（WordPress は無くても動くので、wp-env の既定では作られない）。
+  エラーに出たパス（`~/.wp-env/<ハッシュ>/WordPress/wp-content/mu-plugins`）を `mkdir` してから回し、終わったら `rmdir` する（wcpdf-jp-v1）
 - モック（`--verify-mock`）は、ダミーのキーで定数を定義し、販売サイトへの要求をすべて `pre_http_request` で答える一時 mu-plugin。**本物の販売サイトへは出ない**
 - 場面は S0（mu-plugin 無し）・S1（有効化が通る。クライアント自身の要求も本物のキーを本文に載せて届き、URL にキーのある要求が 1 つも無い。
   クライアントと同じ形でも、別の商品 ID の要求と、同じホストの別の販売サイト宛ての要求は送り直さない。証明書の検証を切った要求も、検証をオンにして送り直す）・
@@ -177,4 +202,6 @@ bash "$S/verify-wp-env.sh" --mu-plugin tools/mu-plugins/<slug>-internal-license.
 
 | リポジトリ | ファイル | 商品 ID | 定数 |
 | --- | --- | --- | --- |
-| jp4wc-pro | `tools/mu-plugins/jp4wc-pro-internal-license.php` | 188（クライアントには `null`） | `WC4JP_PRO_INTERNAL_API_KEY` |
+| jp4wc-pro | `tools/mu-plugins/jp4wc-pro-internal-license.php` | 190（社内用の注文の「年間」のバリエーション。クライアントには `null` と親 ID 188） | `WC4JP_PRO_INTERNAL_API_KEY` |
+| wcpdf-jp-v1 | `tools/mu-plugins/wcpdf-jp-v1-internal-license.php` | 10442（単純商品。作った時点は可変商品で、クライアントには `null` と親 ID の定数 `LICENSE_PRODUCT_ID`〔10442〕。ソフトウェア名が関数〔`plugin_name()`〕なので `--title`） | `WC4JP_PRO_INTERNAL_API_KEY` |
+| wcpdf-jp-v2 | `tools/mu-plugins/wcpdf-jp-v2-internal-license.php` | 10566（可変商品 10564 の「無制限」のバリエーション〔10565 は 2 サイト〕。クライアントには `null` と親 ID の定数 `LICENSE_PRODUCT_ID`〔10564〕なので generate.py は 10564 を止めない。販売サイトの公開の Store API `wp-json/wc/store/v1/products/<親 ID>` の `type`・`variations` で確かめた。ソフトウェア名が関数〔`plugin_name()`〕なので `--title`。v1 の生成物を同じ `mu-plugins/` に置いても verify-wp-env.sh が PASS〔同じ版のクラスは名前の順で v1 のファイルが定義する。v1 は wp-env に入れていないので、確かめたのはクラスの共有と v2 が邪魔されないことで、2 つが同時に有効化する形ではない〕） | `WC4JP_PRO_INTERNAL_API_KEY` |
