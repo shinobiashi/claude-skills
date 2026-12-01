@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""mutate-batch.py — run mutate-check.sh over a list of mutations.
+
+Usage:
+  mutate-batch.py <mutations.json> [--dry-run] [--verbose]
+
+Each entry of the list is one run of mutate-check.sh (next to this script),
+which breaks the guard, runs the tests, restores the file and gives the
+verdict. This script adds what a hand-written loop over it keeps getting
+wrong:
+  - OLD and NEW may span lines: they go to mutate-check.sh as files
+    (--replace-file), never through shell quoting.
+  - OLD must occur exactly once in the file, overlapping places counted ("aa"
+    is twice in "aaa"). mutate-check.sh replaces the first occurrence; an OLD
+    found twice would break some other place than the guard. Such an entry, and one whose OLD is gone (a stale entry), is an
+    ERROR, and the remaining entries still run. OLD is counted the way
+    mutate-check.sh reads the file and OLD (text mode: \\r\\n and a lone \\r
+    read as \\n), so an OLD written with \\n is found in a CRLF file.
+  - After every entry the file is compared with its bytes before the entry.
+    When it differs (mutate-check.sh was killed hard, ...), it is written back
+    from that copy and the batch stops. An entry this script itself fails on
+    is an ERROR, and the comparison still runs.
+  - Ctrl-C reaches mutate-check.sh from the terminal, and its trap restores the
+    file: this script only waits for it, then stops (subprocess.run would kill
+    it on KeyboardInterrupt and leave the file mutated). A Ctrl-C or SIGTERM
+    that reaches this script alone lets the running entry finish: its verdict
+    is kept, then the batch stops.
+
+The JSON file:
+
+  {
+    "file": "includes/class-foo.php",           the default target
+    "test_cmd": "composer test -- --filter Foo",  the default test command
+    "failure_line": "^  FAIL - ",                 optional: --failure-line
+    "allow_dirty": false,                          optional: --allow-dirty
+    "mutations": [
+      {"name": "R1-1 the capability check", "replace": ["current_user_can", "__return_true"],
+       "expect": "test_hides_invisible_items"},
+      {"name": "R1-2 the filter", "delete_matching": "add_filter\\\\( 'foo'"},
+      {"replace": ["if ( $a ) {\\n\\treturn;\\n}\\n", ""], "file": "other.php",
+       "expect": "test_returns_early", "only": true}
+    ]
+  }
+
+An entry has exactly one of "replace" ([OLD, NEW], literal) or
+"delete_matching" (a Python regex: every matching line is deleted), and may
+set "name", "file", "test_cmd", "expect", "only" (needs "expect": only the
+named tests may fail), "allow_errors", "failure_line" and "allow_dirty" for
+itself. The top level takes only "file", "test_cmd", "failure_line" and
+"allow_dirty", as defaults for every entry (an entry's own value wins; a
+default of the wrong type is refused even when every entry overrides it);
+any other key there is refused. Paths are relative to the current
+directory, where mutate-check.sh also runs (it has to be inside the git work
+tree).
+
+One line per entry as it finishes:
+  CAUGHT       the tests noticed
+  NOT CAUGHT   they did not (with mutate-check.sh's verdict: NOT CAUGHT,
+               NOT CAUGHT BY THE NAMED TEST, NOT CAUGHT CLEANLY or BROKEN)
+  ERROR        nothing was concluded (with the reason)
+  STOPPED      a signal interrupted it (the file is as before)
+then the counts and the names of the entries that were not caught. A guard
+that another one already covers shows up there too: whether that is a gap is
+the reader's call. What the terminal cannot encode (a Japanese name on an
+ASCII-only stream) is printed escaped (\\u6a29).
+
+  --dry-run   apply and restore each mutation (mutate-check.sh --dry-run): the
+              entries still apply, nothing is run
+  --verbose   print mutate-check.sh's whole output for every entry
+
+Exit status: 0 every entry caught (with --dry-run: every entry applies),
+1 an entry not caught, 2 an entry ERROR, a file not restored, or a wrong
+mutations file — 2 wins over 1: a batch with an entry that concluded nothing
+is incomplete — 130 Ctrl-C, 143 SIGTERM.
+
+MUTATE_BATCH_CHECK overrides the path of mutate-check.sh (for the tests).
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+CHECK = os.environ.get('MUTATE_BATCH_CHECK') or str(Path(__file__).resolve().parent / 'mutate-check.sh')
+PROG = 'mutate-batch.py'
+ENTRY_KEYS = {'name', 'file', 'test_cmd', 'expect', 'only', 'allow_errors', 'failure_line', 'allow_dirty', 'replace', 'delete_matching'}
+TOP_KEYS = {'file', 'test_cmd', 'failure_line', 'allow_dirty', 'mutations'}
+
+
+class Wrong(Exception):
+    """The mutations file is not what this script reads."""
+
+
+def say(text, stream=None):
+    stream = stream or sys.stdout
+    try:
+        try:
+            print(text, file=stream, flush=True)
+        except UnicodeEncodeError:
+            # A stream that cannot take a name or an output line (ASCII only):
+            # what it cannot encode is printed escaped (\u6a29), never raised.
+            encoding = getattr(stream, 'encoding', None) or 'ascii'
+            print(text.encode(encoding, errors='backslashreplace').decode(encoding), file=stream, flush=True)
+    except OSError:
+        pass
+
+
+class Signals:
+    """Ctrl-C and SIGTERM only set a mark: mutate-check.sh gets the terminal's
+    Ctrl-C itself and restores the file."""
+
+    def __init__(self):
+        self.received = None
+        self.announced = False
+        self.saved = {}
+
+    def handler(self, signum, frame):
+        # Only the mark. Printing here could re-enter a write the main flow is
+        # in the middle of (RuntimeError: reentrant call) and lose the verdict;
+        # announce() prints from the main flow instead.
+        self.received = signum
+
+    def announce(self):
+        """Once a signal has come, say (once) that the batch stops."""
+        if self.received is not None and not self.announced:
+            self.announced = True
+            say(f'\n{PROG}: stopping after the running entry has restored its file ...', sys.stderr)
+
+    def __enter__(self):
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            self.saved[signum] = signal.signal(signum, self.handler)
+        return self
+
+    def __exit__(self, *exc):
+        for signum, handler in self.saved.items():
+            signal.signal(signum, handler)
+        return False
+
+    def exit_code(self):
+        return 130 if self.received == signal.SIGINT else 143
+
+
+def load(path):
+    """The entries of the mutations file, each with its settings resolved."""
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+    except OSError as error:
+        raise Wrong(f'cannot read {path}: {error.strerror}')
+    except ValueError as error:
+        raise Wrong(f'{path} is not JSON: {error}')
+    try:
+        # JSON allows a lone surrogate ("\ud800"); it could not be written to
+        # a file, an argument or the terminal later, in the middle of the batch.
+        json.dumps(data, ensure_ascii=False).encode('utf-8')
+    except UnicodeEncodeError:
+        raise Wrong(f'{path} has a string that is not valid UTF-8 (a lone surrogate such as \\ud800)')
+    if not isinstance(data, dict) or not isinstance(data.get('mutations'), list) or not data['mutations']:
+        raise Wrong(f'{path} needs an object with a non-empty "mutations" list')
+    unknown = set(data) - TOP_KEYS
+    if unknown:
+        raise Wrong(f'unknown key(s) in {path}: {", ".join(sorted(unknown))}')
+    # Checked here too: a wrong default that every entry overrides is still wrong.
+    for key in ('file', 'test_cmd', 'failure_line'):
+        if key in data and not (isinstance(data[key], str) and data[key]):
+            raise Wrong(f'top level: "{key}" is a non-empty string')
+    if 'allow_dirty' in data and not isinstance(data['allow_dirty'], bool):
+        raise Wrong('top level: "allow_dirty" is true or false')
+    entries = []
+    for n, raw in enumerate(data['mutations'], 1):
+        if not isinstance(raw, dict):
+            raise Wrong(f'mutation {n} is not an object')
+        unknown = set(raw) - ENTRY_KEYS
+        if unknown:
+            raise Wrong(f'mutation {n}: unknown key(s): {", ".join(sorted(unknown))}')
+        entry = {key: data[key] for key in ('file', 'test_cmd', 'failure_line', 'allow_dirty') if key in data}
+        entry.update(raw)
+        kinds = [kind for kind in ('replace', 'delete_matching') if kind in entry]
+        if len(kinds) != 1:
+            raise Wrong(f'mutation {n}: give exactly one of "replace" and "delete_matching"')
+        if 'replace' in entry:
+            pair = entry['replace']
+            if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(side, str) for side in pair)):
+                raise Wrong(f'mutation {n}: "replace" is [OLD, NEW], two strings')
+            if not pair[0]:
+                raise Wrong(f'mutation {n}: OLD of "replace" is empty')
+        elif not (isinstance(entry['delete_matching'], str) and entry['delete_matching']):
+            raise Wrong(f'mutation {n}: "delete_matching" is a non-empty regex')
+        for key in ('file', 'test_cmd', 'expect', 'failure_line', 'name'):
+            if key in entry and not (isinstance(entry[key], str) and entry[key]):
+                raise Wrong(f'mutation {n}: "{key}" is a non-empty string')
+        for key in ('only', 'allow_errors', 'allow_dirty'):
+            if key in entry and not isinstance(entry[key], bool):
+                raise Wrong(f'mutation {n}: "{key}" is true or false')
+        if 'file' not in entry:
+            raise Wrong(f'mutation {n}: no "file" (give one at the top or in the entry)')
+        if entry.get('only') and 'expect' not in entry:
+            raise Wrong(f'mutation {n}: "only" needs "expect" (the tests that are allowed to fail)')
+        if 'name' not in entry:
+            shown = entry['replace'][0] if 'replace' in entry else entry['delete_matching']
+            shown = ' '.join(shown.split())
+            entry['name'] = f'#{n} ' + (shown[:50] + '...' if len(shown) > 50 else shown)
+        entries.append(entry)
+    return entries
+
+
+def command(entry, work, dry_run):
+    """The mutate-check.sh command of an entry (OLD and NEW written to files)."""
+    args = ['bash', CHECK, '--file', entry['file']]
+    if 'replace' in entry:
+        old, new = work / 'old', work / 'new'
+        old.write_text(entry['replace'][0], encoding='utf-8')
+        new.write_text(entry['replace'][1], encoding='utf-8')
+        args += ['--replace-file', str(old), str(new)]
+    else:
+        args += ['--delete-matching', entry['delete_matching']]
+    if dry_run:
+        args.append('--dry-run')
+    else:
+        args += ['--test-cmd', entry['test_cmd']]
+    for key, flag in (('expect', '--expect'), ('failure_line', '--failure-line')):
+        if key in entry:
+            args += [flag, entry[key]]
+    for key, flag in (('only', '--only'), ('allow_errors', '--allow-errors'), ('allow_dirty', '--allow-dirty')):
+        if entry.get(key):
+            args.append(flag)
+    return args
+
+
+def as_read(text):
+    """Text as mutate-check.sh's Python reads it from a file: open() in text
+    mode turns \\r\\n, then a lone \\r, into \\n."""
+    return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
+def occurrences(body, old):
+    """Every place OLD starts in body, overlapping ones too ("aa" is twice in
+    "aaa"; str.count says once)."""
+    count, start = 0, body.find(old)
+    while start != -1:
+        count += 1
+        start = body.find(old, start + 1)
+    return count
+
+
+def precheck(entry, body, dry_run):
+    """Why the entry cannot run, or None."""
+    if not dry_run and 'test_cmd' not in entry:
+        return 'no "test_cmd" (give one at the top or in the entry)'
+    if 'replace' in entry:
+        # mutate-check.sh reads the file and OLD (--replace-file) in text mode.
+        count = occurrences(as_read(body), as_read(entry['replace'][0]))
+        if count == 0:
+            return f'OLD is not in {entry["file"]} (a stale entry?)'
+        if count > 1:
+            return f'OLD occurs {count} times in {entry["file"]}: make it unique (mutate-check.sh would change the first one only)'
+    return None
+
+
+def verdict(code, output):
+    """The state of an entry from mutate-check.sh, and the line telling why."""
+    lines = [line for line in output.splitlines() if line.strip()]
+    if code == 0:
+        return 'CAUGHT', ''
+    if code == 1:
+        reasons = [line for line in lines if line.startswith(('NOT CAUGHT', 'BROKEN'))]
+        return 'NOT CAUGHT', reasons[0] if reasons else (lines[-1] if lines else '(no output)')
+    reasons = [line for line in lines if line.startswith('mutate-check.sh: ')]
+    return 'ERROR', (reasons[-1] if reasons else (lines[-1] if lines else f'exit {code}'))
+
+
+def unchanged(path, before):
+    """Whether the file still holds exactly these bytes (unreadable: no)."""
+    try:
+        return path.read_bytes() == before
+    except OSError:
+        return False
+
+
+def run(args):
+    """Run mutate-check.sh, waiting for it however long it takes (a Ctrl-C
+    reaches it from the terminal and its trap restores the file)."""
+    process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        output = process.stdout.read().decode('utf-8', errors='replace')
+    finally:
+        # Never leave it running: the file is compared once this returns.
+        process.stdout.close()
+        code = process.wait()
+    return code, output
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    flags = [arg for arg in argv if arg.startswith('-')]
+    paths = [arg for arg in argv if not arg.startswith('-')]
+    if any(flag in ('-h', '--help') for flag in flags):
+        say(__doc__.strip())
+        return 0
+    wrong = [flag for flag in flags if flag not in ('--dry-run', '--verbose')]
+    if wrong or len(paths) != 1:
+        say(f'{PROG}: usage: {PROG} <mutations.json> [--dry-run] [--verbose]' + (f' (unknown: {" ".join(wrong)})' if wrong else ''), sys.stderr)
+        return 2
+    dry_run = '--dry-run' in flags
+    verbose = '--verbose' in flags
+    try:
+        entries = load(paths[0])
+    except Wrong as error:
+        say(f'{PROG}: {error}', sys.stderr)
+        return 2
+    if not Path(CHECK).is_file():
+        say(f'{PROG}: mutate-check.sh is not at {CHECK}', sys.stderr)
+        return 2
+
+    results = []
+    with Signals() as signals, tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        for entry in entries:
+            if signals.received is not None:
+                signals.announce()
+                break
+            path = Path(entry['file'])
+            try:
+                before = path.read_bytes()
+            except Exception as error:
+                results.append((entry['name'], 'ERROR', f'cannot read {entry["file"]}: {getattr(error, "strerror", None) or error}'))
+                say(f'{"ERROR":<11} {entry["name"]}: {results[-1][2]}')
+                continue
+            reason = None
+            try:
+                reason = precheck(entry, before.decode('utf-8', errors='replace'), dry_run)
+                if reason is None:
+                    code, output = run(command(entry, work, dry_run))
+                    if verbose:
+                        say(f'--- {entry["name"]}\n{output.rstrip()}')
+            except Exception as error:
+                # This script failed on the entry: an ERROR for it, not a
+                # crash, and the comparison below still runs.
+                reason = f'{PROG} failed on it: {type(error).__name__}: {error}'
+            signals.announce()
+            if not unchanged(path, before):
+                # mutate-check.sh restores and checks the file itself; this is
+                # the net under it (a hard kill, a test that wrote the file).
+                try:
+                    path.write_bytes(before)
+                except OSError:
+                    pass
+                put_back = unchanged(path, before)
+                say(
+                    f'{PROG}: {entry["file"]} was not as before "{entry["name"]}" after it ran; '
+                    + ('wrote back the copy taken before it. Stopping.' if put_back else 'COULD NOT WRITE IT BACK: recover it by hand. Stopping.'),
+                    sys.stderr,
+                )
+                return 2
+            if reason is not None:
+                results.append((entry['name'], 'ERROR', reason))
+                say(f'{"ERROR":<11} {entry["name"]}: {reason}')
+                continue
+            if signals.received is not None and code not in (0, 1):
+                # Only mutate-check.sh's trap (exit 2) or a signal ends it so; a
+                # 0 or 1 is a finished verdict, kept before the batch stops.
+                say(f'{"STOPPED":<11} {entry["name"]}: interrupted (the file is as before)')
+                break
+            state, why = verdict(code, output)
+            if dry_run and state == 'CAUGHT':
+                state = 'APPLIES'
+            results.append((entry['name'], state, why))
+            say(f'{state:<11} {entry["name"]}' + (f': {why}' if why else ''))
+
+    counts = {}
+    for _, state, _ in results:
+        counts[state] = counts.get(state, 0) + 1
+    shown = ', '.join(f'{counts[state]} {state}' for state in ('APPLIES', 'CAUGHT', 'NOT CAUGHT', 'ERROR') if state in counts)
+    say(f'{len(results)} of {len(entries)} entries: {shown or "none run"}')
+    missed = [name for name, state, _ in results if state == 'NOT CAUGHT']
+    if missed:
+        say('not caught (a gap, or a guard another one already covers):')
+        for name in missed:
+            say(f'  {name}')
+    if signals.received is not None:
+        signals.announce()  # a signal during the last entry's line or later
+        return signals.exit_code()
+    if any(state == 'ERROR' for _, state, _ in results):
+        return 2
+    return 1 if missed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
