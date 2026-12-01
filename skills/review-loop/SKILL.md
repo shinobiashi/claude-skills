@@ -331,9 +331,9 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
 
 - 各件は `"replace": [OLD, NEW]`（文字どおり。複数行でよい。一時ファイル経由の `--replace-file` で渡すので、シェルの引用符に悩まない）か、
   `"delete_matching": "<Python の正規表現>"` のどちらか 1 つ。各件には `name`・`file`・`test_cmd`・`expect`・`only`・`allow_errors`・
-  `failure_line`・`allow_dirty` を書ける。トップに書けるのは `file`・`test_cmd`・`failure_line`・`allow_dirty` だけで、全件の既定になる（各件に書いた値が優先）。
+  `failure_line`・`allow_dirty` を書ける。トップに書けるのは `file`・`test_cmd`・`failure_line`・`allow_dirty` だけで、全件の既定になる（各件に書いた値が優先。型の誤りは、全件が上書きしていても断る）。
   ほかのキー（`expect`・`only` など）をトップに書くと JSON の誤りとして断る。`only` は `expect` と一緒に（無ければ JSON の誤りとして断る）。JSON は scratchpad に置く（リポジトリに置くと未追跡のファイルになる）
-- **OLD はファイルの中にちょうど 1 回**。0 回（古くなった件）と 2 回以上（`mutate-check.sh` は最初の 1 か所だけを変えるので、ガードと違う所を壊しうる）は
+- **OLD はファイルの中にちょうど 1 回**（重なる位置も数える。`aa` は `aaa` の中に 2 回）。0 回（古くなった件）と 2 回以上（`mutate-check.sh` は最初の 1 か所だけを変えるので、ガードと違う所を壊しうる）は
   ERROR にして、残りの件は続ける。手書きのループは `assert` で止まり、後ろの件が走らないまま終わっていた。
   数えるときは `mutate-check.sh` と同じく改行を `\n` にそろえるので、`\n` で書いた複数行の OLD は CRLF のファイルにも当たる
 - 1 件ごとに、ファイルが件の前と 1 バイトも違わないかを自分の控えで比べる。違えば（強制終了など）控えから書き戻して止まる。
@@ -341,11 +341,12 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
 - Ctrl-C は端末から `mutate-check.sh` にも届き、その trap が戻す。こちらは待つだけで、走っている件が戻してから止まる
   （`subprocess.run` だと KeyboardInterrupt で子を殺し、変異が残る）。Ctrl-C・SIGTERM がこちらにだけ届いたときは、走っている件を最後まで待ち、
   その判定（CAUGHT・NOT CAUGHT）を残してから止まる
-- 最後に件数と、捕まらなかった件の名前を出す。ほかのガードが同じ場面を守っている二重の守りもここに出るので、穴かどうかは読む人が決める
+- 最後に件数と、捕まらなかった件の名前を出す。ほかのガードが同じ場面を守っている二重の守りもここに出るので、穴かどうかは読む人が決める。
+  ASCII しか出せない出力先では、日本語の名前や出力をエスケープして出す（例外で止まらない）
 - 終了コード: `0` 全件 CAUGHT（`--dry-run` は全件 APPLIES）/ `1` 捕まらない件あり / `2` ERROR の件・書き戻し・JSON の誤り
   （ERROR は何も判定していないので 1 より優先）/ `130` Ctrl-C / `143` SIGTERM。`--verbose` で各件の `mutate-check.sh` の出力も出す
 
-`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（90件）が走る。
+`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（97件）が走る。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 

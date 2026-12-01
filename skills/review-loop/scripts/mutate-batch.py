@@ -10,9 +10,9 @@ verdict. This script adds what a hand-written loop over it keeps getting
 wrong:
   - OLD and NEW may span lines: they go to mutate-check.sh as files
     (--replace-file), never through shell quoting.
-  - OLD must occur exactly once in the file. mutate-check.sh replaces the first
-    occurrence; an OLD found twice would break some other place than the
-    guard. Such an entry, and one whose OLD is gone (a stale entry), is an
+  - OLD must occur exactly once in the file, overlapping places counted ("aa"
+    is twice in "aaa"). mutate-check.sh replaces the first occurrence; an OLD
+    found twice would break some other place than the guard. Such an entry, and one whose OLD is gone (a stale entry), is an
     ERROR, and the remaining entries still run. OLD is counted the way
     mutate-check.sh reads the file and OLD (text mode: \\r\\n and a lone \\r
     read as \\n), so an OLD written with \\n is found in a CRLF file.
@@ -47,8 +47,9 @@ An entry has exactly one of "replace" ([OLD, NEW], literal) or
 set "name", "file", "test_cmd", "expect", "only" (needs "expect": only the
 named tests may fail), "allow_errors", "failure_line" and "allow_dirty" for
 itself. The top level takes only "file", "test_cmd", "failure_line" and
-"allow_dirty", as defaults for every entry (an entry's own value wins); any
-other key there is refused. Paths are relative to the current
+"allow_dirty", as defaults for every entry (an entry's own value wins; a
+default of the wrong type is refused even when every entry overrides it);
+any other key there is refused. Paths are relative to the current
 directory, where mutate-check.sh also runs (it has to be inside the git work
 tree).
 
@@ -60,7 +61,8 @@ One line per entry as it finishes:
   STOPPED      a signal interrupted it (the file is as before)
 then the counts and the names of the entries that were not caught. A guard
 that another one already covers shows up there too: whether that is a gap is
-the reader's call.
+the reader's call. What the terminal cannot encode (a Japanese name on an
+ASCII-only stream) is printed escaped (\\u6a29).
 
   --dry-run   apply and restore each mutation (mutate-check.sh --dry-run): the
               entries still apply, nothing is run
@@ -97,7 +99,13 @@ class Wrong(Exception):
 def say(text, stream=None):
     stream = stream or sys.stdout
     try:
-        print(text, file=stream, flush=True)
+        try:
+            print(text, file=stream, flush=True)
+        except UnicodeEncodeError:
+            # A stream that cannot take a name or an output line (ASCII only):
+            # what it cannot encode is printed escaped (\u6a29), never raised.
+            encoding = getattr(stream, 'encoding', None) or 'ascii'
+            print(text.encode(encoding, errors='backslashreplace').decode(encoding), file=stream, flush=True)
     except OSError:
         pass
 
@@ -148,6 +156,12 @@ def load(path):
     unknown = set(data) - TOP_KEYS
     if unknown:
         raise Wrong(f'unknown key(s) in {path}: {", ".join(sorted(unknown))}')
+    # Checked here too: a wrong default that every entry overrides is still wrong.
+    for key in ('file', 'test_cmd', 'failure_line'):
+        if key in data and not (isinstance(data[key], str) and data[key]):
+            raise Wrong(f'top level: "{key}" is a non-empty string')
+    if 'allow_dirty' in data and not isinstance(data['allow_dirty'], bool):
+        raise Wrong('top level: "allow_dirty" is true or false')
     entries = []
     for n, raw in enumerate(data['mutations'], 1):
         if not isinstance(raw, dict):
@@ -215,13 +229,23 @@ def as_read(text):
     return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
+def occurrences(body, old):
+    """Every place OLD starts in body, overlapping ones too ("aa" is twice in
+    "aaa"; str.count says once)."""
+    count, start = 0, body.find(old)
+    while start != -1:
+        count += 1
+        start = body.find(old, start + 1)
+    return count
+
+
 def precheck(entry, body, dry_run):
     """Why the entry cannot run, or None."""
     if not dry_run and 'test_cmd' not in entry:
         return 'no "test_cmd" (give one at the top or in the entry)'
     if 'replace' in entry:
         # mutate-check.sh reads the file and OLD (--replace-file) in text mode.
-        count = as_read(body).count(as_read(entry['replace'][0]))
+        count = occurrences(as_read(body), as_read(entry['replace'][0]))
         if count == 0:
             return f'OLD is not in {entry["file"]} (a stale entry?)'
         if count > 1:
