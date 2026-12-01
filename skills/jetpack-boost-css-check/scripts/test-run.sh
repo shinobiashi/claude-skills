@@ -36,10 +36,10 @@ case "${FAKE_MODE:-ok}" in
     notfound)
         printf '@@JBCC status=404\n@@JBCC-HTML-BEGIN@@\n%s\n@@JBCC-HTML-END@@\n' "$page" ;;
     error)
-        printf '@@JBCC error=The page redirected (302 http://example.test/cart/). Pass the final URL with --path.\n' ;;
+        printf '@@JBCC error=The page redirected (302 http://example.test/cart/). Pass --path /cart/ to render the destination.\n' ;;
     midline)
         # An error printed right after a half page that did not end with a newline.
-        printf '<html><head><style id="a">x</style></head><body><footer>@@JBCC error=The page redirected (302 http://example.test/cart/). Pass the final URL with --path.\n' ;;
+        printf '<html><head><style id="a">x</style></head><body><footer>@@JBCC error=The page redirected (302 http://example.test/cart/). Pass --path /cart/ to render the destination.\n' ;;
     stopped)
         # PHP logs a fatal error with a long stack trace, then WordPress flushes the
         # half page (one long line) before render.php prints its error.

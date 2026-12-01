@@ -85,6 +85,10 @@ function apply_filters( $hook, ...$args ) {
 	}
 	return $args[0];
 }
+function remove_all_actions( $hook ) {
+	unset( $GLOBALS['jbcc_test_hooks'][ $hook ] );
+	return true;
+}
 function do_action( $hook, ...$args ) {
 	foreach ( jbcc_test_callbacks( $hook ) as $entry ) {
 		call_user_func_array( $entry[0], array_slice( $args, 0, $entry[1] ) );
@@ -239,7 +243,7 @@ echo '<!-- host: ' . $_SERVER['HTTP_HOST'] . ' name: ' . $_SERVER['SERVER_NAME']
 echo '</head><body><footer>';
 switch ( getenv( 'FAKE_PAGE' ) ) {
 	case 'redirect':
-		wp_redirect( 'http://localhost:8881/cart/', 302 );
+		wp_redirect( getenv( 'FAKE_REDIRECT' ) ? getenv( 'FAKE_REDIRECT' ) : home_url( '/cart/?step=1' ), 302 );
 		exit;
 	case 'exit':
 		exit;
@@ -355,6 +359,19 @@ FAKE_HOME="http://example.test:8080/sub/" run --path 'shop/?orderby=price&x=1'
 has "requests the path under the site's home" '^request: /sub/shop/\?orderby=price&x=1$'
 raw_has "sets the host and the query" 'host: example\.test:8080 name: example\.test get: \{"orderby":"price","x":"1"\}'
 
+FAKE_HOME="http://example.test:8080/sub/" run --path 'HTTPS://Example.test:8080/sub/shop/?orderby=price&x=1'
+has "an absolute --path on this site becomes its path and query" '^request: /sub/shop/\?orderby=price&x=1$'
+raw_has "an absolute --path on this site sets the query" 'get: \{"orderby":"price","x":"1"\}'
+
+run --path 'http://other.example/cart/'
+status "an absolute --path on another host exits 2" 2
+has "says the --path is not on this site" '^run\.sh: --path http://other\.example/cart/ is not on this site \(http://localhost:8881/\)'
+queries "an absolute --path on another host: no transaction, nothing rendered" "$PLUGIN_AT_SHUTDOWN"
+run --path 'http://localhost:9999/cart/'
+status "an absolute --path on another port exits 2" 2
+FAKE_HOME="http://example.test/sub/" run --path 'http://example.test/other/'
+status "an absolute --path outside the home path exits 2" 2
+
 FAKE_404=1 run
 has "reports a 404" '^status: 404$'
 has "run.sh warns about the 404" 'WARNING: the page is a 404'
@@ -370,9 +387,14 @@ status "a newer Boost: prints the Critical CSS at Display_Critical_CSS::HEAD_PRI
 echo "render.php: a page that does not finish"
 FAKE_PAGE=redirect run
 status "a redirect exits 2" 2
-has "names the destination" '^run\.sh: The page redirected \(302 http://localhost:8881/cart/\)\. Pass the final URL with --path\.$'
+has "names the destination and the --path for it" '^run\.sh: The page redirected \(302 http://localhost:8881/cart/\?step=1\)\. Pass --path /cart/\?step=1 to render the destination\.$'
 raw_has "prints the error on a line of its own after the half page WordPress flushed" '^@@JBCC error=The page redirected'
 queries "a redirect: the render and the shutdown action are rolled back" "$RENDERED"
+
+FAKE_HOME="http://example.test:8080/sub/" FAKE_PAGE=redirect run
+has "a redirect under a home path: the --path is relative to the home" 'Pass --path /cart/\?step=1 to render the destination\.$'
+FAKE_REDIRECT="https://other.example/login/" FAKE_PAGE=redirect run
+has "a redirect to another site says so" '^run\.sh: The page redirected to another site \(302 https://other\.example/login/\)\.$'
 
 FAKE_PAGE="exit" run
 status "an exit exits 2" 2
@@ -404,8 +426,7 @@ echo "render.php: the transaction fails"
 FAKE_FAIL_SQL="START TRANSACTION" run
 status "a failed START TRANSACTION exits 2" 2
 has "names the database error" '^run\.sh: START TRANSACTION failed \(fake: START TRANSACTION refused\)'
-queries "a failed START TRANSACTION: nothing loaded, rendered or rolled back" "START TRANSACTION
-$PLUGIN_AT_SHUTDOWN"
+queries "a failed START TRANSACTION: no write at all, not even in the shutdown action" "START TRANSACTION"
 raw_hasnt "a failed START TRANSACTION: no page" '@@JBCC-HTML-BEGIN@@'
 
 FAKE_FAIL_SQL=ROLLBACK FAKE_SHUTDOWN_ECHO=1 run --present theme-css

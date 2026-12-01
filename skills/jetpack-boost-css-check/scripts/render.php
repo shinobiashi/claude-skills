@@ -47,11 +47,48 @@ foreach ( array( 'vendor/autoload_packages.php', 'app/lib/minify/functions-helpe
 	}
 }
 
+// The site-relative path (with the query) of a URL on this site: same host and port,
+// any scheme, under the home path. null for a URL elsewhere.
+$jbcc_home      = wp_parse_url( home_url( '/' ) );
+$jbcc_site_path = static function ( $url ) use ( $jbcc_home ) {
+	$parts = wp_parse_url( $url );
+	if ( ! is_array( $parts ) ) {
+		return null;
+	}
+	if ( isset( $parts['host'] ) && ( strtolower( $parts['host'] ) !== strtolower( $jbcc_home['host'] ) || ( $parts['port'] ?? null ) !== ( $jbcc_home['port'] ?? null ) ) ) {
+		return null;
+	}
+	$base = rtrim( $jbcc_home['path'] ?? '', '/' );
+	$path = $parts['path'] ?? '/';
+	if ( '' !== $base ) {
+		if ( $path !== $base && 0 !== strpos( $path, $base . '/' ) ) {
+			return null;
+		}
+		$path = substr( $path, strlen( $base ) );
+	}
+	return ( '' === $path ? '/' : $path ) . ( isset( $parts['query'] ) ? '?' . $parts['query'] : '' );
+};
+
+// --path is relative to the site root; an absolute URL on this site (a redirect's
+// destination, say) becomes its path and query.
+$jbcc_path = (string) $jbcc_config['path'];
+if ( preg_match( '#^([a-z][a-z0-9+.-]*:)?//#i', $jbcc_path ) ) {
+	$jbcc_site = $jbcc_site_path( $jbcc_path );
+	if ( null === $jbcc_site ) {
+		$jbcc_info( 'error', '--path ' . $jbcc_path . ' is not on this site (' . home_url( '/' ) . '). Pass a path such as /shop/.' );
+		return;
+	}
+	$jbcc_path = $jbcc_site;
+}
+$jbcc_path = '/' . ltrim( $jbcc_path, '/' );
+
 global $wpdb, $wp, $wp_styles;
 
 // From here on, every database write is rolled back, up to the end of the process.
 // $wpdb->query() returns false on an error (0 is a success for these statements).
 if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+	// Without a transaction, the "shutdown" action must not write either.
+	remove_all_actions( 'shutdown' );
 	$jbcc_info( 'error', 'START TRANSACTION failed (' . $wpdb->last_error . '). Nothing was loaded or rendered.' );
 	return;
 }
@@ -62,9 +99,10 @@ if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
 // Boost brings writes its transient. A redirect or a die() ends the request early;
 // report it instead of half a page.
 $GLOBALS['jbcc_state'] = array(
-	'done'     => false, // The page, or an error, has been printed.
-	'redirect' => null,
-	'ob_level' => ob_get_level(),
+	'done'          => false, // The page, or an error, has been printed.
+	'redirect'      => null,
+	'redirect_path' => null,
+	'ob_level'      => ob_get_level(),
 );
 register_shutdown_function(
 	static function () use ( $jbcc_info ) {
@@ -81,12 +119,13 @@ register_shutdown_function(
 				}
 			}
 			echo "\n";
-			$jbcc_info(
-				'error',
-				$state['redirect']
-					? 'The page redirected (' . $state['redirect'] . '). Pass the final URL with --path.'
-					: 'The page stopped before it finished rendering (exit, die or a fatal error).'
-			);
+			if ( ! $state['redirect'] ) {
+				$jbcc_info( 'error', 'The page stopped before it finished rendering (exit, die or a fatal error).' );
+			} elseif ( null === $state['redirect_path'] ) {
+				$jbcc_info( 'error', 'The page redirected to another site (' . $state['redirect'] . ').' );
+			} else {
+				$jbcc_info( 'error', 'The page redirected (' . $state['redirect'] . '). Pass --path ' . $state['redirect_path'] . ' to render the destination.' );
+			}
 		}
 		if ( false === $rolled_back ) {
 			echo "\n";
@@ -129,9 +168,6 @@ foreach ( array( $jbcc_concat_class, $jbcc_critical_class ) as $jbcc_class ) {
 $jbcc_version = get_file_data( $jbcc_dir . '/jetpack-boost.php', array( 'Version' => 'Version' ) );
 
 // The request. WP::parse_request() reads REQUEST_URI and $_GET.
-$jbcc_home = wp_parse_url( home_url( '/' ) );
-$jbcc_path = '/' . ltrim( (string) $jbcc_config['path'], '/' );
-
 $_SERVER['SERVER_NAME']    = $jbcc_home['host'];
 $_SERVER['HTTP_HOST']      = $jbcc_home['host'] . ( isset( $jbcc_home['port'] ) ? ':' . $jbcc_home['port'] : '' );
 $_SERVER['REQUEST_METHOD'] = 'GET';
@@ -142,11 +178,12 @@ if ( $jbcc_query ) {
 	parse_str( $jbcc_query, $_GET );
 }
 
-// The shutdown function names the destination of a redirect.
+// The shutdown function names the destination of a redirect, and the --path for it.
 add_filter(
 	'wp_redirect',
-	static function ( $location, $status ) {
-		$GLOBALS['jbcc_state']['redirect'] = $status . ' ' . $location;
+	static function ( $location, $status ) use ( $jbcc_site_path ) {
+		$GLOBALS['jbcc_state']['redirect']      = $status . ' ' . $location;
+		$GLOBALS['jbcc_state']['redirect_path'] = $jbcc_site_path( $location );
 		return $location;
 	},
 	PHP_INT_MAX,

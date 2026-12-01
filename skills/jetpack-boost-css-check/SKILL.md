@@ -16,7 +16,7 @@ Jetpack Boost の「CSS の連結」と「Critical CSS」は、本番でだけ `
 | ファイル | 役割 |
 |---|---|
 | `scripts/run.sh` | 入口。WP-CLI の `eval` で `render.php` を実行し、描画した HTML を取り出して `head-report.py` に渡す。exit 0 判定がすべて合格 / 1 不合格がある / 2 描画できなかった（Boost が無い・有効・リダイレクト・`exit`・致命的なエラー・`START TRANSACTION` か `ROLLBACK` の失敗・ページの後の WP-CLI の失敗。`exit`・致命的なエラーでは、PHP のエラーと出力の最後を表示する） |
-| `scripts/render.php` | WordPress の中で動く。`$wp_styles` を Boost の `Concatenate_CSS` に差し替え、`Display_Critical_CSS::asynchronize_stylesheets()` を `style_loader_tag` に、`display_critical_css()` を `wp_head` に（優先度は `Display_Critical_CSS::HEAD_PRIORITY` があればそれ、無ければ Boost 4.7 と同じ 0）掛けてから、指定したページを `template-loader.php` で描画する。Boost を読み込んでからプロセスの終わりまでの DB への書き込みを 1 つのトランザクションにまとめ、WordPress の `shutdown` アクションが終わった後に巻き戻す（`START TRANSACTION` が失敗したら Boost を読み込まずに止め、`ROLLBACK` が失敗したらエラーにする）。Boost は連結のパスを `jb_transient_concat_paths_*` の option に書き、Boost の Jetpack autoloader は `shutdown` アクションで、無効な Boost を含むプラグインのパスを `jetpack_autoloader_plugin_paths` の transient に書く（巻き戻せないものは「再現しないもの」） |
+| `scripts/render.php` | WordPress の中で動く。`$wp_styles` を Boost の `Concatenate_CSS` に差し替え、`Display_Critical_CSS::asynchronize_stylesheets()` を `style_loader_tag` に、`display_critical_css()` を `wp_head` に（優先度は `Display_Critical_CSS::HEAD_PRIORITY` があればそれ、無ければ Boost 4.7 と同じ 0）掛けてから、指定したページを `template-loader.php` で描画する。Boost を読み込んでからプロセスの終わりまでの DB への書き込みを 1 つのトランザクションにまとめ、WordPress の `shutdown` アクションが終わった後に巻き戻す（`START TRANSACTION` が失敗したら、`shutdown` アクションも外して何も書かずに、Boost を読み込まずに止め、`ROLLBACK` が失敗したらエラーにする）。Boost は連結のパスを `jb_transient_concat_paths_*` の option に書き、Boost の Jetpack autoloader は `shutdown` アクションで、無効な Boost を含むプラグインのパスを `jetpack_autoloader_plugin_paths` の transient に書く（巻き戻せないものは「再現しないもの」） |
 | `scripts/head-report.py` | HTML の `<link rel=stylesheet>` と `<style>` を文書の順に並べる。各行には、場所（head/body）・`<noscript>` の中か・`async`（Boost の非同期）・`concat`（`/_jb_static/` か `/boost-cache/static/`）の印を付ける。指定した判定の結果を `PASS`/`FAIL` で出す |
 | `scripts/test-head-report.sh`・`scripts/test-run.sh` | シナリオテスト（偽の WP-CLI と HTML の雛形で動く。WordPress もネットワークも不要） |
 | `scripts/test-render.sh` | `render.php` を実際に動かすシナリオテスト。`run.sh` が作るコードを偽の WP-CLI が php で実行する。偽の `$wpdb` が SQL を順に記録し、WordPress のフック・`shutdown` アクション・テンプレートと Boost はスタブ（php が無ければ飛ばす） |
@@ -57,8 +57,8 @@ bash "$S" --wp "studio wp" --cwd ~/Studio/<site> --path / \
 bash "$S" --wp "npx wp-env run cli wp" --cwd <project> --path /shop/ --present 'all-css-*'
 ```
 
-- **`--path`**: サイトのルートからのパス。クエリも付けられる（`/?p=22`）。
-  - リダイレクトするページ（空のカートのチェックアウトなど）は exit 2 になり、行き先を表示する。表示された行き先を `--path` に渡し直す。
+- **`--path`**: サイトのルートからのパス。クエリも付けられる（`/?p=22`）。同じサイト（ホストとポートが同じ）の URL も渡せ、パスとクエリだけを使う。別のサイトの URL は exit 2 で断る。
+  - リダイレクトするページ（空のカートのチェックアウトなど）は exit 2 になり、行き先と、その行き先を描画するための `--path` を表示する。表示された `--path` で描画し直す。
   - `exit`・`die`・致命的なエラーで止まったページも exit 2 になり、PHP のエラー（最初の 1 行）と出力の最後の数行を表示する。
   - 404 は警告を出して描画を続ける。下書きの投稿は 404 になる。
 - **判定**（id はシェルのワイルドカード可。連結した CSS は `all-css-*` のように id が毎回変わる）:
