@@ -116,6 +116,7 @@
   `START TRANSACTION` が失敗したら Boost を読み込まずに、`ROLLBACK` が失敗したら（ページの後でも）エラーにする。`run.sh` はページの後で WP-CLI が失敗した
   （0 以外で終わった）ときもページを使わずに exit 2 にし、ページの外の出力を表示する。Critical CSS は、`Display_Critical_CSS::HEAD_PRIORITY` があればその優先度で、
   無ければ Boost 4.7 と同じ 0 で `wp_head` に掛ける（4.7 の `Critical_CSS`・`Cloud_CSS` は 0、新しい版は定数で 7）。
+  描画中にテーマやプラグインが開いたままにした出力バッファー（HTML のフィルターなど）は、ページを取り出す前に自分のバッファーへ流し込む。
   `scripts/run.sh` が入口で、設定は base64 の JSON で渡し（引用符で壊れない）、HTML を取り出して `scripts/head-report.py` に渡す。
   `head-report.py` は `<link rel=stylesheet>`・`<style>` を文書の順に、場所・`<noscript>`・`async`（`media="not all"` と `data-media`）・`concat`
   （`/_jb_static/`・`/boost-cache/static/`）の印つきで並べ、`--present`・`--absent`・`--after A:B`（B は A より後）・`--async`・`--not-async` を判定する（id はワイルドカード可）。
@@ -125,11 +126,11 @@
   検証: Studio（Boost 4.7.0・WordPress 7.1.5・SQLite）の anchor-base-ec で、トップ・ショップ・`--no-critical`・`--no-concat`・`--css-excludes`・
   リダイレクト（空のカートのチェックアウト）・404 を描画し、連結のパスの option が増えないこと（巻き戻し）を確かめた。MySQL（wp-env）と Boost 4.8 以降は未検証。
   `shutdown` アクションの書き込みの巻き戻しとエラーの表示は、スタブ（`test-render.sh`）でだけ確かめた（実際のサイトでは未確認）。
-  シナリオテスト 151 件（`test-head-report.sh` 41・`test-run.sh` 52・`test-render.sh` 58）。`test-head-report.sh` と `test-run.sh` は偽の WP-CLI と HTML の雛形で動く。
+  シナリオテスト 152 件（`test-head-report.sh` 41・`test-run.sh` 52・`test-render.sh` 59）。`test-head-report.sh` と `test-run.sh` は偽の WP-CLI と HTML の雛形で動く。
   `test-render.sh` は `render.php` を実際に動かす（`run.sh` が作るコードを偽の WP-CLI が php で実行し、偽の `$wpdb` が SQL を順に記録する。
   WordPress のフックと `shutdown` アクション・テンプレート・Boost はスタブ。php が無ければ飛ばす）。トランザクションが描画より前に始まり、
   `shutdown` アクションの書き込みより後に巻き戻ること（成功・リダイレクト・`exit`・致命的なエラー・クラスの無い Boost）、Boost が有効・無いときはトランザクションを始めず描画もしないこと、
-  `START TRANSACTION`・`ROLLBACK` の失敗、`shutdown` アクションでの致命的なエラー、Critical CSS の優先度（定数の有無）、
+  `START TRANSACTION`・`ROLLBACK` の失敗、`shutdown` アクションでの致命的なエラー、Critical CSS の優先度（定数の有無）、開いたままの出力バッファー、
   除外リストの代わりの関数、リクエストの組み立て、エラーの印が行の頭に出ることを確かめる。
   `<noscript>` の扱い・非同期の判定（`media="not all"` と `data-media` のそれぞれ）・`--after` の比べ方（最後の A と最初の B）・`--not-async` の `<noscript>` の写し・
   エラーの表示・終わりの印の確認・`<?php` の除去・除外リストの既定・`--cwd`・404 の警告、`render.php` の 28 か所（`START TRANSACTION`・`ROLLBACK` の削除、

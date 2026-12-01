@@ -173,7 +173,15 @@ if ( '' !== (string) $jbcc_config['critical_css'] ) {
 }
 
 ob_start();
+$jbcc_ob_level = ob_get_level();
 require ABSPATH . WPINC . '/template-loader.php';
+// A theme or plugin may leave its own output buffer open (an HTML filter, for one).
+// Flush it into ours first, so the page keeps its output and what came before it.
+while ( ob_get_level() > $jbcc_ob_level ) {
+	if ( ! ob_end_flush() ) {
+		break; // A buffer that cannot be removed.
+	}
+}
 $jbcc_html = ob_get_clean();
 
 // The transaction stays open: the shutdown function rolls it back.

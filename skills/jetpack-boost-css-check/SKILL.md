@@ -36,7 +36,7 @@ Jetpack Boost の「CSS の連結」と「Critical CSS」は、本番でだけ `
 - **版**: ローカルの Boost の版（`run.sh` が `boost_version:` で出す）と本番の版を比べる。違うときは、該当するクラスの差を GitHub の配布用リポジトリで確かめる。差が判定に関わらない部分だけなら、そのまま使える（例: 4.7.0 と 4.9.0 の差は、連結した `<link>` を出す `print_style_tag()` だけで、連結しないハンドルの経路は同じだった）。
   ```bash
   for v in 4.7.0 4.9.0; do
-    gh api "repos/Automattic/jetpack-boost-production/contents/app/lib/minify/class-concatenate-css.php?ref=$v" --jq .content | base64 -d > "/tmp/concat-$v.php"
+    gh api "repos/Automattic/jetpack-boost-production/contents/app/lib/minify/class-concatenate-css.php?ref=$v" --jq .content | base64 --decode > "/tmp/concat-$v.php"
   done
   diff /tmp/concat-4.7.0.php /tmp/concat-4.9.0.php
   ```

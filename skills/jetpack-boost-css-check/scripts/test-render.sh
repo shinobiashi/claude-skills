@@ -224,6 +224,14 @@ do_action( 'wp_head' );
 if ( $wp_styles instanceof \Automattic\Jetpack_Boost\Lib\Minify\Concatenate_CSS && $wp_styles->allow_gzip_compression ) {
 	$jbcc_test_link( 'all-css-0', 'all-css-0', 'http://localhost:8881/_jb_static/??/a.css,/b.css' );
 }
+if ( getenv( 'FAKE_REWRITE' ) ) {
+	// A plugin's HTML filter, started mid-page and left open.
+	ob_start(
+		static function ( $html ) {
+			return str_replace( 'theme-css', 'rewritten-css', $html );
+		}
+	);
+}
 $jbcc_test_link( 'theme-css', 'theme', 'http://localhost:8881/theme.css' );
 echo "<style id='global-styles-inline-css'>:root{}</style>\n";
 echo '<!-- excludes: ' . json_encode( jetpack_boost_ds_get( 'minify_css_excludes' ) ) . ' other: ' . json_encode( jetpack_boost_ds_get( 'minify_js_excludes' ) ) . " -->\n";
@@ -350,6 +358,9 @@ raw_has "sets the host and the query" 'host: example\.test:8080 name: example\.t
 FAKE_404=1 run
 has "reports a 404" '^status: 404$'
 has "run.sh warns about the 404" 'WARNING: the page is a 404'
+
+FAKE_REWRITE=1 run --present rewritten-css --absent theme-css --present jetpack-boost-critical-css
+status "a buffer left open by a plugin: keeps its output and the page before it" 0
 
 run --after 'jetpack-boost-critical-css:early-inline-css'
 status "Boost 4.7: prints the Critical CSS at wp_head priority 0" 0
