@@ -351,7 +351,7 @@
 - `wc-am-internal-license`: 名前空間のあるプラグインで、`generate.py` がクライアントの呼び出しを見つけられなかった（「no `new WC_AM_Client_X_Y_Z(` call found」）。
   名前空間の中ではグローバルのクラスを完全修飾名（`new \WC_AM_Client_2_12_2(`）で書くが、探す正規表現が `\` を許していなかった。wcpdf-jp-v1 で見つかった。
   `\` を許し、test-generate.sh に名前空間のプラグインの場面（ソフトウェア名が関数なので `--title` が要ることも）を足した（91 件）。
-  SKILL.md の条件の表に、完全修飾名を読むこと、親 ID の検査は整数のリテラルだけを見ること（可変商品から単純商品に変えた商品は親 ID と同じ ID が正しい）を書き、
+  SKILL.md の条件の表に、完全修飾名を読むこと、親 ID の検査は数字（整数のリテラルか引用符付きの数字）だけを見ること（可変商品から単純商品に変えた商品は親 ID と同じ ID が正しい。そのときは `--allow-parent-id`）を書き、
   「使っているリポジトリ」に wcpdf-jp-v1 を足した。テンプレートは変えていないので、生成物の版は 1.2.2 のまま。
   wp-env の development に `wp-content/mu-plugins` が無いと `verify-wp-env.sh` が止まることも手順 4 に書いた（作ってから回し、終わったら消す。wcpdf-jp-v1 で 54 件 PASS）。
   手順 3 の PHPCS の除外を、アンカー付きの `/tools/mu-plugins/[^/]+\.php$` に直した（`exclude-pattern` は絶対パスへの正規表現で、アンカーが無いと
