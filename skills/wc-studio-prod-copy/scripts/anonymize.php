@@ -349,10 +349,17 @@ $files = array_merge(
 	glob( $base . '/wpo_wcpdf_*/dompdf/log.htm' ) ?: array(),
 	glob( $base . '/wc-logs/*.log' ) ?: array()
 );
-$n = 0;
+$n         = 0;
+$undeleted = array();
 foreach ( $files as $file ) {
-	if ( is_file( $file ) && unlink( $file ) ) {
+	if ( ! is_file( $file ) ) {
+		continue;
+	}
+	// A receipt or log left behind names customers, and scan-pii.sh only sees email-shaped text.
+	if ( @unlink( $file ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- the failure is reported below.
 		++$n;
+	} else {
+		$undeleted[] = substr( $file, strlen( $base ) + 1 );
 	}
 }
 $log( 'generated PDFs and logs deleted', $n );
@@ -366,5 +373,14 @@ if ( $pdo ) {
 	$log( 'SQLite VACUUM done, freelist pages', $pdo->query( 'PRAGMA freelist_count' )->fetchColumn() );
 } else {
 	WP_CLI::warning( 'Not SQLite: removed values may stay in the database files until the engine reuses the pages.' );
+}
+if ( $undeleted ) {
+	WP_CLI::error(
+		sprintf(
+			"The database is anonymized, but %d generated file(s) in uploads could not be deleted (permissions?). Delete them by hand, then run scan-pii.sh:\n  %s",
+			count( $undeleted ),
+			implode( "\n  ", array_slice( $undeleted, 0, 20 ) ) . ( count( $undeleted ) > 20 ? "\n  ..." : '' )
+		)
+	);
 }
 WP_CLI::success( 'Done. Now run scan-pii.sh — it decides whether anything is left.' );

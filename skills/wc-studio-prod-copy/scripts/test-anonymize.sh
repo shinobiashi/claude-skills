@@ -120,6 +120,19 @@ else
 	bad "writes that did not roll back and fail the run when they failed:${missed:- (no writes counted: $TOTAL)}"
 fi
 
+# A receipt that cannot be deleted must not end in Done.
+mkdir -p "$W/uploads/wpo_wcpdf_x/attachments/locked" "$W/uploads/wc-logs"
+printf 'receipt' >"$W/uploads/wpo_wcpdf_x/attachments/locked/receipt-7.pdf"
+printf 'log' >"$W/uploads/wc-logs/fatal-errors.log"
+chmod 555 "$W/uploads/wpo_wcpdf_x/attachments/locked"
+run 0 0
+if [ "$RC" -ne 0 ]; then ok "a file that cannot be deleted fails the run"; else bad "a file that cannot be deleted fails the run (exit 0)"; fi
+has "and names it" "wpo_wcpdf_x/attachments/locked/receipt-7.pdf"
+has "and says the database is done" "The database is anonymized, but 1 generated file(s)"
+if printf '%s\n' "$OUT" | grep -q '^SUCCESS'; then bad "and does not say Done"; else ok "and does not say Done"; fi
+if [ -e "$W/uploads/wc-logs/fatal-errors.log" ]; then bad "the files that can be deleted still are"; else ok "the files that can be deleted still are"; fi
+chmod 755 "$W/uploads/wpo_wcpdf_x/attachments/locked"
+
 echo
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

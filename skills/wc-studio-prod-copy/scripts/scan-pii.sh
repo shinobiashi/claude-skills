@@ -28,8 +28,9 @@
 #
 # Exit: 0 nothing found; 1 addresses outside the allowlist, allowlisted addresses with
 # characters glued on before them, generated documents or archives found; 2 usage error,
-# missing path, nothing scannable under the paths, or a file that could not be read (this
-# wins over 1: the result says nothing about that file).
+# missing path, nothing scannable under the paths, or a file that could not be read or a
+# directory that could not be fully listed (this wins over 1: the result says nothing about
+# what was not read).
 set -uo pipefail
 
 ALLOW="example.com example.org example.net localhost localdomain invalid test"
@@ -73,7 +74,7 @@ while [ $# -gt 0 ]; do
 		;;
 	--allow-glued-address) ALLOW_GLUED=1; shift ;;
 	--phones) PHONES=1; shift ;;
-	-h | --help) sed -n '2,32p' "$0"; exit 0 ;;
+	-h | --help) sed -n '2,33p' "$0"; exit 0 ;;
 	--) shift; PATHS+=("$@"); break ;;
 	-*) echo "scan-pii: unknown option $1" >&2; exit 2 ;;
 	*) PATHS+=("$1"); shift ;;
@@ -83,6 +84,7 @@ done
 command -v strings >/dev/null 2>&1 || { echo "scan-pii: strings not found (install binutils or the Xcode command line tools)" >&2; exit 2; }
 
 FOUND=0
+UNLISTED=0
 FILES=()
 add_file() {
 	FILES+=("$1")
@@ -109,16 +111,23 @@ for p in "${PATHS[@]}"; do
 		*) add_file "$p" ;;
 		esac
 	elif [ -d "$p" ]; then
-		while IFS= read -r f; do add_file "$f"; done < <(find "$p" -type f \( -name '*.sqlite' -o -name '*.sqlite3' -o -name '*.db' -o -name '*.sql' -o -name '*.log' -o -name '*.csv' -o -name '*.json' -o -name '*.txt' -o -name '*.htm' \) ! -name '*-wal' ! -name '*-shm' | sort)
-		docs="$(find "$p" -type f -iname '*.pdf' -path '*wpo_wcpdf*' | wc -l | tr -d ' ')"
+		# Everything under the path must be listed: the searches below skip a subdirectory they
+		# cannot read, and what is in it would pass unseen.
+		if ! unlisted="$(find "$p" 2>&1 >/dev/null)" || [ -n "$unlisted" ]; then
+			echo "== $p: part of it could not be listed — nothing is known about what is there:"
+			printf '%s\n' "$unlisted" | head -5 | sed 's/^/   /'
+			UNLISTED=$((UNLISTED + 1))
+		fi
+		while IFS= read -r f; do add_file "$f"; done < <(find "$p" -type f \( -name '*.sqlite' -o -name '*.sqlite3' -o -name '*.db' -o -name '*.sql' -o -name '*.log' -o -name '*.csv' -o -name '*.json' -o -name '*.txt' -o -name '*.htm' \) ! -name '*-wal' ! -name '*-shm' 2>/dev/null | sort)
+		docs="$(find "$p" -type f -iname '*.pdf' -path '*wpo_wcpdf*' 2>/dev/null | wc -l | tr -d ' ')"
 		if [ "$docs" -gt 0 ]; then
 			echo "== $p: ${docs} generated document(s) (receipts/invoices under wpo_wcpdf_*) — they name customers; delete them"
 			FOUND=1
 		fi
-		archives="$(find "$p" -type f \( -iname '*.gz' -o -iname '*.zip' -o -iname '*.tgz' -o -iname '*.tar' -o -iname '*.wpress' -o -iname '*.bz2' -o -iname '*.xz' \) | wc -l | tr -d ' ')"
+		archives="$(find "$p" -type f \( -iname '*.gz' -o -iname '*.zip' -o -iname '*.tgz' -o -iname '*.tar' -o -iname '*.wpress' -o -iname '*.bz2' -o -iname '*.xz' \) 2>/dev/null | wc -l | tr -d ' ')"
 		if [ "$archives" -gt 0 ]; then
 			echo "== $p: ${archives} compressed archive(s) that this scan cannot read — extract and scan them, or delete them"
-			find "$p" -type f \( -iname '*.gz' -o -iname '*.zip' -o -iname '*.tgz' -o -iname '*.tar' -o -iname '*.wpress' -o -iname '*.bz2' -o -iname '*.xz' \) | sed 's/^/   /' | head -10
+			find "$p" -type f \( -iname '*.gz' -o -iname '*.zip' -o -iname '*.tgz' -o -iname '*.tar' -o -iname '*.wpress' -o -iname '*.bz2' -o -iname '*.xz' \) 2>/dev/null | sed 's/^/   /' | head -10
 			FOUND=1
 		fi
 	else
@@ -168,7 +177,7 @@ classify_addresses() {
 	[ "${status[0]}" -eq 0 ] && [ "${status[1]}" -le 1 ] && [ "${status[2]}" -eq 0 ]
 }
 
-if [ ${#FILES[@]} -eq 0 ] && [ "$FOUND" -eq 0 ]; then
+if [ ${#FILES[@]} -eq 0 ] && [ "$FOUND" -eq 0 ] && [ "$UNLISTED" -eq 0 ]; then
 	echo "scan-pii: no database, SQL, log, CSV, JSON or text files under ${PATHS[*]} — check the path" >&2
 	exit 2
 fi
@@ -213,8 +222,8 @@ for f in ${FILES[@]+"${FILES[@]}"}; do
 	fi
 done
 
-if [ "$UNREAD" -gt 0 ]; then
-	echo "INCOMPLETE: ${UNREAD} of ${#FILES[@]} file(s) could not be read (see above). Fix that and run again — an unread file is not a clean one."
+if [ "$UNREAD" -gt 0 ] || [ "$UNLISTED" -gt 0 ]; then
+	echo "INCOMPLETE: ${UNREAD} of ${#FILES[@]} file(s) could not be read and ${UNLISTED} director(ies) could not be fully listed (see above). Fix that and run again — what was not read is not clean."
 	exit 2
 fi
 if [ "$FOUND" -eq 0 ]; then

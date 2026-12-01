@@ -166,6 +166,23 @@ OUT="$(PATH="$W/shim:$PATH" bash "$SCRIPT" "$W/before-pull.sql" 2>&1)"
 RC=$?
 status "a strings that fails makes the scan incomplete (exit 2), not OK" 2
 
+# A subdirectory that cannot be listed hides its files: the scan is incomplete --------------------
+mkdir -p "$W/tree/locked"
+blob "$W/tree/clean.sql" "customer12@example.com"
+blob "$W/tree/locked/leak.sql" "someone@docomo.example.jp"
+chmod 000 "$W/tree/locked"
+run "$W/tree"
+status "an unlistable subdirectory makes the scan incomplete (exit 2), not OK" 2
+has "says the directory could not be fully listed" "part of it could not be listed"
+hasnt "does not say OK" "OK: scanned"
+chmod 700 "$W/tree/locked"
+
+# Digits after a TLD are the next column glued on (no TLD ends in a digit) -------------------------
+mkdir -p "$W/hpos"
+blob "$W/hpos/.ht.sqlite" "customer5@example.com2026-11-26 12:00:00"
+run "$W/hpos"
+status "an anonymized HPOS row (billing_email, then the date column) passes" 0
+
 # Phones are informational -----------------------------------------------------------------------
 blob "$W/clean/.ht.sqlite" "customer12@example.com" "090-1234-5678" "000-0000-0000"
 run --phones "$W/clean"

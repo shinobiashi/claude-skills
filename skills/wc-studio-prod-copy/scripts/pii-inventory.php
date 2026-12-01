@@ -173,6 +173,10 @@ if ( null !== $wcspc_allow_path ) {
 		}
 	}
 	$entries = array_values( array_unique( array_filter( $entries ) ) );
-	file_put_contents( $wcspc_allow_path, "# staff accounts and the site's own addresses (pii-inventory.php)\n" . implode( "\n", $entries ) . "\n" );
+	// An unwritten file must not pass for a fresh one: a stale allowlist would exempt addresses
+	// that are no longer staff or store addresses.
+	if ( false === @file_put_contents( $wcspc_allow_path, "# staff accounts and the site's own addresses (pii-inventory.php)\n" . implode( "\n", $entries ) . "\n" ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- the failure is reported below.
+		WP_CLI::error( 'Cannot write the allowlist to ' . $wcspc_allow_path . '. Do not pass an older copy of it to scan-pii.sh; fix the path or permissions and run again.' );
+	}
 	WP_CLI::log( '== wrote ' . count( $entries ) . ' allowlisted address(es) to ' . $wcspc_allow_path );
 }

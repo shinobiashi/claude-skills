@@ -13,9 +13,9 @@ description: 本番の WooCommerce サイトを WordPress Studio のローカル
 | ファイル | 役割 |
 |---|---|
 | `assets/local-prod-copy-safety.php` | 取り込む前に `wp-content/mu-plugins/` に置く安全策。ローカル（環境が local/development かつ localhost 等）でだけ動き、WP-Cron（`wp-cron.php` を直接叩かれた場合も）・Action Scheduler の非同期実行を止め、SMTP 系のプラグインを読み込まず（Studio がメールを手元に保存する）、外部への HTTP を止める。管理画面に「止めているもの」を出す |
-| `scripts/pii-inventory.php` | 個人情報がありそうな場所の一覧（空でないテーブル、権限ごとの人数、HPOS、有効なプラグイン、規則が扱っていない個人情報らしいメタキー、注文の明細のメタのうち顧客に見えるキーすべて、顧客のコメントのメタのキー＝「要確認」）。`write-allow=` で管理者・店舗のアドレスを走査の許可リストに書き出す |
-| `scripts/anonymize.php` | 匿名化。ローカルでなければ拒否する。書き込みが 1 つでも失敗したら全部を巻き戻して失敗する。`dry-run` はトランザクションで巻き戻す。顧客の未承認・スパム・ゴミ箱のコメントは削除し、承認済みは本文を残して投稿者を置き換える。SQLite なら最後に VACUUM |
-| `scripts/scan-pii.sh` | **関門**。DB ファイル（-wal も）・SQL の控え・ログを走査し、許可していないメールアドレス、許可したアドレスの前に文字が付いたもの、領収書 PDF、読めない圧縮ファイル（直接指定しても）があれば exit 1。読めないファイル（権限・`strings` の失敗）があれば exit 2。表示はドメインだけ |
+| `scripts/pii-inventory.php` | 個人情報がありそうな場所の一覧（空でないテーブル、権限ごとの人数、HPOS、有効なプラグイン、規則が扱っていない個人情報らしいメタキー、注文の明細のメタのうち顧客に見えるキーすべて、顧客のコメントのメタのキー＝「要確認」）。`write-allow=` で管理者・店舗のアドレスを走査の許可リストに書き出す（書けなければ失敗する） |
+| `scripts/anonymize.php` | 匿名化。ローカルでなければ拒否する。書き込みが 1 つでも失敗したら全部を巻き戻して失敗する。領収書・ログを消せなければ、DB は匿名化済みのまま失敗にして残ったファイルを出す。`dry-run` はトランザクションで巻き戻す。顧客の未承認・スパム・ゴミ箱のコメントは削除し、承認済みは本文を残して投稿者を置き換える。SQLite なら最後に VACUUM |
+| `scripts/scan-pii.sh` | **関門**。DB ファイル（-wal も）・SQL の控え・ログを走査し、許可していないメールアドレス、許可したアドレスの前に文字が付いたもの、領収書 PDF、読めない圧縮ファイル（直接指定しても）があれば exit 1。読めないファイル（権限・`strings` の失敗）や、一覧できないディレクトリがあれば exit 2。表示はドメインだけ |
 | `scripts/find-string.php` | 文字列（`@gmail.com` など）がどのテーブル・列・行・メタキーにあるか |
 | `scripts/lib.php` | WordPress 抜きで試せる関数（ローカルかどうかの判定、JSON の書き換え、既定の規則） |
 | `assets/anonymize-config.example.json` | サイト固有のメタキーを足す設定 JSON の見本（cart-bridge-jp を使う店舗の例） |
@@ -94,6 +94,7 @@ wp eval-file <site>/.prod-copy-tmp/anonymize.php config=<site>/.prod-copy-tmp/si
 `dry-run` の件数（顧客・注文・住所の数）が 4 の洗い出しと合っているかを見てから本番どおりに実行する。管理者（既定は administrator・shop_manager）は残る。
 WooCommerce や WordPress の API で保存し直すと連携のフックが動くので、スクリプトは直接クエリで書き換える。
 書き込みが 1 つでも失敗すると（「Database error; everything was rolled back」）、何も変えずに失敗する。出た SQL とエラーを見て、設定か DB の状態を直してからやり直す。
+領収書・ログを消せなかったときは（「The database is anonymized, but N generated file(s) ... could not be deleted」）、DB は匿名化済みなので、出たファイルを手で消してから 6 に進む。
 
 ### 6. 関門: ファイルを走査する
 
@@ -110,7 +111,7 @@ bash scan-pii.sh --allow-file <site>/.prod-copy-tmp/allow.txt [--allow-domain <�
   そのアドレスで終わる別のアドレス（`shop@` に対する `myshop@`）かは区別できないので、`find-string.php '<許可したアドレス>'` で場所を見る。
   すべて管理者・店舗の行なら `--allow-glued-address` を付けて走査し直す。顧客の行があれば、上の「顧客のデータ」と同じく直す。
   アドレスの前の部分は、アドレスに使える文字（`=` など）をすべて含めて読むので、`customer=shop@…` も「前に文字が付いたもの」として出る
-- 読めないファイルがあると（権限、`strings` の失敗）exit 2 の「INCOMPLETE」で止まる。読めないファイルは「何も無い」ではないので、読めるようにしてやり直す
+- 読めないファイル（権限、`strings` の失敗）や、一覧できないサブディレクトリがあると exit 2 の「INCOMPLETE」で止まる。読めないものは「何も無い」ではないので、読めるようにしてやり直す
 - 通るまで 5 と 6 を繰り返す。通ったら完了
 
 ### 7. 片付けと報告
@@ -155,6 +156,7 @@ bash scan-pii.sh --allow-file <site>/.prod-copy-tmp/allow.txt [--allow-domain <�
 ```bash
 bash scripts/test-lib.sh "$PWD/scripts/lib.php"
 bash scripts/test-anonymize.sh "$PWD/scripts/anonymize.php"
+bash scripts/test-inventory.sh "$PWD/scripts/pii-inventory.php"
 bash scripts/test-scan-pii.sh "$PWD/scripts/scan-pii.sh"
 bash scripts/test-safety-plugin.sh "$PWD/assets/local-prod-copy-safety.php"
 ```
