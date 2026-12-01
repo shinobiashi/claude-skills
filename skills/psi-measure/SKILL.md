@@ -1,0 +1,139 @@
+---
+name: psi-measure
+description: PageSpeed Insights（pagespeed.web.dev）で URL を Claude in Chrome から複数回（既定 3 回）計測し、モバイル・デスクトップそれぞれのスコアと LCP・FCP・TBT・CLS・Speed Index の中央値を表にまとめるスキル。抽出用の JS と集計スクリプト（psi-median.py）を同梱し、改善前の計測との比較、中央値の回のレポートへのリンク、ばらつきの警告、LCP の内訳と残っている指摘の取得までを行う。PSI の API はキー無しだと 1 日の上限ですぐ失敗するので、ブラウザー版で測る。「PSI を計測して」「PageSpeed Insights で測って」「スコアの中央値を出して」「3 回計測して」「改善前後を比較して」「デプロイ後の PSI を記録して」などと言われたら使う。
+---
+
+# psi-measure — PageSpeed Insights を複数回計測して中央値を出す
+
+PSI のスコアは 1 回ごとに大きくぶれる（実例: 同じページでモバイル 73〜85、デスクトップ 78〜98）。
+1 回の結果で判断せず、**3 回（ばらつきが大きければ 5 回）測って中央値**を使う。
+計測は pagespeed.web.dev を Claude in Chrome で開いて行い、数値の読み取りと集計はスクリプトに任せる。手で数値を書き写さない。
+
+```bash
+D=~/.claude/skills/psi-measure/scripts
+python3 -I "$D/psi-median.py" runs.jsonl                         # 中央値の表（Markdown）
+python3 -I "$D/psi-median.py" runs.jsonl --baseline before.jsonl # 改善前との比較列を足す
+python3 -I "$D/psi-median.py" runs.jsonl --format json           # 集計結果を JSON で
+```
+
+| ファイル | 役割 |
+|---|---|
+| `scripts/extract-report.js` | 結果画面に貼って実行する。両方のレポートが描画されるまで待ち（最大 40 秒。`javascript_tool` の 45 秒の打ち切りより短くしてある）、1 回分を JSON 1 行で返す |
+| `scripts/extract-details.js` | 中央値の回のレポートで実行する。LCP の内訳（TTFB / 読み込み開始の遅れ / 読み込み時間 / 描画の遅れ）と、合格していない監査の一覧を返す |
+| `scripts/psi-median.py` | JSON の行を集計する。中央値・中央値の回へのリンク・ばらつきの警告・改善前との差。重複・使い回し・エラーの回は除外する |
+| `scripts/test-psi-median.sh` | 集計スクリプトのシナリオテスト（ネットワーク不要） |
+
+## 手順
+
+### 1. 計測の条件を決める
+
+- **URL**: ユーザーが言った URL をそのまま使う。**クエリ文字列（`?run=2` など）を足さない**。ページキャッシュを素通りして、
+  訪問者が見ているものと別のページを測ることになる（キャッシュが温まっていない回は TTFB とスコアが悪く出る）。
+- **回数**: 既定 3 回。改善の効果を判定する計測や、ユーザーが回数を指定したときはそれに従う。
+- **比較の基準**: 改善前の計測が残っていれば `--baseline` に渡す（6 の「記録の残し方」で残した JSON の行を使う）。
+- 計測結果の置き場所: セッションの scratchpad に `psi-<ホスト名>-<日付>.jsonl` を作る（scratchpad が無ければ `mktemp`）。
+
+### 2. ブラウザーを準備する
+
+Claude in Chrome のツールは 1 回の ToolSearch でまとめて読み込む
+（`tabs_context_mcp, tabs_create_mcp, navigate, javascript_tool, browser_batch, tabs_close_mcp`）。
+`tabs_context_mcp` で状況を確かめ、計測用に新しいタブを作る。
+
+### 3. 1 回ずつ計測して記録する
+
+`scripts/extract-report.js` を Read で読み、**中身をそのまま** `javascript_tool` の `text` に渡す（書き換えない）。
+1 回分は `browser_batch` で次をまとめて実行する。0 は 2 回目からだけ入れる。**1 回の `browser_batch` には 1 回分だけを入れる**
+（`browser_batch` には全体の時間の上限もあり、何回分も詰めると、途中までの結果も含めてすべて返ってこない。落とし穴を参照）:
+
+0. （2 回目から）`javascript_tool` で `await new Promise((r) => setTimeout(r, 40000)); 'waited'`。前の回から約 40 秒あける（下の「回の間は約 40 秒あける」）
+1. `navigate` で `https://pagespeed.web.dev/analysis?url=<URL を encodeURIComponent したもの>&form_factor=mobile`
+2. `javascript_tool` で extract-report.js（レポートが出るまでスクリプト自身が最大 40 秒待つので、1 と 2 の間に `wait` を挟まなくてよい）
+
+分析には 30〜60 秒かかるので、40 秒では出ず `"error":"timed out after 40s …"` が返ることがある。そのときは**行を追記せず**、
+`navigate` し直さずに同じタブで extract-report.js だけをもう一度実行する（2026-11-26 の okatora-shop の計測で、
+上限が 150 秒だったころは 1 回目が `javascript_tool` の 45 秒の打ち切りで失敗し、`browser_batch` も止まった）。
+
+返ってきた 1 行を、そのまま JSONL に追記する（引用符で壊れないよう、区切りを引用したヒアドキュメントを使う）:
+
+```bash
+cat >> "$RUNS" <<'JSON'
+{"reportPath":"/analysis/https-example-com/abc123","capturedAt":"2026/11/24 12:13:22","error":null,"mobile":{…},"desktop":{…}}
+JSON
+```
+
+- **前の回と `reportPath` が同じ、または 12 個の値（両方のスコアと 5 指標）がすべて同じ**なら、PSI が前の回の結果を使い回している。
+  **`reportPath` が変わっていても、中身が前の回と同じことがある**ので、値も見比べる。行はそのまま追記してよい
+  （集計スクリプトが警告を出して除外する。生データにも記録が残る）。40 秒待ってから測り直す。
+- **`error` が null でない**（Lighthouse のエラー。`timed out` が 3 回続いた、つまり約 2 分待ってもレポートが出ないときを含む）回は、1 回だけ測り直す。行はそのまま追記してよい（集計で除外される）。
+  - PSI が「`<URL>` を解決できません。URL が有効かどうかを確認してください。」と返すことがある（2026-11-26 の anchor-base-ec。サイトは正常に応答していた）。
+    抽出スクリプトはこれをエラーとして返すので、`curl` でサイトが応答することを確かめてから、30〜40 秒おいて測り直す。英語の UI での文言は未確認で、その場合は `timed out` で終わる。
+- **回の間は約 40 秒あける**（手順 0）。2026-11-25・26 の anchor-base-ec の計測で、使い回しが 1 回ずつ起きた。
+  26 日の例では、前の回の直後に始めた回（42 秒後に返ってきた）が使い回しだった。そのあと待ちを入れて始めた 2 回は、
+  どちらも新しい結果だった（85 秒以上待った回と、40 秒待った回。40 秒で足りたと確かめたのは 1 回だけ）。
+  40 秒で足りなかったときも、集計スクリプトが除外して警告する。待ちは `javascript_tool` 1 回につき 45 秒未満にする（落とし穴の「45 秒で打ち切られる」）。1 回の計測そのものには 30〜60 秒かかる。
+
+### 4. 集計する
+
+```bash
+python3 -I ~/.claude/skills/psi-measure/scripts/psi-median.py "$RUNS" [--baseline "$BEFORE"] [--lang en]
+```
+
+- 中央値は**下側の中央値**（`median_low`）。どの数値も、実際にどれかの回で出た値になる。指標ごとに独立して中央値を取る。
+- 標準エラー出力の警告（重複・使い回し・エラーの回・有効な回が 3 回未満）を必ず読む。除外で有効な回が予定の回数に足りなくなったら、その分を測り足す。
+- **スコアの幅が 10 点を超えた**（表の下に `>` の警告が出る）ら、2 回足して 5 回にするかをユーザーに提案する。
+  幅の基準は `--spread N` で変えられる。
+
+### 5. 原因を読む（必要なとき）
+
+「なぜ遅いか」を求められたとき、または目標に届かなかったときだけ行う。
+
+1. 集計の「中央値の回のレポート」のリンクを `navigate` で開く
+2. `scripts/extract-details.js` を貼って実行する。デスクトップを見るときは、先頭近くの `const FORM_FACTOR = 'mobile';` を `'desktop'` に変えて渡す
+3. 読み方:
+   - `lcpBreakdown` は**実測**（スロットリングなし）の内訳。スコアの LCP は**低速回線のシミュレーション**の値なので、
+     実測の合計が小さいのにスコアの LCP が大きいときは、同時に読み込まれる重いもの（Web フォント・画像・スクリプト）と
+     帯域を取り合っている疑いが強い。ネットワークの依存関係ツリーを見る
+   - `loadDelay` が大きい → LCP 画像が見つかるのが遅い（`fetchpriority="high"`・preload・遅延読み込みの誤用）
+   - `loadTime` が大きい → LCP 画像そのものが重い
+   - `renderDelay` が大きい → レンダリングを止める CSS・フォント・JS
+   - `insights` は合格していない監査の ID と推定削減量（`image-delivery-insight 287 KiB` など）
+
+### 6. 報告と記録
+
+- ユーザーには集計の表をそのまま見せ、中央値の回のリンクと警告を添える。数値を丸め直したり書き換えたりしない。
+- **issue や PR へのコメントは、投稿してよいか確認してから**行う（`gh issue comment <N> --body-file <ファイル>`）。
+- **記録の残し方**: scratchpad はセッションが終わると消える。後で `--baseline` に使えるよう、コメントの末尾に
+  計測の生データ（JSONL の全行）を `<details><summary>計測の生データ（JSONL）</summary>` 内のコードブロックで添える。
+  次に比較するときは、そのコメントの生データを取り出してファイルにし、`--baseline` に渡す。
+- 計測が終わったら作ったタブを閉じる。
+
+## 落とし穴
+
+- **PSI の API**（`pagespeedonline/v5/runPagespeed`）は、キーを渡さないと共有の 1 日の上限で `Quota exceeded` になることが多い。
+  このスキルはブラウザー版だけを使う。
+- **`javascript_tool` の結果は約 1,000 文字で切れる**。抽出スクリプトの出力は短く保ってある。JSON をその場で書き足さない。
+  `extract-details.js` は 950 文字を超えると監査の一覧を後ろから削り、`"truncated": true` を付ける。
+- **結果にクエリ文字列を含む URL があると、ツールが結果を返さない**（`BLOCKED: Cookie/query string data`）。
+  抽出スクリプトは `location.pathname` だけを返す。`location.href` を返すコードを足さない。
+- **`javascript_tool` は 1 回 45 秒で打ち切られる**（`CDP sendCommand "Runtime.evaluate" timed out after 45000ms`）。
+  `setTimeout` で 90 秒待とうとすると失敗し、`browser_batch` の残りも実行されない。長く待つときは 45 秒未満に分ける。
+- **`browser_batch` には全体の時間の上限もある**。1 回分（40 秒の待ち・`navigate`・抽出で 1〜2 分）ずつに分ける。
+  - 2026-11-26 の anchor-base-ec で、3 回分（約 4 分）を 1 回の `browser_batch` に入れたら「did not respond in time」になり、3 回分とも結果が返ってこなかった。
+  - 取り戻し方: タブには最後の回のレポートが残っていることがある。`tabs_context_mcp` でタブの URL が `/analysis/<site>/<id>` なら、
+    `navigate` せずに extract-report.js を実行すれば、その回の 1 行が取れる。それより前の回のレポートの URL は分からなくなるので、測り足す。
+- **同じページで同じスクリプトを 2 回実行してもよい**。どちらも async 関数で包んであり、REPL のトップレベルに定数を残さない。
+- **モバイルの判定は画面幅ではない**。PSI の結果画面は 1 回の分析でモバイルとデスクトップの両方を持ち、抽出スクリプトはタブパネルの
+  `aria-labelledby`（`mobile_tab` / `desktop_tab`）で見分ける。ウィンドウの大きさを変える必要は無い。
+- **CrUX（実際のユーザーのデータ）は扱わない**。アクセスの少ないサイトでは「データがありません」になる。このスキルが扱うのはラボデータ（Lighthouse）だけ。
+
+## 検証
+
+```bash
+bash ~/Dev/claude-skills/skills/psi-measure/scripts/test-psi-median.sh "$HOME/Dev/claude-skills/skills/psi-measure/scripts/psi-median.py"
+node --input-type=module --check < ~/Dev/claude-skills/skills/psi-measure/scripts/extract-report.js
+node --input-type=module --check < ~/Dev/claude-skills/skills/psi-measure/scripts/extract-details.js
+```
+
+抽出スクリプトは pagespeed.web.dev の DOM（`.lh-root`、`.lh-metric#<監査 ID>`、`a.lh-gauge__wrapper[href="#performance"]`、
+タブパネルの `aria-labelledby`）に依存する。PSI の画面が変わって値が `null` になったら、結果画面で
+`document.querySelectorAll('.lh-root').length` と各要素の有無を確かめて直す（2026-11-24 に日本語 UI で確認済み）。

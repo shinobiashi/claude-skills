@@ -103,6 +103,19 @@
   コードを削除前（8997804）に戻すと、`esc_html_e()` の行を名指しして拒否する。
   2 つのテストの SC2046・SC2319（`check "…" $(…; echo $?)` の書き方による警告）は、ファイルの先頭で理由を書いて無効にし、`shellcheck -x skills/wp-i18n/scripts/*.sh` が通るようにした。
   背景: JP4WC の #280 と #348 で、同じ手作業（`.pot`・`.po` から手で消す → `msgfmt` → `msgunfmt` で前後を比べる）を繰り返した（post-merge の手順 6 で提案し、ユーザーの指示で実装）。
+- `psi-measure`: 新規。PageSpeed Insights を Claude in Chrome で複数回（既定 3 回）計測し、モバイル・デスクトップのスコアと各指標の中央値を表にする。
+  PSI の API はキー無しだと共有の 1 日の上限ですぐ失敗するので、ブラウザー版（pagespeed.web.dev）だけを使う。
+  `scripts/extract-report.js` は結果画面で両方のレポートの描画を待ち、1 回分を短い JSON 1 行で返す（`javascript_tool` の結果が約 1,000 文字で切れること、
+  クエリ文字列を含む結果がブロックされること、REPL に定数が残ることを避ける形にした）。`scripts/extract-details.js` は LCP の内訳と、合格していない監査の一覧を返す。
+  `scripts/psi-median.py` は下側の中央値・中央値の回のレポートへのリンク・スコアの幅の警告・重複とエラーの回の除外・`--baseline` での改善前との差を出す。
+  `reportPath` が違っても 12 個の値（両方のスコアと 5 指標）がすべて前の回と同じ回は、PSI が結果を使い回したとみて除外する
+  （anchor-base-ec で 2026-11-25・26 に 1 回ずつ起きた。26 日の回は `reportPath` が新しく、重複の判定では拾えなかった。片方のフォームファクターしか無い回は 6 個の一致では判定しない）。
+  手順には、2 回目から navigate の前に約 40 秒の待ちを入れることと、`javascript_tool` が 1 回 45 秒で打ち切られることを書いた
+  （26 日の観測から。直後に始めた回は使い回され、待ちを入れた 2 回〔85 秒以上と 40 秒〕は新しい結果だった。40 秒で足りたと確かめたのは 1 回だけ）。
+  シナリオテスト 50 件（`scripts/test-psi-median.sh`）。中央値・重複・エラー・幅の警告・使い回しの除外・片方だけの回を判定しないこと・重複を使い回しより先に判定することの 7 か所は、
+  壊すと名指しのテストが落ちることを確かめた。2026-11-26 の使い回しの行を含む実データ 4 行でも、使い回しの 1 行だけが除外され、中央値は手で除外したときと同じ（83 / 98）になる。
+  抽出スクリプトは、anchor-base-ec の本番トップで日本語 UI のレポートに対して実際に動かして確かめた。
+  背景: anchor-base-ec の PSI 改善（issue #6）で、3 回計測して中央値を出す作業を手で繰り返していた（ユーザー指示）
 - `dependabot-batch`: 新規。Dependabot の PR をまとめて捌く。CI の色だけでは判断できないところ（緑のまま検出力が落ちる、赤でも更新が原因ではない、
   最初の失敗の先が見えない、人が手を入れた PR は Dependabot がリベースしない）に答えてから、マージの順番を渡す。リポジトリ固有の知識は持たず、
   各リポジトリの `docs/`・`CLAUDE.md`・`.github/dependabot.yml` のコメントを読む。`scripts/inventory.py` が `gh pr checks` に出ない情報（再実行で緑に
@@ -334,6 +347,16 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `psi-measure`: `extract-report.js` がレポートを最大 150 秒待つ作りだったが、`javascript_tool` は 1 回 45 秒で打ち切るため、分析が 45 秒を超えると
+  評価ごと失敗し、`browser_batch` の残りも止まった（2026-11-26、okatora-shop の本番トップの 1 回目）。待ちの上限を 40 秒にし、`timed out` が返ったら
+  行を追記せず、`navigate` し直さずに同じタブでスクリプトだけを実行し直す手順を SKILL.md に書いた。修正後のスクリプトをそのまま貼って 1 回実行し、
+  40 秒以内に結果が返ることを確かめた（同日の okatora-shop。`timed out` が返ってから実行し直す経路は、まだ実際には通っていない）
+- `psi-measure`: PSI が「`<URL>` を解決できません。URL が有効かどうかを確認してください。」と返した回を、`extract-report.js` がエラーと判定できず、
+  40 秒待って `timed out` で終わっていた（2026-11-26、anchor-base-ec の PR #11 のマージ後の計測。サイトは正常に応答していた）。`pageError()` の正規表現にこの文言を足した
+  （英語の UI での文言は未確認）。作り物の DOM で、直した版はすぐにエラーを返し、直す前の版は 42 秒待って `timed out` になることを確かめた（Lighthouse のエラーと、
+  エラーでない文言の扱いは変わらない）。あわせて SKILL.md に、`browser_batch` には全体の時間の上限もあるので 1 回の `browser_batch` には 1 回分だけを入れること、
+  結果が返らなかったときはタブに残った最後の回のレポートから 1 行を取り戻せることを書いた（同日、3 回分〔約 4 分〕を 1 回に入れて「did not respond in time」になり、
+  3 回分とも結果が返らなかった。最後の 1 回分は、`navigate` せずに抽出を実行して取り戻した）
 - `release-bump`: `check` が readme.txt の各セクションの語数を見ていなかった。WordPress.org は changelog と FAQ を 5,000 語、それ以外のセクションを
   2,500 語で切って表示し、コミッターだけに見える取り込み警告を出す。Japanized for WooCommerce 3.1.0 は changelog が 5,822 語あり、公開後に
   "The Changelog section is too long and was truncated." の警告が出た。2.9.10 の途中から後ろと「Earlier versions」のリンクは表示されなかった。
