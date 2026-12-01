@@ -44,13 +44,22 @@ CHECKS=()
 
 die() { echo "run.sh: $*" >&2; exit 2; }
 need() { [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
-# The WP-CLI output without the @@JBCC lines, kept short: the first PHP fatal error
-# (its message can sit above a long stack trace, or at the end of a long line), then
-# the last $1 lines, each cut to 300 characters (a half-rendered page can be one line).
+# The WP-CLI output outside the rendered page: all but the lines between the HTML
+# markers (all of it when there is no end marker).
+outside_page() {
+    awk -v closed="$(grep -c '^@@JBCC-HTML-END@@$' "$OUT")" '
+        closed && /^@@JBCC-HTML-BEGIN@@$/ { html = 1 }
+        !html { print }
+        /^@@JBCC-HTML-END@@$/ { html = 0 }' "$OUT"
+}
+# That output without the @@JBCC lines, kept short: the first PHP fatal error (its
+# message can sit above a long stack trace, or at the end of a long line), then the
+# last $1 lines, each cut to 300 characters (a half-rendered page can be one line).
 show_output() {
+    outside_page | grep -v '@@JBCC' | grep -v '^[[:space:]]*$' >"$TMP/rest.txt"
     {
-        grep -m 1 -oE '(Fatal|Parse) error.*' "$OUT"
-        grep -v '@@JBCC' "$OUT" | grep -v '^[[:space:]]*$' | tail -n "$1"
+        grep -m 1 -oE '(Fatal|Parse) error.*' "$TMP/rest.txt"
+        tail -n "$1" "$TMP/rest.txt"
     } | cut -c 1-300 | sed 's/^/  | /' >&2
 }
 
@@ -104,13 +113,13 @@ else
 fi
 WP_RC=$?
 
-# render.php prints its error on a line of its own; still find it after output
-# that did not end with a newline.
-ERROR="$(sed -n 's/^.*@@JBCC error=//p' "$OUT" | head -1)"
-if [ -n "$ERROR" ]; then
-    echo "run.sh: $ERROR" >&2
-    case "$ERROR" in
-        "The page stopped"*)
+# render.php prints each error on a line of its own (a failed ROLLBACK comes after
+# the page); still find one after output that did not end with a newline.
+ERRORS="$(outside_page | sed -n 's/^.*@@JBCC error=//p')"
+if [ -n "$ERRORS" ]; then
+    printf '%s\n' "$ERRORS" | sed 's/^/run.sh: /' >&2
+    case "$ERRORS" in
+        *"The page stopped"*)
             echo "run.sh: the WP-CLI output (exit $WP_RC) ends with:" >&2
             show_output 10 ;;
     esac
@@ -118,6 +127,13 @@ if [ -n "$ERROR" ]; then
 fi
 if ! grep -q '^@@JBCC-HTML-BEGIN@@$' "$OUT" || ! grep -q '^@@JBCC-HTML-END@@$' "$OUT"; then
     echo "run.sh: no rendered page in the WP-CLI output (exit $WP_RC). Last lines:" >&2
+    show_output 15
+    exit 2
+fi
+# A failure after the page, e.g. a fatal error in the "shutdown" action, which also
+# skips render.php's ROLLBACK (the database drops the open transaction instead).
+if [ "$WP_RC" -ne 0 ]; then
+    echo "run.sh: WP-CLI failed (exit $WP_RC) after printing the page; not using it. Output outside the page:" >&2
     show_output 15
     exit 2
 fi

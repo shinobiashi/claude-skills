@@ -91,11 +91,18 @@ function do_action( $hook, ...$args ) {
 	}
 }
 
-// The fake $wpdb appends every query to sql.log, so the log survives exit and fatal errors.
+// The fake $wpdb appends every query to sql.log, so the log survives exit and fatal
+// errors. Like wpdb::query(), it returns false on an error (FAKE_FAIL_SQL) and the
+// number of affected rows otherwise (0 for START TRANSACTION and ROLLBACK).
 class Jbcc_Test_Wpdb {
+	public $last_error = '';
 	public function query( $sql ) {
 		file_put_contents( __DIR__ . '/sql.log', $sql . "\n", FILE_APPEND );
-		return true;
+		if ( getenv( 'FAKE_FAIL_SQL' ) === $sql ) {
+			$this->last_error = 'fake: ' . $sql . ' refused';
+			return false;
+		}
+		return 0 === strpos( $sql, 'UPDATE' ) ? 1 : 0;
 	}
 }
 function jbcc_test_write( $name, $value = '1' ) {
@@ -121,13 +128,27 @@ register_shutdown_function( 'shutdown_action_hook' );
 if ( ! getenv( 'FAKE_NO_FLUSH' ) ) {
 	add_action( 'shutdown', 'wp_ob_end_flush_all', 1 );
 }
-// Another plugin that writes to the database at the end of every request.
+// Another plugin that writes to the database at the end of every request (or fails).
 add_action(
 	'shutdown',
 	static function () {
+		if ( getenv( 'FAKE_SHUTDOWN_FATAL' ) ) {
+			jbcc_test_shutdown_failure();
+		}
+		if ( getenv( 'FAKE_SHUTDOWN_ECHO' ) ) {
+			echo 'printed by a shutdown hook without a newline';
+		}
 		jbcc_test_write( 'written_at_shutdown' );
 	},
 	PHP_INT_MAX
+);
+// A theme style printed early in wp_head.
+add_action(
+	'wp_head',
+	static function () {
+		echo "<style id='early-inline-css'>.e{}</style>\n";
+	},
+	5
 );
 
 class WP_Styles {}
@@ -235,7 +256,7 @@ namespace Automattic\Jetpack_Boost\Lib\Minify {
 	}
 }
 namespace Automattic\Jetpack_Boost\Lib\Critical_CSS {
-	class Display_Critical_CSS {
+	class Jbcc_Test_Display_Critical_CSS {
 		private $css;
 		public function __construct( $css ) {
 			$this->css = $css;
@@ -247,6 +268,14 @@ namespace Automattic\Jetpack_Boost\Lib\Critical_CSS {
 		public function display_critical_css() {
 			echo '<style id="jetpack-boost-critical-css">' . $this->css . "</style>\n";
 		}
+	}
+	// Boost 4.7 has no HEAD_PRIORITY (it hooks wp_head at 0); newer versions use 7.
+	if ( getenv( 'FAKE_HEAD_PRIORITY' ) ) {
+		class Display_Critical_CSS extends Jbcc_Test_Display_Critical_CSS {
+			const HEAD_PRIORITY = 7;
+		}
+	} else {
+		class Display_Critical_CSS extends Jbcc_Test_Display_Critical_CSS {}
 	}
 }
 namespace Automattic\Jetpack_Boost\Modules\Optimizations\Minify {
@@ -322,6 +351,11 @@ FAKE_404=1 run
 has "reports a 404" '^status: 404$'
 has "run.sh warns about the 404" 'WARNING: the page is a 404'
 
+run --after 'jetpack-boost-critical-css:early-inline-css'
+status "Boost 4.7: prints the Critical CSS at wp_head priority 0" 0
+FAKE_HEAD_PRIORITY=1 run --after 'early-inline-css:jetpack-boost-critical-css'
+status "a newer Boost: prints the Critical CSS at Display_Critical_CSS::HEAD_PRIORITY" 0
+
 echo "render.php: a page that does not finish"
 FAKE_PAGE=redirect run
 status "a redirect exits 2" 2
@@ -349,6 +383,29 @@ if tail -n 1 "$W/raw.txt" | grep -q '^@@JBCC error=The page stopped'; then
 else
     bad "unflushed buffers: the error comes last, on a line of its own"; sed 's/^/         | /' "$W/raw.txt"
 fi
+
+FAKE_SHUTDOWN_FATAL=1 run --present theme-css
+status "a fatal error in the shutdown action after the page exits 2" 2
+has "says WP-CLI failed after the page" '^run\.sh: WP-CLI failed \(exit 255\) after printing the page'
+has "shows the shutdown action's fatal error" 'Call to undefined function jbcc_test_shutdown_failure\(\)'
+
+echo "render.php: the transaction fails"
+FAKE_FAIL_SQL="START TRANSACTION" run
+status "a failed START TRANSACTION exits 2" 2
+has "names the database error" '^run\.sh: START TRANSACTION failed \(fake: START TRANSACTION refused\)'
+queries "a failed START TRANSACTION: nothing loaded, rendered or rolled back" "START TRANSACTION
+$PLUGIN_AT_SHUTDOWN"
+raw_hasnt "a failed START TRANSACTION: no page" '@@JBCC-HTML-BEGIN@@'
+
+FAKE_FAIL_SQL=ROLLBACK FAKE_SHUTDOWN_ECHO=1 run --present theme-css
+status "a failed ROLLBACK after the page exits 2" 2
+has "says the ROLLBACK failed" '^run\.sh: ROLLBACK failed \(fake: ROLLBACK refused\)\. The writes made while rendering may have been committed\.$'
+raw_has "prints the ROLLBACK error after the page, on a line of its own" '^@@JBCC error=ROLLBACK failed'
+
+FAKE_PAGE="exit" FAKE_FAIL_SQL=ROLLBACK run
+status "a failed ROLLBACK after an exit exits 2" 2
+has "reports the exit" '^run\.sh: The page stopped before it finished rendering'
+has "and the failed ROLLBACK" '^run\.sh: ROLLBACK failed'
 
 echo "render.php: Boost missing, active or too old"
 FAKE_ACTIVE=1 run

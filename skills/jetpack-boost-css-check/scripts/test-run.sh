@@ -50,6 +50,15 @@ case "${FAKE_MODE:-ok}" in
         exit 255 ;;
     fatal)
         printf 'PHP Fatal error:  Uncaught Error: Call to undefined function foo()\n'; exit 255 ;;
+    pagefatal)
+        # A whole page, then a fatal error in the "shutdown" action.
+        printf '@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n%s\n<p>Fatal error: the page talks about errors</p>\n@@JBCC-HTML-END@@\n' "$page"
+        printf 'PHP Fatal error:  Uncaught Error: Call to undefined function bar() in plugin.php:3\n'
+        exit 255 ;;
+    rollback)
+        # A whole page, then render.php's error about the ROLLBACK.
+        printf '@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n%s\n@@JBCC-HTML-END@@\n\n' "$page"
+        printf '@@JBCC error=ROLLBACK failed (Lost connection). The writes made while rendering may have been committed.\n' ;;
     truncated)
         printf '@@JBCC-HTML-BEGIN@@\n<html><head><style id="x">\n' ;;
 esac
@@ -119,6 +128,16 @@ if printf '%s\n' "$OUT" | awk 'length > 310 { bad = 1 } END { exit bad }'; then 
 FAKE_MODE=fatal run
 status "a fatal error exits 2" 2
 has "shows the last lines of the WP-CLI output" 'Uncaught Error: Call to undefined function foo'
+
+FAKE_MODE=pagefatal run --present theme-inline-css
+status "a page followed by a WP-CLI failure exits 2" 2
+has "says WP-CLI failed after the page" '^run\.sh: WP-CLI failed \(exit 255\) after printing the page'
+has "shows the fatal error after the page" '^  \| Fatal error: +Uncaught Error: Call to undefined function bar\(\) in plugin\.php:3$'
+hasnt "shows nothing of the page itself" 'theme-inline-css|talks about errors'
+
+FAKE_MODE=rollback run --present theme-inline-css
+status "an error after the page exits 2" 2
+has "shows the error after the page" '^run\.sh: ROLLBACK failed \(Lost connection\)'
 
 FAKE_MODE=truncated run
 status "output without the end marker exits 2" 2

@@ -50,6 +50,12 @@ foreach ( array( 'vendor/autoload_packages.php', 'app/lib/minify/functions-helpe
 global $wpdb, $wp, $wp_styles;
 
 // From here on, every database write is rolled back, up to the end of the process.
+// $wpdb->query() returns false on an error (0 is a success for these statements).
+if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+	$jbcc_info( 'error', 'START TRANSACTION failed (' . $wpdb->last_error . '). Nothing was loaded or rendered.' );
+	return;
+}
+
 // PHP runs shutdown functions in the order they were registered, and WordPress
 // registered shutdown_action_hook() (the "shutdown" action) while it loaded, so the
 // ROLLBACK below comes after the whole action, where the Jetpack autoloader that
@@ -63,29 +69,31 @@ $GLOBALS['jbcc_state'] = array(
 register_shutdown_function(
 	static function () use ( $jbcc_info ) {
 		global $wpdb;
-		$wpdb->query( 'ROLLBACK' );
-		$state = $GLOBALS['jbcc_state'];
-		if ( $state['done'] ) {
-			return;
-		}
-		// Print what is left of the half-rendered page, PHP's error message included.
-		// WordPress's wp_ob_end_flush_all() in the "shutdown" action has usually done
-		// it already. The page rarely ends with a newline.
-		while ( ob_get_level() > $state['ob_level'] ) {
-			if ( ! ob_end_flush() ) {
-				break; // A buffer that cannot be removed.
+		$rolled_back = $wpdb->query( 'ROLLBACK' );
+		$state       = $GLOBALS['jbcc_state'];
+		if ( ! $state['done'] ) {
+			// Print what is left of the half-rendered page, PHP's error message included.
+			// WordPress's wp_ob_end_flush_all() in the "shutdown" action has usually done
+			// it already. The page rarely ends with a newline.
+			while ( ob_get_level() > $state['ob_level'] ) {
+				if ( ! ob_end_flush() ) {
+					break; // A buffer that cannot be removed.
+				}
 			}
+			echo "\n";
+			$jbcc_info(
+				'error',
+				$state['redirect']
+					? 'The page redirected (' . $state['redirect'] . '). Pass the final URL with --path.'
+					: 'The page stopped before it finished rendering (exit, die or a fatal error).'
+			);
 		}
-		echo "\n";
-		$jbcc_info(
-			'error',
-			$state['redirect']
-				? 'The page redirected (' . $state['redirect'] . '). Pass the final URL with --path.'
-				: 'The page stopped before it finished rendering (exit, die or a fatal error).'
-		);
+		if ( false === $rolled_back ) {
+			echo "\n";
+			$jbcc_info( 'error', 'ROLLBACK failed (' . $wpdb->last_error . '). The writes made while rendering may have been committed.' );
+		}
 	}
 );
-$wpdb->query( 'START TRANSACTION' );
 
 // Boost's data-sync getter is defined by the plugin bootstrap, which does not run
 // while the plugin is inactive. The minify helpers only ask it for the exclude list.
@@ -156,10 +164,12 @@ if ( $jbcc_config['concat'] ) {
 	$wp_styles->allow_gzip_compression = true;
 }
 if ( '' !== (string) $jbcc_config['critical_css'] ) {
-	// Same hooks as Boost's Critical_CSS module.
-	$jbcc_display = new $jbcc_critical_class( (string) $jbcc_config['critical_css'] );
+	// Same hooks as Boost's Critical_CSS and Cloud_CSS modules. Boost 4.7 hooks
+	// display_critical_css() at priority 0; newer versions use HEAD_PRIORITY (7).
+	$jbcc_display  = new $jbcc_critical_class( (string) $jbcc_config['critical_css'] );
+	$jbcc_priority = $jbcc_critical_class . '::HEAD_PRIORITY';
 	add_filter( 'style_loader_tag', array( $jbcc_display, 'asynchronize_stylesheets' ), 10, 4 );
-	add_action( 'wp_head', array( $jbcc_display, 'display_critical_css' ), 0 );
+	add_action( 'wp_head', array( $jbcc_display, 'display_critical_css' ), defined( $jbcc_priority ) ? constant( $jbcc_priority ) : 0 );
 }
 
 ob_start();
