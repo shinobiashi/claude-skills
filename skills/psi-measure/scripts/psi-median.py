@@ -10,7 +10,9 @@ Usage:
                 [--lang ja|en] [--spread N]
 
 The median is the lower median (statistics.median_low), so every number shown
-was actually observed in one of the runs. Each metric is taken independently.
+was actually observed in one of the runs. Each metric is taken independently;
+a metric that could not be read in every run is warned about, with the number
+of runs behind its median (also "metricRuns" in the JSON output).
 The "median run" is the run whose performance score is that median; its report
 link is printed so its diagnostics can be read.
 
@@ -63,6 +65,7 @@ LABELS = {
         "warn_missing": "{n} 回目は {ff} の結果が無いため、{ff} の集計から除外した",
         "warn_spread": "{ff} のスコアの幅が {spread} 点ある（{low}〜{high}）。回数を増やすか、時間をおいて計測し直すことを検討する",
         "warn_few": "{ff} の有効な計測が {n} 回しかない",
+        "warn_metric": "{ff} の {metric} は {total} 回のうち {n} 回の値だけで中央値を出した（残りは値を読めなかった）",
     },
     "en": {
         "mobile": "Mobile",
@@ -80,6 +83,7 @@ LABELS = {
         "warn_missing": "run {n} has no {ff} result and is left out of the {ff} summary",
         "warn_spread": "{ff} scores spread over {spread} points ({low}-{high}); consider more runs or measuring again later",
         "warn_few": "only {n} usable {ff} run(s)",
+        "warn_metric": "{ff} {metric} median is from {n} of {total} runs (the other values could not be read)",
     },
 }
 
@@ -207,15 +211,24 @@ def summarize(runs, lang):
             item for item in usable if item[2]["score"] == median_score
         )
         metrics = {}
+        metric_runs = {}
         for key in METRICS:
             values = [result.get(key) for _, _, result in usable]
             values = [v for v in values if isinstance(v, (int, float))]
             metrics[key] = statistics.median_low(values) if values else None
+            metric_runs[key] = len(values)
+            if len(values) < len(usable):
+                warnings.append(
+                    labels["warn_metric"].format(
+                        ff=labels[ff], metric=METRIC_NAMES[key], n=len(values), total=len(usable)
+                    )
+                )
         spread = max(scores) - min(scores)
         summary["formFactors"][ff] = {
             "scores": [(index, result["score"]) for index, _, result in usable],
             "median": median_score,
             "metrics": metrics,
+            "metricRuns": metric_runs,
             "spread": spread,
             "medianRun": median_index,
             "medianReportPath": median_run.get("reportPath"),

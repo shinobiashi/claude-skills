@@ -153,6 +153,25 @@ const SCENARIOS = {
 	},
 	'never-desktop': { roots: () => [ mobile() ], text: '' },
 	late: { roots: ( t ) => ( t < 250 ? [] : [ mobile(), desktop() ] ), text: '' },
+	// Desktop shows its score and three metrics first, the rest at 250 ms.
+	'partial-then-complete': {
+		roots: ( t ) => [
+			mobile(),
+			t < 250
+				? report( 'desktop', {
+						score: '98',
+						metrics: {
+							'first-contentful-paint': EN[ 'first-contentful-paint' ],
+							'largest-contentful-paint': EN[ 'largest-contentful-paint' ],
+							'speed-index': EN[ 'speed-index' ],
+						},
+				  } )
+				: desktop(),
+		],
+		text: '',
+	},
+	// Desktop has all five metrics but never its score.
+	'partial-forever': { roots: () => [ mobile(), report( 'desktop', { metrics: EN } ) ], text: '' },
 	'stale-error-line': {
 		roots: () => [ mobile(), desktop() ],
 		text: 'Lighthouse returned error: FAILED_DOCUMENT_REQUEST (an earlier analysis)\n',
@@ -288,6 +307,15 @@ took "timeout returns within TIMEOUT_MS" 950 1150
 run "$REPORT" late TIMEOUT_MS=3000 POLL_MS=100
 is "reports that render later are waited for" "[d.out.error, d.out.mobile.score, d.out.desktop.score]" "[null,75,98]"
 took "reports that render later are read on the next poll" 250 1000
+
+run "$REPORT" partial-then-complete TIMEOUT_MS=3000 POLL_MS=100
+is "a partly rendered report is waited for until complete" "[d.out.error, d.out.desktop]" '[null,{"score":98,"fcp":400,"lcp":10500,"tbt":850,"cls":0.25,"si":1200}]'
+took "a partly rendered report does not end the wait" 250 1000
+
+run "$REPORT" partial-forever TIMEOUT_MS=1000 POLL_MS=700
+is "a report still partial at the timeout is an error" "d.out.error" '"timed out after 1s waiting for: desktop"'
+is "a report still partial at the timeout is not read" "[d.out.mobile.score, d.out.desktop]" "[75,null]"
+took "a report still partial at the timeout returns within TIMEOUT_MS" 950 1150
 
 run "$REPORT" stale-error-line
 is "an error-like line does not fail a run whose reports were read" "d.out.error" "null"

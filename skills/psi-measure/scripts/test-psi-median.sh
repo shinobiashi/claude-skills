@@ -59,6 +59,7 @@ has "mobile spread of 12 is flagged too" "モバイル のスコアの幅が 12 
 run "$W/three.jsonl" --spread 25
 hasnt "--spread raises the warning threshold" "スコアの幅"
 hasnt "three usable runs are not warned about as too few" "有効な計測が"
+hasnt "metrics read in every run are not warned about" "回の値だけで"
 
 run "$W/three.jsonl" --spread 12
 hasnt "a spread equal to --spread is not flagged" "モバイル のスコアの幅"
@@ -228,6 +229,20 @@ jq_is "runs with unread metrics are both counted" "[n for n, _ in d['summary']['
 run "$W/half.jsonl" --format json
 hasnt "runs with one form factor are never called reused" "使い回した"
 jq_is "runs with one form factor keep their equal mobile values" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2]"
+
+# A metric that could not be read in one run: its median comes from fewer runs, which is warned about.
+{
+	line 1 75 10500 78 290
+	printf '{"reportPath":"/analysis/https-example-com/r2","capturedAt":"2026/11/24 12:02:00","error":null,"mobile":{"score":73,"fcp":1100,"lcp":null,"tbt":60,"cls":0.001,"si":2500},"desktop":{"score":84,"fcp":400,"lcp":1900,"tbt":210,"cls":0.001,"si":1200}}\n'
+	line 3 85 4300 98 20
+} >"$W/unread.jsonl"
+run "$W/unread.jsonl" --format json
+has "a metric read in fewer runs is warned about" "モバイル の LCP は 3 回のうち 2 回の値だけで中央値を出した"
+hasnt "the other form factor's LCP is not warned about" "デスクトップ の LCP は"
+jq_is "the median of a metric read in fewer runs" "d['summary']['formFactors']['mobile']['metrics']['lcp']" "4300"
+jq_is "json counts the runs behind each metric" "d['summary']['formFactors']['mobile']['metricRuns']" '{"lcp": 2, "fcp": 3, "tbt": 3, "cls": 3, "si": 3}'
+run "$W/unread.jsonl" --lang en
+has "--lang en metric read in fewer runs" "Mobile LCP median is from 2 of 3 runs"
 
 # Blank lines and comments are ignored ---------------------------------------------------------
 

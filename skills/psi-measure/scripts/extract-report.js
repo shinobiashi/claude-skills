@@ -2,8 +2,10 @@
 //
 // Paste this whole file into `javascript_tool` on a pagespeed.web.dev
 // analysis tab (https://pagespeed.web.dev/analysis/...). It waits until both
-// the mobile and the desktop report have rendered (up to TIMEOUT_MS), then
-// evaluates to ONE short line of JSON, which psi-median.py reads:
+// the mobile and the desktop report have rendered their score and all five
+// metrics (up to TIMEOUT_MS; a report still incomplete then is reported as
+// "timed out … waiting for: <form factor>"), then evaluates to ONE short line
+// of JSON, which psi-median.py reads:
 //
 //   {"reportPath":"/analysis/<site>/<id>","capturedAt":"…","error":null,
 //    "mobile":{"score":75,"fcp":1100,"lcp":10500,"tbt":60,"cls":0.001,"si":2500},
@@ -39,12 +41,27 @@ await ( async () => {
 		return FORM_FACTORS.find( ( ff ) => label.startsWith( ff ) ) || null;
 	};
 
+	// A panel counts only once the performance score and all five metrics are
+	// there. A partly rendered one would end the wait with missing values and
+	// no error, and extracting the same tab again would then be a duplicate.
+	const METRIC_IDS = [
+		'first-contentful-paint',
+		'largest-contentful-paint',
+		'total-blocking-time',
+		'cumulative-layout-shift',
+		'speed-index',
+	];
+	const complete = ( el ) =>
+		!! el.querySelector(
+			'a.lh-gauge__wrapper[href="#performance"] .lh-gauge__percentage'
+		) &&
+		METRIC_IDS.every( ( id ) =>
+			el.querySelector( `.lh-metric#${ id } .lh-metric__value` )
+		);
+
 	const reportFor = ( ff ) =>
-		reports().find(
-			( el ) =>
-				formFactorOf( el ) === ff &&
-				el.querySelector( '.lh-metric .lh-metric__value' )
-		) || null;
+		reports().find( ( el ) => formFactorOf( el ) === ff && complete( el ) ) ||
+		null;
 
 	// Lighthouse errors, and PSI failing to reach the URL ("… を解決できません。
 	// URL が有効かどうかを確認してください。", seen 2026-11-26 while the site was
