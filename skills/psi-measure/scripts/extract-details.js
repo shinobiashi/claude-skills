@@ -9,6 +9,12 @@
 //    "loadTime":480,"renderDelay":130},"lcpElement":"<img …",
 //    "insights":["image-delivery-insight 287 KiB","unused-css-rules 270 KiB",…]}
 //
+// `lcpBreakdown` has four subparts for an image LCP element and only two
+// (ttfb, renderDelay) for a text one, which has nothing to load. With any
+// other number of rows the durations come back unnamed, in table order, as
+// `lcpRows` instead. `lcpElement` is the element's HTML with query strings
+// removed (javascript_tool blocks results that contain one).
+//
 // `insights` lists the audits in the performance category that are neither
 // passed nor informative, by audit id plus the displayed savings. Output is
 // capped at about 950 characters because javascript_tool truncates longer
@@ -48,13 +54,26 @@ await ( async () => {
 		out = { formFactor: FORM_FACTOR, error: 'report not rendered yet' };
 	} else {
 		const breakdown = report.querySelector( '.lh-audit#lcp-breakdown-insight' );
-		// Rows are TTFB, load delay, load time, render delay, in that order.
+		// Rows are TTFB, load delay, load time, render delay for an image, and
+		// TTFB, render delay for text. The rows are not labelled by id, so the
+		// count decides which.
 		const ms = breakdown
 			? [ ...breakdown.querySelectorAll( '.lh-details tbody tr' ) ].map( ( tr ) =>
 					toMs( tr.lastElementChild ? tr.lastElementChild.textContent : '' )
 			  )
 			: [];
 		const node = breakdown && breakdown.querySelector( '.lh-node__snippet' );
+		let lcpBreakdown = null;
+		if ( ms.length === 4 ) {
+			lcpBreakdown = {
+				ttfb: ms[ 0 ],
+				loadDelay: ms[ 1 ],
+				loadTime: ms[ 2 ],
+				renderDelay: ms[ 3 ],
+			};
+		} else if ( ms.length === 2 ) {
+			lcpBreakdown = { ttfb: ms[ 0 ], renderDelay: ms[ 1 ] };
+		}
 		const insights = [
 			...report.querySelectorAll( '.lh-category#performance .lh-audit' ),
 		]
@@ -73,19 +92,15 @@ await ( async () => {
 					.trim();
 				return display ? `${ a.id } ${ display }` : a.id;
 			} );
-		out = {
-			formFactor: FORM_FACTOR,
-			lcpBreakdown: ms.length
-				? {
-						ttfb: ms[ 0 ],
-						loadDelay: ms[ 1 ],
-						loadTime: ms[ 2 ],
-						renderDelay: ms[ 3 ],
-				  }
-				: null,
-			lcpElement: node ? node.textContent.trim().slice( 0, 120 ) : null,
-			insights,
-		};
+		out = { formFactor: FORM_FACTOR, lcpBreakdown };
+		if ( ! lcpBreakdown && ms.length ) {
+			out.lcpRows = ms;
+		}
+		// Drop every query string (src, srcset) before cutting the snippet.
+		out.lcpElement = node
+			? node.textContent.trim().replace( /\?[^"'\s<>]*/g, '' ).slice( 0, 120 )
+			: null;
+		out.insights = insights;
 	}
 
 	// Drop insights from the end until the line fits.

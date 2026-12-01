@@ -56,13 +56,17 @@ await ( async () => {
 		return m ? m[ 0 ].trim().slice( 0, 200 ) : null;
 	};
 
+	// The last sleep is cut short so that the whole wait stays within
+	// TIMEOUT_MS (40000 is not a multiple of POLL_MS).
 	const started = Date.now();
-	while (
-		FORM_FACTORS.some( ( ff ) => ! reportFor( ff ) ) &&
-		! pageError() &&
-		Date.now() - started < TIMEOUT_MS
-	) {
-		await new Promise( ( resolve ) => setTimeout( resolve, POLL_MS ) );
+	while ( FORM_FACTORS.some( ( ff ) => ! reportFor( ff ) ) && ! pageError() ) {
+		const left = TIMEOUT_MS - ( Date.now() - started );
+		if ( left <= 0 ) {
+			break;
+		}
+		await new Promise( ( resolve ) =>
+			setTimeout( resolve, Math.min( POLL_MS, left ) )
+		);
 	}
 
 	// "1,200 ms" / "1.1 秒" / "60 ミリ秒" / "0.001" -> number (ms for times).
@@ -109,14 +113,15 @@ await ( async () => {
 		/Captured at [^\n]{1,40}|\d{4}\/\d{1,2}\/\d{1,2} \d{1,2}:\d{2}(?::\d{2})?/
 	);
 
+	// When both reports were read the run is good, even if an error-like line
+	// appears somewhere else on the page.
 	return JSON.stringify( {
 		reportPath: location.pathname,
 		capturedAt: captured ? captured[ 0 ] : null,
-		error:
-			pageError() ||
-			( missing.length
-				? `timed out after ${ TIMEOUT_MS / 1000 }s waiting for: ${ missing.join( ', ' ) }`
-				: null ),
+		error: missing.length
+			? pageError() ||
+			  `timed out after ${ TIMEOUT_MS / 1000 }s waiting for: ${ missing.join( ', ' ) }`
+			: null,
 		mobile: readReport( reportFor( 'mobile' ) ),
 		desktop: readReport( reportFor( 'desktop' ) ),
 	} );

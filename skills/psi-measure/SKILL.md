@@ -19,9 +19,10 @@ python3 -I "$D/psi-median.py" runs.jsonl --format json           # 集計結果�
 | ファイル | 役割 |
 |---|---|
 | `scripts/extract-report.js` | 結果画面に貼って実行する。両方のレポートが描画されるまで待ち（最大 40 秒。`javascript_tool` の 45 秒の打ち切りより短くしてある）、1 回分を JSON 1 行で返す |
-| `scripts/extract-details.js` | 中央値の回のレポートで実行する。LCP の内訳（TTFB / 読み込み開始の遅れ / 読み込み時間 / 描画の遅れ）と、合格していない監査の一覧を返す |
+| `scripts/extract-details.js` | 中央値の回のレポートで実行する。LCP の内訳（画像なら TTFB / 読み込み開始の遅れ / 読み込み時間 / 描画の遅れ、テキストなら TTFB / 描画の遅れ）と、合格していない監査の一覧を返す |
 | `scripts/psi-median.py` | JSON の行を集計する。中央値・中央値の回へのリンク・ばらつきの警告・改善前との差。重複・使い回し・エラーの回は除外する |
 | `scripts/test-psi-median.sh` | 集計スクリプトのシナリオテスト（ネットワーク不要） |
+| `scripts/test-extract.sh` | 2 つの抽出スクリプトを作り物の DOM で動かすテスト（node だけで動く。ブラウザー・ネットワーク不要） |
 
 ## 手順
 
@@ -61,16 +62,21 @@ cat >> "$RUNS" <<'JSON'
 JSON
 ```
 
-- **前の回と `reportPath` が同じ、または 12 個の値（両方のスコアと 5 指標）がすべて同じ**なら、PSI が前の回の結果を使い回している。
-  **`reportPath` が変わっていても、中身が前の回と同じことがある**ので、値も見比べる。行はそのまま追記してよい
-  （集計スクリプトが警告を出して除外する。生データにも記録が残る）。40 秒待ってから測り直す。
+- **前の回と `reportPath` が同じ**なら、PSI が前の回の結果を使い回している。**`reportPath` が変わっていても、中身が前の回と同じことがある**ので、
+  12 個の値（両方のスコアと 5 指標）と `capturedAt` も見比べる。12 個の値がすべて同じで、`capturedAt` の差が 60 秒未満（またはどちらかが null）なら使い回し。
+  行はそのまま追記してよい（集計スクリプトが警告を出して除外する。生データにも記録が残る）。40 秒待ってから測り直す。
+  - 60 秒は観測した間隔から決めた。2026-11-26 の使い回しは前の回の 42 秒後の `capturedAt` で返り（待ちを入れずに始めた回）、独立の回どうしは 80 秒以上離れていた。
+  - 表示の値は丸められている（0.1 秒・CLS は小数 3 桁）ので、速くて安定したサイトでは独立した回でも 12 個がそろうことがある。
+    `capturedAt` が 60 秒以上離れていれば、集計スクリプトは別の計測として数え、警告だけ出す。40 秒待ったあとの使い回しも 60 秒以上離れるので、除外されずこの警告になる。
+    警告が出たら、ほかの回どうしの値を見比べる。ほかの回はスコアや指標が回ごとに違うのに、その回だけが前の回と 12 個とも同じなら、使い回しを疑って測り直す。
+    すべての回がそろっているなら、安定したサイトとみてそのまま使う。
 - **`error` が null でない**（Lighthouse のエラー。`timed out` が 3 回続いた、つまり約 2 分待ってもレポートが出ないときを含む）回は、1 回だけ測り直す。行はそのまま追記してよい（集計で除外される）。
   - PSI が「`<URL>` を解決できません。URL が有効かどうかを確認してください。」と返すことがある（2026-11-26 の anchor-base-ec。サイトは正常に応答していた）。
     抽出スクリプトはこれをエラーとして返すので、`curl` でサイトが応答することを確かめてから、30〜40 秒おいて測り直す。英語の UI での文言は未確認で、その場合は `timed out` で終わる。
 - **回の間は約 40 秒あける**（手順 0）。2026-11-25・26 の anchor-base-ec の計測で、使い回しが 1 回ずつ起きた。
   26 日の例では、前の回の直後に始めた回（42 秒後に返ってきた）が使い回しだった。そのあと待ちを入れて始めた 2 回は、
   どちらも新しい結果だった（85 秒以上待った回と、40 秒待った回。40 秒で足りたと確かめたのは 1 回だけ）。
-  40 秒で足りなかったときも、集計スクリプトが除外して警告する。待ちは `javascript_tool` 1 回につき 45 秒未満にする（落とし穴の「45 秒で打ち切られる」）。1 回の計測そのものには 30〜60 秒かかる。
+  40 秒待っても使い回されたときは、`capturedAt` が前の回から 60 秒以上離れるので集計スクリプトは除外せず、値が同じという警告だけを出す（上の見分け方で測り直すか決める）。待ちは `javascript_tool` 1 回につき 45 秒未満にする（落とし穴の「45 秒で打ち切られる」）。1 回の計測そのものには 30〜60 秒かかる。
 
 ### 4. 集計する
 
@@ -79,7 +85,7 @@ python3 -I ~/.claude/skills/psi-measure/scripts/psi-median.py "$RUNS" [--baselin
 ```
 
 - 中央値は**下側の中央値**（`median_low`）。どの数値も、実際にどれかの回で出た値になる。指標ごとに独立して中央値を取る。
-- 標準エラー出力の警告（重複・使い回し・エラーの回・有効な回が 3 回未満）を必ず読む。除外で有効な回が予定の回数に足りなくなったら、その分を測り足す。
+- 標準エラー出力の警告（重複・使い回し・エラーの回・有効な回が 3 回未満・値が前の回と同じだが計測日時が離れている回）を必ず読む。除外で有効な回が予定の回数に足りなくなったら、その分を測り足す。
 - **スコアの幅が 10 点を超えた**（表の下に `>` の警告が出る）ら、2 回足して 5 回にするかをユーザーに提案する。
   幅の基準は `--spread N` で変えられる。
 
@@ -93,6 +99,8 @@ python3 -I ~/.claude/skills/psi-measure/scripts/psi-median.py "$RUNS" [--baselin
    - `lcpBreakdown` は**実測**（スロットリングなし）の内訳。スコアの LCP は**低速回線のシミュレーション**の値なので、
      実測の合計が小さいのにスコアの LCP が大きいときは、同時に読み込まれる重いもの（Web フォント・画像・スクリプト）と
      帯域を取り合っている疑いが強い。ネットワークの依存関係ツリーを見る
+   - LCP 要素が画像なら `lcpBreakdown` は 4 つ（`ttfb`・`loadDelay`・`loadTime`・`renderDelay`）、テキストなら読み込みが無いので 2 つ（`ttfb`・`renderDelay`）。
+     表の行がそれ以外の数のときは名前を付けずに `lcpRows`（ミリ秒の配列、表の順）で返すので、どの行が何かはレポートの表で確かめる
    - `loadDelay` が大きい → LCP 画像が見つかるのが遅い（`fetchpriority="high"`・preload・遅延読み込みの誤用）
    - `loadTime` が大きい → LCP 画像そのものが重い
    - `renderDelay` が大きい → レンダリングを止める CSS・フォント・JS
@@ -114,7 +122,7 @@ python3 -I ~/.claude/skills/psi-measure/scripts/psi-median.py "$RUNS" [--baselin
 - **`javascript_tool` の結果は約 1,000 文字で切れる**。抽出スクリプトの出力は短く保ってある。JSON をその場で書き足さない。
   `extract-details.js` は 950 文字を超えると監査の一覧を後ろから削り、`"truncated": true` を付ける。
 - **結果にクエリ文字列を含む URL があると、ツールが結果を返さない**（`BLOCKED: Cookie/query string data`）。
-  抽出スクリプトは `location.pathname` だけを返す。`location.href` を返すコードを足さない。
+  抽出スクリプトは `location.pathname` だけを返し、`extract-details.js` は LCP 要素の HTML（`lcpElement`）からクエリ文字列を取り除く。`location.href` を返すコードを足さない。
 - **`javascript_tool` は 1 回 45 秒で打ち切られる**（`CDP sendCommand "Runtime.evaluate" timed out after 45000ms`）。
   `setTimeout` で 90 秒待とうとすると失敗し、`browser_batch` の残りも実行されない。長く待つときは 45 秒未満に分ける。
 - **`browser_batch` には全体の時間の上限もある**。1 回分（40 秒の待ち・`navigate`・抽出で 1〜2 分）ずつに分ける。
@@ -130,6 +138,7 @@ python3 -I ~/.claude/skills/psi-measure/scripts/psi-median.py "$RUNS" [--baselin
 
 ```bash
 bash ~/Dev/claude-skills/skills/psi-measure/scripts/test-psi-median.sh "$HOME/Dev/claude-skills/skills/psi-measure/scripts/psi-median.py"
+bash ~/Dev/claude-skills/skills/psi-measure/scripts/test-extract.sh   # 既定で同じフォルダーの extract-report.js・extract-details.js
 node --input-type=module --check < ~/Dev/claude-skills/skills/psi-measure/scripts/extract-report.js
 node --input-type=module --check < ~/Dev/claude-skills/skills/psi-measure/scripts/extract-details.js
 ```
