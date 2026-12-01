@@ -417,6 +417,7 @@ FAKE_COPILOT_AFTER=1 FAKE_CODEX_AFTER=12 run 5 --wait-only --timeout 900
 check "Copilot first, Codex 5 polls later: exit 0" rc_is 0
 check "the time waiting for Codex counts towards the window (5 polls, not 10)" call_count "sleep 60" 5
 check "no settle wait left once Codex answered" hasnt "every bot has responded; waiting"
+check "no failed probe: no warning about a missed second review" hasnt "may have been missed"
 
 echo "== A probe fails after the bots answered, past the deadline (jp4wc-pro PR #98 G1): the responses are kept"
 FAKE_COPILOT_AFTER=1 FAKE_REVIEWS_FAIL_FROM=2 run 5 --wait-only --copilot-only --timeout 0
@@ -425,6 +426,7 @@ check "Copilot: the failed probes are reported" has "probe failed"
 check "Copilot: no timeout" hasnt "timed out waiting"
 check "Copilot: waited the whole settle window (5 x 60s)" call_count "sleep 60" 5
 check "Copilot: COPILOT=responded" has "^COPILOT=responded$"
+check "Copilot: the failed settle polls are warned about" has "5 Copilot probe(s) failed during the --copilot-settle wait"
 check "Copilot: DONE" has "^DONE$"
 
 # Two reviews probes per poll (Copilot, then Codex's review): both answered in the first.
@@ -433,6 +435,7 @@ check "both bots: exit 0" rc_is 0
 check "both bots: no timeout" hasnt "timed out waiting"
 check "both bots: CODEX=responded" has "^CODEX=responded$"
 check "both bots: DONE" has "^DONE$"
+check "both bots: the failed settle polls are warned about" has "Copilot probe(s) failed during the --copilot-settle wait"
 
 FAKE_REVIEWS_FAIL_FROM=1 run 5 --wait-only --copilot-only --timeout 0
 check "no response ever seen: still a timeout (exit 1)" rc_is 1
