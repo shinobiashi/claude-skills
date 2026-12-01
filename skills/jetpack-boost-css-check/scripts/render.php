@@ -1,0 +1,159 @@
+<?php
+/**
+ * Render one front-end page through an INACTIVE Jetpack Boost's CSS
+ * concatenation and Critical CSS async loading, and print the HTML.
+ *
+ * Run by run.sh through `wp eval` (not `eval-file`: Studio's WP-CLI cannot read
+ * files outside the site directory). run.sh strips the opening tag and
+ * prepends $jbcc_config, an array with:
+ *   path          Request path relative to the site root, e.g. "/shop/" or "/?p=22".
+ *   boost_dir     Boost's plugin directory: absolute, or relative to WP_PLUGIN_DIR.
+ *   concat        bool. Swap $wp_styles for Boost's Concatenate_CSS.
+ *   critical_css  string. Dummy Critical CSS; "" leaves stylesheets untouched.
+ *   css_excludes  array|null. Boost's "minify_css_excludes" (null: Boost's defaults).
+ *
+ * Output: "@@JBCC key=value" lines, then the HTML between "@@JBCC-HTML-BEGIN@@"
+ * and "@@JBCC-HTML-END@@". A failure prints "@@JBCC error=<message>" instead.
+ *
+ * Boost writes the concat paths to options (Transient::set() is update_option()),
+ * so the whole render runs inside a database transaction that is rolled back.
+ */
+
+$jbcc_info = static function ( $key, $value ) {
+	echo '@@JBCC ' . $key . '=' . str_replace( array( "\r", "\n" ), ' ', (string) $value ) . "\n";
+};
+
+// An active Boost already rewrites the page; render it normally instead.
+if ( function_exists( 'jetpack_boost_page_optimize_generate_concat_path' ) ) {
+	$jbcc_info( 'error', 'Jetpack Boost is active on this site. Open the page itself instead of using this script.' );
+	return;
+}
+
+$jbcc_dir = (string) $jbcc_config['boost_dir'];
+if ( '' === $jbcc_dir ) {
+	$jbcc_dir = 'jetpack-boost';
+}
+if ( '/' !== $jbcc_dir[0] ) {
+	$jbcc_dir = WP_PLUGIN_DIR . '/' . $jbcc_dir;
+}
+foreach ( array( 'vendor/autoload_packages.php', 'app/lib/minify/functions-helpers.php' ) as $jbcc_file ) {
+	if ( ! is_readable( $jbcc_dir . '/' . $jbcc_file ) ) {
+		$jbcc_info( 'error', 'Jetpack Boost not found: ' . $jbcc_dir . '/' . $jbcc_file . ' is missing (pass --boost-dir).' );
+		return;
+	}
+}
+
+// Boost's data-sync getter is defined by the plugin bootstrap, which does not run
+// while the plugin is inactive. The minify helpers only ask it for the exclude list.
+$GLOBALS['jbcc_css_excludes'] = $jbcc_config['css_excludes'];
+if ( ! function_exists( 'jetpack_boost_ds_get' ) ) {
+	function jetpack_boost_ds_get( $key ) {
+		if ( 'minify_css_excludes' !== $key ) {
+			return null;
+		}
+		if ( is_array( $GLOBALS['jbcc_css_excludes'] ) ) {
+			return $GLOBALS['jbcc_css_excludes'];
+		}
+		$defaults = '\Automattic\Jetpack_Boost\Modules\Optimizations\Minify\Minify_CSS';
+		return class_exists( $defaults ) && isset( $defaults::$default_excludes )
+			? $defaults::$default_excludes
+			: array( 'admin-bar', 'dashicons', 'elementor-app' );
+	}
+}
+
+require_once $jbcc_dir . '/vendor/autoload_packages.php';
+require_once $jbcc_dir . '/app/lib/minify/functions-helpers.php';
+
+$jbcc_concat_class   = '\Automattic\Jetpack_Boost\Lib\Minify\Concatenate_CSS';
+$jbcc_critical_class = '\Automattic\Jetpack_Boost\Lib\Critical_CSS\Display_Critical_CSS';
+foreach ( array( $jbcc_concat_class, $jbcc_critical_class ) as $jbcc_class ) {
+	if ( ! class_exists( $jbcc_class ) ) {
+		$jbcc_info( 'error', 'This Boost version has no ' . $jbcc_class . ' (the script was written against Boost 4.7).' );
+		return;
+	}
+}
+
+$jbcc_version = get_file_data( $jbcc_dir . '/jetpack-boost.php', array( 'Version' => 'Version' ) );
+
+// The request. WP::parse_request() reads REQUEST_URI and $_GET.
+$jbcc_home = wp_parse_url( home_url( '/' ) );
+$jbcc_path = '/' . ltrim( (string) $jbcc_config['path'], '/' );
+
+$_SERVER['SERVER_NAME']    = $jbcc_home['host'];
+$_SERVER['HTTP_HOST']      = $jbcc_home['host'] . ( isset( $jbcc_home['port'] ) ? ':' . $jbcc_home['port'] : '' );
+$_SERVER['REQUEST_METHOD'] = 'GET';
+$_SERVER['REQUEST_URI']    = rtrim( $jbcc_home['path'] ?? '', '/' ) . $jbcc_path;
+$_GET                      = array();
+$jbcc_query                = wp_parse_url( $jbcc_path, PHP_URL_QUERY );
+if ( $jbcc_query ) {
+	parse_str( $jbcc_query, $_GET );
+}
+
+// A redirect or a die() ends the request early; report it instead of half a page.
+$GLOBALS['jbcc_state'] = array(
+	'done'     => false,
+	'redirect' => null,
+	'ob_level' => ob_get_level(),
+);
+add_filter(
+	'wp_redirect',
+	static function ( $location, $status ) {
+		$GLOBALS['jbcc_state']['redirect'] = $status . ' ' . $location;
+		return $location;
+	},
+	PHP_INT_MAX,
+	2
+);
+register_shutdown_function(
+	static function () use ( $jbcc_info ) {
+		global $wpdb;
+		$state = $GLOBALS['jbcc_state'];
+		if ( $state['done'] ) {
+			return;
+		}
+		$wpdb->query( 'ROLLBACK' );
+		while ( ob_get_level() > $state['ob_level'] ) {
+			ob_end_clean();
+		}
+		$jbcc_info(
+			'error',
+			$state['redirect']
+				? 'The page redirected (' . $state['redirect'] . '). Pass the final URL with --path.'
+				: 'The page stopped before it finished rendering (exit, die or a fatal error).'
+		);
+	}
+);
+
+global $wpdb, $wp, $wp_styles;
+$wpdb->query( 'START TRANSACTION' );
+
+if ( ! defined( 'WP_USE_THEMES' ) ) {
+	define( 'WP_USE_THEMES', true );
+}
+$wp->main();
+
+if ( $jbcc_config['concat'] ) {
+	// Same as Boost's Minify_CSS::init_minify().
+	$wp_styles                         = new $jbcc_concat_class( wp_styles() ); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+	$wp_styles->allow_gzip_compression = true;
+}
+if ( '' !== (string) $jbcc_config['critical_css'] ) {
+	// Same hooks as Boost's Critical_CSS module.
+	$jbcc_display = new $jbcc_critical_class( (string) $jbcc_config['critical_css'] );
+	add_filter( 'style_loader_tag', array( $jbcc_display, 'asynchronize_stylesheets' ), 10, 4 );
+	add_action( 'wp_head', array( $jbcc_display, 'display_critical_css' ), 0 );
+}
+
+ob_start();
+require ABSPATH . WPINC . '/template-loader.php';
+$jbcc_html = ob_get_clean();
+
+$wpdb->query( 'ROLLBACK' );
+$GLOBALS['jbcc_state']['done'] = true;
+
+$jbcc_info( 'boost_version', $jbcc_version['Version'] );
+$jbcc_info( 'request', $_SERVER['REQUEST_URI'] );
+$jbcc_info( 'status', is_404() ? '404' : '200' );
+$jbcc_info( 'concat', $jbcc_config['concat'] ? 'on' : 'off' );
+$jbcc_info( 'critical_css', '' !== (string) $jbcc_config['critical_css'] ? 'on' : 'off' );
+echo "@@JBCC-HTML-BEGIN@@\n" . $jbcc_html . "\n@@JBCC-HTML-END@@\n"; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped

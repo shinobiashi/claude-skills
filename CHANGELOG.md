@@ -103,6 +103,23 @@
   コードを削除前（8997804）に戻すと、`esc_html_e()` の行を名指しして拒否する。
   2 つのテストの SC2046・SC2319（`check "…" $(…; echo $?)` の書き方による警告）は、ファイルの先頭で理由を書いて無効にし、`shellcheck -x skills/wp-i18n/scripts/*.sh` が通るようにした。
   背景: JP4WC の #280 と #348 で、同じ手作業（`.pot`・`.po` から手で消す → `msgfmt` → `msgunfmt` で前後を比べる）を繰り返した（post-merge の手順 6 で提案し、ユーザーの指示で実装）。
+- `jetpack-boost-css-check`: 新規。Jetpack Boost をローカルで有効にせずに、本番で Boost が出す CSS の並びを確かめる。
+  `scripts/render.php` は WP-CLI の `eval` で WordPress の中で動き（Studio の WP-CLI はサイトの外のファイルを読めないので `eval-file` は使わない）、
+  無効な Boost の autoloader と minify のヘルパーを読み込み、`$wp_styles` を `Concatenate_CSS` に差し替え、`Display_Critical_CSS` の非同期化と
+  Critical CSS の出力を Boost と同じフックに掛けてから、指定したページを `template-loader.php` で描画する。プラグインが無効だと無い `jetpack_boost_ds_get()` は、
+  除外リスト（`--css-excludes`、既定は Boost の既定値）だけを返す代わりの関数で補う。Boost は連結のパスを option に書くので、描画はトランザクションで巻き戻す。
+  リダイレクト・`exit`・致命的なエラーは shutdown で拾って exit 2 にし（行き先を表示）、Boost が有効なサイトでは描画しない。
+  `scripts/run.sh` が入口で、設定は base64 の JSON で渡し（引用符で壊れない）、HTML を取り出して `scripts/head-report.py` に渡す。
+  `head-report.py` は `<link rel=stylesheet>`・`<style>` を文書の順に、場所・`<noscript>`・`async`（`media="not all"` と `data-media`）・`concat`
+  （`/_jb_static/`・`/boost-cache/static/`）の印つきで並べ、`--present`・`--absent`・`--after A:B`・`--async`・`--not-async` を判定する（id はワイルドカード可）。
+  exit 0 合格 / 1 不合格 / 2 描画できない。
+  背景: anchor-base-ec PR #13 でテーマの CSS を `<link>` から `<style>` に変えたとき、本番の DB の複製で Jetpack を有効にできない（Identity Crisis）ので、
+  同じ処理を `studio wp eval` に手で書いて確かめた（ユーザー指示でスキル化）。
+  検証: Studio（Boost 4.7.0・WordPress 7.1.5・SQLite）の anchor-base-ec で、トップ・ショップ・`--no-critical`・`--no-concat`・`--css-excludes`・
+  リダイレクト（空のカートのチェックアウト）・404 を描画し、連結のパスの option が増えないこと（巻き戻し）を確かめた。MySQL（wp-env）と Boost 4.8 以降は未検証。
+  シナリオテスト 70 件（`test-head-report.sh` 36・`test-run.sh` 34。偽の WP-CLI と HTML の雛形で動く）。
+  `<noscript>` の扱い・非同期の判定・`--after` の比べ方（最後の A と最初の B）・`--not-async` の `<noscript>` の写し・エラーの表示・終わりの印の確認・
+  `<?php` の除去・除外リストの既定・`--cwd`・404 の警告の 11 か所は、壊すと名指しのテストが落ちることを確かめた
 - `dependabot-batch`: 新規。Dependabot の PR をまとめて捌く。CI の色だけでは判断できないところ（緑のまま検出力が落ちる、赤でも更新が原因ではない、
   最初の失敗の先が見えない、人が手を入れた PR は Dependabot がリベースしない）に答えてから、マージの順番を渡す。リポジトリ固有の知識は持たず、
   各リポジトリの `docs/`・`CLAUDE.md`・`.github/dependabot.yml` のコメントを読む。`scripts/inventory.py` が `gh pr checks` に出ない情報（再実行で緑に
