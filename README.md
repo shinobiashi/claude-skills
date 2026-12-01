@@ -159,6 +159,7 @@ bash install.sh --check      # 配置済みコピーとの差分を検出（変�
 | [`wp-i18n`](skills/wp-i18n/SKILL.md) | Use when setting up internationalization (i18n/l10n) for WordPress plugins or themes: te… |
 | [`wp-org-release`](skills/wp-org-release/SKILL.md) | Use when publishing or releasing a WordPress plugin to the WordPress.org plugin director… |
 | [`release-bump`](skills/release-bump/SKILL.md) | タグ push で wp.org へ自動デプロイするプラグインの「バージョン bump PR → 後から入った fix PR の changelog 追記 → マージ前チェック → タグ push」。`@since` を巻き込まない版数の書き換え、前タグ以降の PR と changelog の突き合わせ、タグを本流だけに push。モノレポ（`plugins/<slug>/`）と接頭辞付きのタグ（`v`・`pro-v`）にも対応… |
+| [`jetpack-boost-css-check`](skills/jetpack-boost-css-check/SKILL.md) | Jetpack Boost を有効にせずに、本番で Boost が出す CSS の並びを確かめる。ローカルの無効な Boost の CSS 連結と Critical CSS の非同期化にページを WP-CLI で通して描画し（DB への書き込みは巻き戻す）、`<link>`・`<style>` を順に並べて「B は A より後」「非同期にならない」などを判定する。本番の DB の複製で Jetpack を有効にできないとき用 |
 | [`wporg-screenshots`](skills/wporg-screenshots/SKILL.md) | wordpress.org の readme 用スクリーンショット（`.wordpress-org/screenshot-N.png`）を wp-env の tests サイトで Playwright を使って撮り直す。readme のキャプションと枚数を照合し、外部 API のモック・データの準備・片付けはプロジェクトの `.claude/wporg-screenshots/` のフックに任せる… |
 | [`wp-visual-diff`](skills/wp-visual-diff/SKILL.md) | WordPress サイトの見た目をコードの変更前後で比べる。変更前の版に一時的に差し替えて計測し（失敗・Ctrl-C でも必ず元に戻し、未コミットの変更は消さない）、Playwright で全 `<img>` の位置・サイズ・ページの高さ・スクリーンショットを記録して差を出す。404 ページ・読み込めない画像・差し替えが効いていない状態を見分ける |
 
