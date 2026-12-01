@@ -6,7 +6,7 @@
 - 変更したスキルの `scripts/test-*.sh`（偽の `gh` やスタブのツールで動くシナリオテスト。ネットワーク不要）
 - `shellcheck -x skills/<name>/scripts/*.sh`
 - Python は `python3 -c 'import ast; ast.parse(open("x.py").read())'` で構文だけ確かめる（`py_compile` は `__pycache__` を残す）
-- テストを足したら、修正前のスクリプトで落ちることも確かめる。テストの多くは対象スクリプトのパスを引数に取る（`bash test-x.sh <旧版のパス>`）
+- テストを足したら、修正前のスクリプトで落ちることも確かめる。テストの多くは対象スクリプトのパスを引数に取る（`bash test-x.sh <旧版のパス>`）。旧版はスキルのディレクトリごと取り出す（`git archive <commit> skills/<name> | tar -x -C <一時ディレクトリ>`）。`git show` で 1 ファイルだけ書き出すと実行ビットが落ち、`generate.py` が読む `../templates` のような隣のディレクトリも無いので、旧版が落ちても、テストが捕まえたのか環境の欠けなのか見分けられない
 - ミューテーション検証（review-loop の `mutate-check.sh`）は `--failure-line '^  FAIL - '` を付ける（`test-*.sh` は失敗を `  FAIL - <名前>` で出す）
 - WordPress に依存する PHP（`wp eval-file` で動かすもの）は `php -l` で済ませず、偽の `$wpdb` と WP / WP-CLI のスタブで実際に動かすテストを書く（見本: `wc-studio-prod-copy/scripts/test-anonymize.sh`・`test-inventory.sh`。PR #5 では洗い出しの追加分が 1 ラウンドの間、一度も実行されていなかった）
 
@@ -16,4 +16,5 @@
 - CI が無いので、dev-cycle の CI 待ち（`--wait-ci`・`--ci-only`）は使わない（`CI=none` で止まる）
 - Codex は push では自動レビューしない（`request-gate-review.sh --request-codex`）。Copilot は PR を作った時点で依頼済みになる（PR #2）
 - `main` の作業ツリーには、別のスキルの未コミットの作業が残っていることが多い。PR のブランチの作業は一時ディレクトリの worktree（`git worktree add`）で行い、`main` には触れない。`main` を pull するときは stash して戻す
+- `main` の未コミットの作業そのものを worktree へ複製して PR にしたときは、`main` に残るのはレビュー前のコピーなので stash して戻さない（戻すと pull した版とぶつかるか、レビュー前の版に戻る）。マージ後の pull の前に、コピーがブランチの最初のコミットと同じこと（`git hash-object <path>` と `git rev-parse <commit>:<path>`）を確かめてから捨てる
 - `CHANGELOG.md` は並行する作業どうしで衝突しやすい（どちらも `[Unreleased]` の先頭に足す）。両側のエントリーを残し、両側の行がすべて残ったかを確かめる。PR のブランチへは `main` をマージで取り込む（リベースするとレビューのスレッドが指すコミットが変わり、force push も要る）
