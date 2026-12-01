@@ -394,6 +394,29 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `wc-am-internal-license`: 可変商品の製品に親の商品 ID で mu-plugin を作れてしまい、販売サイトで有効化できなかった。API Manager は注文のライセンスを
+  買ったバリエーションの ID で持ち、`product_id` の完全一致で探す（3.8.1。親 ID の `parent_product_id` からたどる処理も最後に `product_id` で絞り直す。
+  同梱のクライアントは `product_parent_id` という別の名前で送るので、その処理も働かない）。jp4wc-pro は商品 188 が可変の定期購入（189 = 月間・190 = 年間）で、
+  188 で作ったファイルは本番（shop.okatora.co.jp）で「ライセンスリソースが存在しません」と断られた。wp-env のモックは可変商品を再現しないので、
+  verify-wp-env.sh では見つからなかった。`generate.py` は、クライアントに親 ID を渡している製品で `--product-id` に同じ値を渡すと止め（exit 2）、
+  要約に親 ID を出す。SKILL.md に「可変商品はバリエーションの ID を渡す」と確かめ方を書き、jp4wc-pro の例を 190 にした。
+  test-generate.sh に親 ID を断る場面を足した（86 件）。テンプレートは変えていないので、生成物の版は 1.2.2 のまま。
+  review-loop で、引用符付きの数字の親 ID（クライアントは `is_numeric()` で受ける）も同じく止め、定数などで読めない親 ID は要約に `not read` と出すようにした。
+  可変商品から単純商品に変えて親 ID と同じ ID が正しい商品のために `--allow-parent-id` を足した（エラー文で案内する）。SKILL.md の「止める」は商品 ID が `null` の製品に限ると書き直した。
+  test-generate.sh は 102 件（足した 11 件のうち 6 件は直す前の版で落ちる。残りは null の親 ID・リテラルの商品 ID の要約など、元から正しい挙動を固定するもの）
+  190 にしても断られた原因は、販売サイトの社内用の定期購入を管理画面で手作りし、親注文が無かったこと。API Manager は定期購入の製品のライセンスを
+  親注文（または切り替えの注文）の完了でしか作らない（`wcs_get_subscriptions_for_order()` の既定）。SKILL.md の「販売サイトで準備する」に、
+  定期購入の製品はストアで 100% 割引のクーポンを使って買うこと、「ライセンス管理」の見方、`wc-am-api-error-log` の読み方、1 時間の再試行待ちを書いた。
+  ストアで買い直した注文でライセンスができ、shop.okatora.co.jp が有効化して 3.3.1 の更新が「更新してください」になった（2026-11-19）
+- `wc-am-internal-license`: 名前空間のあるプラグインで、`generate.py` がクライアントの呼び出しを見つけられなかった（「no `new WC_AM_Client_X_Y_Z(` call found」）。
+  名前空間の中ではグローバルのクラスを完全修飾名（`new \WC_AM_Client_2_12_2(`）で書くが、探す正規表現が `\` を許していなかった。wcpdf-jp-v1 で見つかった。
+  `\` を許し、test-generate.sh に名前空間のプラグインの場面（ソフトウェア名が関数なので `--title` が要ることも）を足した（91 件）。
+  SKILL.md の条件の表に、完全修飾名を読むこと、親 ID の検査は数字（整数のリテラルか引用符付きの数字）だけを見ること（可変商品から単純商品に変えた商品は親 ID と同じ ID が正しい。そのときは `--allow-parent-id`）を書き、
+  「使っているリポジトリ」に wcpdf-jp-v1 を足した。テンプレートは変えていないので、生成物の版は 1.2.2 のまま。
+  wp-env の development に `wp-content/mu-plugins` が無いと `verify-wp-env.sh` が止まることも手順 4 に書いた（作ってから回し、終わったら消す。wcpdf-jp-v1 で 54 件 PASS）。
+  手順 3 の PHPCS の除外を、アンカー付きの `/tools/mu-plugins/[^/]+\.php$` に直した（`exclude-pattern` は絶対パスへの正規表現で、アンカーが無いと
+  パスに `/tools/mu-plugins/` を含む場所の clone で本体全体の検査が外れる。wcpdf-jp-v1 の review-loop R1-1）。接頭辞を検査する製品向けに
+  `PrefixAllGlobals.NonPrefixedClassFound` の除外も書いた。jp4wc-pro の `phpcs.xml` はまだアンカーが無い
 - `dev-cycle`: `request-gate-review.sh` が、両 bot の応答を見た後の `--copilot-settle` の待ちの間に GitHub への問い合わせが一時的に失敗すると（`probe_count` は失敗を 0 と読む）、その回を「未応答」に戻し、締め切り（`--timeout`）を過ぎていれば「timed out」・exit 1 で抜けていた（最後の行は `COPILOT=responded` / `CODEX=responded` のまま。jp4wc-pro PR #98 G1: マシンのスリープで待ちが締め切りを越えた後、jq の `Invalid numeric literal` が 4 回続いた）。一度見た応答は保持する。ただし `--copilot-settle` の待ちの間に Copilot の問い合わせが失敗した回があれば、同じ HEAD への 2 本目の Copilot レビューを見落としたかもしれないと標準エラー出力に出す（exit 0・`DONE` は変えない。Step 7 の確認ゲートの前に `gate-threads.sh status` を取り直す手順で拾う。review-loop R1-1）。`probe_count` は失敗を 0 と読むままにし、失敗を見分ける `probe_raw` を足した。シナリオテスト 3 場面（10 件。応答の保持の 7 件と警告の 2 件は旧版で落ちる）
 - `release-bump`: `check` が readme.txt の各セクションの語数を見ていなかった。WordPress.org は changelog と FAQ を 5,000 語、それ以外のセクションを
   2,500 語で切って表示し、コミッターだけに見える取り込み警告を出す。Japanized for WooCommerce 3.1.0 は changelog が 5,822 語あり、公開後に
@@ -616,6 +639,11 @@
   Step 2 で表示に関わる変更なら commit の後に変更前後を比べる（exit 2 は前提の誤りとして測り直す。結果は状態ファイルと PR 本文に書く）。
   ゲートラウンドの修正が表示に関わるときもやり直し、最終報告の「品質ゲート」に「見た目」の行を足した。
   背景: okatora-shop の PR #9 で、見た目の確認を手順に沿わず手で行い、404 ページや画像の読めないページを比べていた（ユーザー指示で組み込み）
+- `wc-am-internal-license`: 「使っているリポジトリ」に wcpdf-jp-v2（商品 10566）を足した。クライアントに親 ID を定数（`LICENSE_PRODUCT_ID` = 10564）で渡す製品で、
+  10564 が可変商品の親（バリエーション 10565・10566）だったので、issue に書いた 10564 のままだと販売サイトで断られるところだった（generate.py は定数の親 ID を読まないので止めない）。
+  販売サイトの公開の Store API（`wp-json/wc/store/v1/products/<ID>` の `type`・`variations`）で確かめられることを表に書いた。テンプレートは変えていない（1.2.2）。
+  verify-wp-env.sh は v2 だけで 54 件、v1 の生成物と同じ `mu-plugins/` に置いた回でも PASS（同じ版のクラスは名前の順で v1 のファイルが定義する。
+  v1 は wp-env に入れていないので v1 のインスタンスは何もせず、2 つが同時に有効化する形は確かめていない）
 - `dev-cycle`: GitHub Actions も `docs/` も無いリポジトリ（スキル集・個人用ツール）でも同じ流れで回せるようにした。Step 0 で「CI の有無」と
   「記録ディレクトリ」を決める（CLAUDE.md の記載が優先）。CI の有無はリポジトリ自身の workflow（`.github/workflows/` の下）の数で判定し、
   直近にマージされた PR に check があれば「あり」に戻す（`total_count` は使わない。Copilot のコードレビューは一度動くと dynamic な workflow として
