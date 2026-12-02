@@ -101,7 +101,7 @@
   const fmt = (s) => Math.floor(s / 60) + ':' + String(Math.round(s) % 60).padStart(2, '0');
   let data = null;
   let index = 0;
-  let recording = null; // { stream, ctx, node, source, chunks, started }
+  let recording = null; // { stream, ctx, node, source, chunks, started, id, text }
   let busy = false;
 
   async function load(keepIndex) {
@@ -231,7 +231,7 @@
       source.connect(node);
       node.connect(mute);
       mute.connect(ctx.destination);
-      recording = { stream, ctx, node, source, chunks, started: performance.now(), id: data.lines[index].id };
+      recording = { stream, ctx, node, source, chunks, started: performance.now(), id: data.lines[index].id, text: data.lines[index].text };
       $('rec').textContent = '■ 録音を止める';
       $('rec').classList.add('on');
       setStatus('録音中です（' + (track && track.label ? track.label : 'マイク') + '）。読み終えたらスペースキーか、ボタンで止めてください。');
@@ -279,8 +279,14 @@
     }
     setStatus('保存しています…');
     try {
-      const res = await fetch('/api/take/' + r.id, { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wavFile(r.chunks, sampleRate) });
+      // The text that was read goes with the take: if the script has changed the line since, nothing is saved.
+      const res = await fetch('/api/take/' + r.id, { method: 'POST', headers: { 'Content-Type': 'audio/wav', 'X-Line-Text': encodeURIComponent(r.text) }, body: wavFile(r.chunks, sampleRate) });
       const result = await res.json();
+      if (res.status === 409) {
+        busy = false;
+        await load(true);
+        return setStatus('録音しているあいだに台本のこの文が変わったので、保存していません。表示し直した文で録り直してください。', true);
+      }
       if (!res.ok) throw new Error(result.error || res.statusText);
       busy = false;
       await load(true);

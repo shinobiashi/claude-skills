@@ -12,6 +12,8 @@
 //   - a Markdown script: "## 2. Title" starts group 02, and each "> " line under it is one narration line
 //     (ids 02-01, 02-02, ...). Headings that do not start with a number end the group.
 //   - a JSON file: [{ "id": "S00", "text": "...", "group": "Intro" }, ...] ("group" is optional).
+// <group> is the group's name as the script has it ("2" in a JSON script); a number also picks the Markdown
+// group it stands for ("2" for "02") when no group has exactly that name.
 //
 // <takes dir> holds <id>.wav (the voice only, 48 kHz mono), <id>.txt (the text that was read),
 // raw/<id>.wav (the take as recorded) and old/<id>-<time>.wav (earlier takes).
@@ -39,6 +41,15 @@ function measure(text) {
 
 function groupKey(group) {
   return /^\d+$/.test(String(group)) ? pad(group) : String(group);
+}
+
+// The group a name picks out of the lines: the group of exactly that name first ("2" in a JSON script), then
+// the Markdown group a number stands for ("2" for "02"). null when there is none.
+function resolveGroup(lines, group) {
+  const name = String(group);
+  if (lines.some((l) => l.group === name)) return name;
+  const alias = groupKey(name);
+  return lines.some((l) => l.group === alias) ? alias : null;
 }
 
 function readLines(file, group) {
@@ -69,9 +80,9 @@ function readLines(file, group) {
   const twice = ids.find((id, i) => ids.indexOf(id) !== i);
   if (twice) throw new Error('Line id "' + twice + '" appears twice in ' + file);
   if (group === undefined || group === null || group === '') return lines;
-  const wanted = lines.filter((l) => l.group === groupKey(group));
-  if (!wanted.length) throw new Error('No narration lines for group ' + group + ' in ' + file);
-  return wanted;
+  const key = resolveGroup(lines, group);
+  if (key === null) throw new Error('No narration lines for group ' + group + ' in ' + file);
+  return lines.filter((l) => l.group === key);
 }
 
 const audioLength = (file) => Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8' }).trim());
@@ -212,7 +223,12 @@ function saveTake(dir, line, upload) {
     use = raw;
     voiceFound = false;
   }
-  if (fs.existsSync(target)) fs.renameSync(target, path.join(dir, 'old', line.id + '-' + stamp + '.wav'));
+  if (fs.existsSync(target)) {
+    // Two takes replaced within the same second must not share a name: the second rename would overwrite the first.
+    let archived = path.join(dir, 'old', line.id + '-' + stamp + '.wav');
+    for (let n = 2; fs.existsSync(archived); n++) archived = path.join(dir, 'old', line.id + '-' + stamp + '-' + n + '.wav');
+    fs.renameSync(target, archived);
+  }
   fs.copyFileSync(use, target);
   fs.rmSync(trimmed, { force: true });
   fs.writeFileSync(path.join(dir, line.id + '.txt'), line.text);
@@ -236,19 +252,29 @@ function status(lines, dir, gap = GAP) {
   });
   const unit = rows.length && rows.filter((r) => r.unit === 'chars').length * 2 > rows.length ? 'chars' : 'words';
   const done = rows.filter((r) => r.recorded && !r.stale);
-  const spoken = done.reduce((a, r) => a + Math.max(0.2, r.length - LEAD - TAIL), 0);
-  const count = done.reduce((a, r) => a + r.count, 0);
-  // Units per second of voice. The first takes are short, so the assumed pace keeps a small weight
-  // (as if 20 words, or 60 characters, had been read at it) and the projection does not jump about.
-  const prior = unit === 'chars' ? 60 : 20;
-  const pace = (count + prior) / (spoken + prior / PACE[unit]);
+  // Units per second of voice, for words and for characters apart: a script can mix English and Japanese
+  // lines, and a count of words divided by characters per second means nothing. The first takes are short,
+  // so the assumed pace keeps a small weight (as if 20 words, or 60 characters, had been read at it) and
+  // the projection does not jump about.
+  const pace = {};
+  for (const u of Object.keys(PACE)) {
+    const own = done.filter((r) => r.unit === u);
+    const spoken = own.reduce((a, r) => a + Math.max(0.2, r.length - LEAD - TAIL), 0);
+    const count = own.reduce((a, r) => a + r.count, 0);
+    const prior = u === 'chars' ? 60 : 20;
+    pace[u] = (count + prior) / (spoken + prior / PACE[u]);
+  }
   for (const r of rows) {
-    if (!r.recorded) r.length = r.count / pace + LEAD + TAIL;
+    if (!r.recorded) r.length = r.count / pace[r.unit] + LEAD + TAIL;
+    r.exactLength = r.length; // Unrounded, for the beats of a join.
     r.length = round(r.length);
     r.estimated = !r.recorded;
   }
   const total = rows.reduce((a, r) => a + r.length + gap, 0);
-  return { rows, unit, measured: done.length > 0, pace: round(pace, 2), perMinute: Math.round((rows.reduce((a, r) => a + r.count, 0) / (total || 1)) * 60), total: round(total) };
+  // Words or characters a minute, of the lines in the script's main unit only (the page shows one unit).
+  const main = rows.filter((r) => r.unit === unit);
+  const mainSeconds = main.reduce((a, r) => a + r.length + gap, 0);
+  return { rows, unit, measured: done.length > 0, pace: round(pace[unit], 2), perMinute: Math.round((main.reduce((a, r) => a + r.count, 0) / (mainSeconds || 1)) * 60), total: round(total) };
 }
 
 function loudness(file) {
@@ -281,7 +307,11 @@ function check(lines, dir) {
   const present = rows.filter((r) => !r.missing);
   const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
   const midLufs = median(present.map((r) => r.lufs).filter((v) => v !== null));
-  const midPace = median(present.map((r) => r.pace));
+  // Words a second and characters a second are not comparable: each take is compared with the takes in its unit.
+  const midPace = {};
+  const inUnit = {};
+  for (const r of present) inUnit[r.unit] = (inUnit[r.unit] || 0) + 1;
+  for (const u of Object.keys(inUnit)) midPace[u] = median(present.filter((r) => r.unit === u).map((r) => r.pace));
   for (const r of present) {
     if (r.stale) r.flags.push('the text has changed since this take');
     if (r.lufs !== null && Math.abs(r.lufs - midLufs) > 2.5) r.flags.push('loudness ' + round(r.lufs - midLufs, 1) + ' dB from the median');
@@ -291,7 +321,8 @@ function check(lines, dir) {
     if (r.pause > 1.5) r.flags.push('pause of ' + r.pause + ' s inside');
     // A line of a few words is read faster or slower than the rest as a matter of course.
     const long = r.count >= (r.unit === 'chars' ? 20 : 6);
-    if (long && present.length > 2 && (r.pace < midPace * 0.75 || r.pace > midPace * 1.3)) r.flags.push('pace ' + r.pace + ' ' + r.unit + '/s (median ' + midPace + ')');
+    const mid = midPace[r.unit];
+    if (long && inUnit[r.unit] > 2 && (r.pace < mid * 0.75 || r.pace > mid * 1.3)) r.flags.push('pace ' + r.pace + ' ' + r.unit + '/s (median ' + mid + ')');
   }
   return { present: present.length, total: rows.length, medianLufs: midLufs, medianPace: midPace, flagged: rows.filter((r) => r.flags.length).length, rows };
 }
@@ -308,13 +339,25 @@ function join(lines, dir, out, gap = GAP) {
   rows.forEach((r) => args.push('-i', r.file));
   const graph = rows.map((r, i) => `[${i}:a]aresample=${SAMPLE_RATE},apad=pad_dur=${gap}[a${i}]`).join(';') + ';' + rows.map((r, i) => `[a${i}]`).join('') + `concat=n=${rows.length}:v=0:a=1[out]`;
   execFileSync('ffmpeg', [...args, '-filter_complex', graph, '-map', '[out]', '-ar', String(SAMPLE_RATE), '-ac', '1', '-c:a', 'pcm_s16le', out]);
-  const beats = rows.map((r) => ({ id: r.id, text: r.text, seconds: round(r.length + gap) }));
+  // Each beat runs from where its line starts in the joined file to where the next one starts. The places are
+  // added up unrounded and rounded one by one, so the rounding never piles up over many lines; the last line
+  // ends where the written file does.
+  const written = audioLength(out);
+  let at = 0;
+  let previous = 0;
+  const beats = rows.map((r, i) => {
+    at += r.exactLength + gap;
+    const end = round(i === rows.length - 1 ? written : at, 3);
+    const beat = { id: r.id, text: r.text, seconds: round(end - previous, 3) };
+    previous = end;
+    return beat;
+  });
   const file = out.replace(/\.wav$/i, '') + '.beats.json';
   fs.writeFileSync(file, JSON.stringify({ source: 'takes', gap, beats }, null, 2) + '\n');
-  return { out, beats: file, seconds: round(audioLength(out)), lines: rows.length };
+  return { out, beats: file, seconds: round(written, 3), lines: rows.length };
 }
 
-module.exports = { GAP, LEAD, TAIL, SAMPLE_RATE, measure, readLines, audioLength, voiceBounds, cleanTake, saveTake, retrim, status, check, join };
+module.exports = { GAP, LEAD, TAIL, SAMPLE_RATE, measure, resolveGroup, readLines, audioLength, voiceBounds, cleanTake, saveTake, retrim, status, check, join };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
@@ -326,7 +369,8 @@ if (require.main === module) {
       console.log(JSON.stringify(readLines(script, a), null, 2));
     } else if (command === 'check') {
       const result = check(readLines(script, b), path.resolve(a));
-      console.log(`${result.present} of ${result.total} takes present; median loudness ${result.medianLufs} LUFS, median pace ${result.medianPace}/s`);
+      const paces = Object.entries(result.medianPace).map(([u, v]) => v + ' ' + u + '/s').join(', ') || '-';
+      console.log(`${result.present} of ${result.total} takes present; median loudness ${result.medianLufs} LUFS, median pace ${paces}`);
       console.log('id            length  count  pace   LUFS   peak  pause  before  after  takes  flags');
       for (const r of result.rows) {
         if (r.missing) console.log(r.id.padEnd(12) + '  MISSING');

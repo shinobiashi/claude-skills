@@ -11,11 +11,13 @@ WORK="$(mktemp -d)"
 PORT=$((20000 + RANDOM % 20000))
 BASE="http://127.0.0.1:$PORT"
 SERVER_PID=""
+SERVER2_PID=""
 PASS=0
 FAIL=0
 
 cleanup() {
 	if [ -n "$SERVER_PID" ]; then kill "$SERVER_PID" 2>/dev/null; fi
+	if [ -n "$SERVER2_PID" ]; then kill "$SERVER2_PID" 2>/dev/null; fi
 	rm -r -- "$WORK"
 }
 trap cleanup EXIT
@@ -48,6 +50,17 @@ field() {
 }
 seconds() {
 	ffprobe -v error -show_entries format=duration -of csv=p=0 "$1"
+}
+code() {
+	# code <curl arguments...>: the HTTP status of the request.
+	curl -s -o /dev/null -w '%{http_code}' "$@"
+}
+enc() {
+	node -e 'console.log(encodeURIComponent(process.argv[1]))' "$1"
+}
+near() {
+	# near <value> <expected> <tolerance>
+	node -e 'const [v, e, t] = process.argv.slice(1).map(Number); process.exit(Math.abs(v - e) <= t ? 0 : 1)' "$1" "$2" "$3"
 }
 # voice <file> <seconds of tone> [<volume>]: a key press, a pause, a tone standing in for the voice, a pause.
 voice() {
@@ -146,6 +159,30 @@ check "a request from another site is refused" test "$(curl -s -o /dev/null -w '
 check "a request under another host name is refused" test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: example.com' "$BASE/api/state")" = "403"
 check "a path outside the takes is not served" test "$(curl -s -o /dev/null -w '%{http_code}' --path-as-is "$BASE/audio/../script.wav")" = "404"
 
+echo "requests from this recorder's own page only"
+OTHER=$((PORT + 1))
+check "the page's own origin is allowed (localhost)" test "$(code -H "Origin: http://localhost:$PORT" "$BASE/api/state")" = "200"
+check "the page's own origin is allowed (127.0.0.1)" test "$(code -H "Origin: http://127.0.0.1:$PORT" "$BASE/api/state")" = "200"
+check "the host name localhost with this port is allowed" test "$(code -H "Host: localhost:$PORT" "$BASE/api/state")" = "200"
+check "a take sent from the page's own origin is saved" test "$(code -X POST -H "Origin: http://localhost:$PORT" -H 'Content-Type: audio/wav' --data-binary "@$WORK/b.wav" "$BASE/api/take/01-01")" = "200"
+check "a request from another port on localhost is refused" test "$(code -H "Origin: http://localhost:$OTHER" "$BASE/api/state")" = "403"
+check "a take sent from another port on 127.0.0.1 is refused" test "$(code -X POST -H "Origin: http://127.0.0.1:$OTHER" -H 'Content-Type: text/plain' --data-binary "@$WORK/a.wav" "$BASE/api/take/01-01")" = "403"
+check "a take refused for its origin leaves the take in place" between "$(seconds "$WORK/takes/01-01.wav")" 1.3 1.6
+check "a request to this address under another port is refused" test "$(code -H "Host: 127.0.0.1:$OTHER" "$BASE/api/state")" = "403"
+
+echo "the script changes while a line is recorded"
+FIRST="$(field "$(curl -s "$BASE/api/state")" 'o.lines[0].text')"
+check "a take sent with the text it was read from is saved" test "$(code -X POST -H "X-Line-Text: $(enc "$FIRST")" -H 'Content-Type: audio/wav' --data-binary "@$WORK/b.wav" "$BASE/api/take/01-01")" = "200"
+SUM_BEFORE="$(cksum <"$WORK/takes/01-01.wav")"
+OLD_BEFORE="$(find "$WORK/takes/old" -name '01-01-*.wav' | wc -l | tr -d ' ')"
+CODE="$(code -X POST -H "X-Line-Text: $(enc 'An earlier wording of the first line.')" -H 'Content-Type: audio/wav' --data-binary "@$WORK/a.wav" "$BASE/api/take/01-01")"
+check "a take read from a text the script no longer has is refused" test "$CODE" = "409"
+check "the refused take leaves the take in place" test "$(cksum <"$WORK/takes/01-01.wav")" = "$SUM_BEFORE"
+check "the refused take leaves the text of the take in place" test "$(cat "$WORK/takes/01-01.txt")" = "$FIRST"
+check "the refused take moves nothing to old/" test "$(find "$WORK/takes/old" -name '01-01-*.wav' | wc -l | tr -d ' ')" = "$OLD_BEFORE"
+check "a text that is not URL-encoded is refused" test "$(code -X POST -H 'X-Line-Text: %E3' -H 'Content-Type: audio/wav' --data-binary "@$WORK/b.wav" "$BASE/api/take/01-01")" = "400"
+check "a refused take of a text not URL-encoded leaves the take in place" test "$(cksum <"$WORK/takes/01-01.wav")" = "$SUM_BEFORE"
+
 echo "key press close to the voice"
 close_voice "$WORK/close.wav" 2.0
 TAKE="$(curl -s -X POST -H 'Content-Type: audio/wav' --data-binary "@$WORK/close.wav" "$BASE/api/take/02-01")"
@@ -198,6 +235,81 @@ curl -s -o /dev/null -X POST -H 'Content-Type: audio/wav' --data-binary "@$WORK/
 node "$SRC/takes.cjs" check "$WORK/script.md" "$WORK/takes" 1 >"$WORK/check-loud.txt" 2>&1
 check "check fails on a clipped take" test "$?" = "1"
 check "check names the clipping" grep -q 'clipping' "$WORK/check-loud.txt"
+
+echo "a JSON script with numbered groups and lines in two languages"
+# Mostly Japanese (8 lines) with 5 English ones. Group 2 has two takes of each unit, group 3 three English
+# takes among four Japanese ones.
+node -e '
+const ja = (n) => "場面の日本語の文その" + n + "です。二十字を超える長さにしてあります。";
+const en = (id, text, group) => ({ id, text, group });
+console.log(JSON.stringify([
+  { id: "J1", text: ja("一"), group: "1" }, { id: "J2", text: ja("二"), group: "1" },
+  { id: "J3", text: ja("三"), group: "2" }, { id: "J4", text: ja("四"), group: "2" },
+  en("E1", "This English line in the second scene has ten words.", "2"),
+  en("E2", "Here the second English line has eight words.", "2"),
+  { id: "J5", text: ja("五"), group: "3" }, { id: "J6", text: ja("六"), group: "3" },
+  { id: "J7", text: ja("七"), group: "3" }, { id: "J8", text: ja("八"), group: "3" },
+  en("E3", "The third scene starts with this line of ten words.", "3"),
+  en("E4", "The third scene goes on with this line, ten words.", "3"),
+  en("E5", "The third scene ends with this line of ten words.", "3"),
+]));
+' >"$WORK/script.json"
+check "a JSON group named 2 is picked by 2" test "$(node "$SRC/takes.cjs" lines "$WORK/script.json" 2 | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => { try { console.log(JSON.parse(s).map((l) => l.id).join(",")); } catch (e) { console.log("none"); } })')" = "J3,J4,E1,E2"
+PORT2=$((PORT + 2))
+BASE2="http://127.0.0.1:$PORT2"
+node "$SRC/server.cjs" "$WORK/script.json" "$WORK/jtakes" --port "$PORT2" --start 2 --no-open >"$WORK/server2.log" 2>&1 &
+SERVER2_PID=$!
+for _ in $(seq 1 50); do
+	if curl -s -o /dev/null "$BASE2/api/state"; then break; fi
+	sleep 0.1
+done
+check "the page opens on the JSON group named 2" test "$(field "$(curl -s "$BASE2/api/state")" 'o.start')" = "2"
+J3_TEXT="$(field "$(curl -s "$BASE2/api/state")" 'o.lines[2].text')"
+check "a take of a Japanese line sent with its text is saved" test "$(code -X POST -H "X-Line-Text: $(enc "$J3_TEXT")" -H 'Content-Type: audio/wav' --data-binary "@$WORK/a.wav" "$BASE2/api/take/J3")" = "200"
+for id in J1 J2 J4 J5 J6 J7 J8; do
+	curl -s -o /dev/null -X POST -H 'Content-Type: audio/wav' --data-binary "@$WORK/a.wav" "$BASE2/api/take/$id"
+done
+# Only Japanese takes so far: the English line is estimated at the assumed pace of words
+# (10 words at 140 a minute, plus the margins), not at the characters a second of the Japanese takes.
+check "an English line is estimated in words among Japanese takes" between "$(field "$(curl -s "$BASE2/api/state")" 'o.lines.find((l) => l.id === "E1").length')" 4.5 5.0
+# E1 is read at 5 words a second, E2 (a shorter take) at 8, E3 to E5 at 5.
+curl -s -o /dev/null -X POST -H 'Content-Type: audio/wav' --data-binary "@$WORK/a.wav" "$BASE2/api/take/E1"
+curl -s -o /dev/null -X POST -H 'Content-Type: audio/wav' --data-binary "@$WORK/b.wav" "$BASE2/api/take/E2"
+for id in E3 E4 E5; do
+	curl -s -o /dev/null -X POST -H 'Content-Type: audio/wav' --data-binary "@$WORK/a.wav" "$BASE2/api/take/$id"
+done
+# The pace shown is characters a minute (the script is mostly Japanese), of the Japanese lines only.
+STATE2="$(curl -s "$BASE2/api/state")"
+check "characters a minute leave the English lines out" test "$(field "$STATE2" 'o.perMinute')" = "$(field "$STATE2" 'const ja = o.lines.filter((l) => l.id.startsWith("J")); Math.round(ja.reduce((a, l) => a + l.count, 0) / ja.reduce((a, l) => a + l.length + 0.15, 0) * 60)')"
+node "$SRC/takes.cjs" check "$WORK/script.json" "$WORK/jtakes" 2 >"$WORK/check-json2.txt" 2>&1
+check "check takes a JSON group named 2" test "$?" = "0"
+check "check does not judge a pace from two takes of a unit" test "$(grep -c '/s (median ' "$WORK/check-json2.txt")" = "0"
+node "$SRC/takes.cjs" check "$WORK/script.json" "$WORK/jtakes" 3 >"$WORK/check-json3.txt" 2>&1
+check "check passes English takes among more Japanese ones" test "$?" = "0"
+check "check compares words a second only with words a second" test "$(grep -c '/s (median ' "$WORK/check-json3.txt")" = "0"
+node "$SRC/takes.cjs" join "$WORK/script.json" "$WORK/jtakes" 2 "$WORK/out/j2.wav" >/dev/null 2>&1
+check "join takes a JSON group named 2" test "$(node -e 'try { console.log(require(process.argv[1]).beats.map((b) => b.id).join(",")); } catch (e) { console.log("none"); }' "$WORK/out/j2.beats.json")" = "J3,J4,E1,E2"
+
+echo "beats over many lines"
+# 40 takes of exactly 0.5045 s (24216 samples): each beat is 0.6545 s with the gap, which two decimals cannot
+# hold. Rounded beats would drift 0.18 s from the voice by the end.
+node -e 'console.log(JSON.stringify(Array.from({ length: 40 }, (_, i) => ({ id: "M" + String(i + 1).padStart(2, "0"), text: "Line number " + (i + 1) + ".", group: "M" }))))' >"$WORK/many.json"
+mkdir -p "$WORK/many"
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "aevalsrc=0.1*sin(2*PI*220*t):s=48000:d=0.5045" -ac 1 -c:a pcm_s16le "$WORK/many/M01.wav"
+for i in $(seq 2 40); do cp "$WORK/many/M01.wav" "$WORK/many/M$(printf '%02d' "$i").wav"; done
+node "$SRC/takes.cjs" join "$WORK/many.json" "$WORK/many" M "$WORK/out/many.wav" >/dev/null 2>&1
+BEATS="$(cat "$WORK/out/many.beats.json")"
+check "the beats of 40 lines add up to the joined file to the millisecond" near "$(field "$BEATS" 'o.beats.reduce((a, b) => a + b.seconds, 0)')" "$(seconds "$WORK/out/many.wav")" 0.0015
+check "the first 20 beats end where line 21 starts" near "$(field "$BEATS" 'o.beats.slice(0, 20).reduce((a, b) => a + b.seconds, 0)')" 13.09 0.0015
+
+echo "takes replaced within the same second"
+node -e '
+const t = require(require("path").resolve(process.argv[1]));
+const Real = Date;
+global.Date = class extends Real { constructor(...a) { super(...(a.length ? a : [Real.UTC(2026, 0, 1, 9, 0, 0)])); } };
+for (let i = 0; i < 3; i++) t.saveTake(process.argv[2], { id: "A1", text: "The same second." }, process.argv[3]);
+' "$SRC/takes.cjs" "$WORK/same" "$WORK/b.wav"
+check "takes replaced within the same second are all kept in old/" test "$(find "$WORK/same/old" -name 'A1-*.wav' | wc -l | tr -d ' ')" = "2"
 
 echo
 echo "$PASS passed, $FAIL failed"

@@ -9,6 +9,10 @@
 //   --target, --limit   seconds the whole narration should and must fit in; the page shows the projection.
 //   --start      the group (or line) the page opens on, when nothing in it is recorded yet.
 // The page opens in the browser. Stop the server with Ctrl+C.
+//
+// POST /api/take/<id> saves a take. The page sends the text it showed in X-Line-Text (URL-encoded); when the
+// script has changed that line since, nothing is saved (409) and the page shows the new text to record.
+// Without the header, the take is saved with the line's text as the script has it now.
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -41,8 +45,11 @@ takes.readLines(SCRIPT); // Fail now, not on the first page load, if the script 
 fs.mkdirSync(DIR, { recursive: true });
 
 function state() {
-  const s = takes.status(takes.readLines(SCRIPT), DIR, GAP);
-  const startKey = /^\d+$/.test(START) ? START.padStart(2, '0') : START;
+  const lines = takes.readLines(SCRIPT);
+  const s = takes.status(lines, DIR, GAP);
+  // --start names a group as the script has it ("2" in a JSON script; a number also stands for the Markdown
+  // group "02"), or a line id, which the page matches as it is.
+  const startKey = (START && takes.resolveGroup(lines, START)) || START;
   return {
     title: TITLE || path.basename(SCRIPT), folder: DIR, unit: s.unit, measured: s.measured, perMinute: s.perMinute,
     total: s.total, target: TARGET, limit: LIMIT, start: startKey,
@@ -55,14 +62,17 @@ const send = (res, status, type, body) => {
   res.end(body);
 };
 const json = (res, status, body) => send(res, status, 'application/json; charset=utf-8', JSON.stringify(body));
-// Only this computer's own page may talk to the server: no other site, and no other name for this address.
-const local = (value) => !value || /^(https?:\/\/)?(localhost|127\.0\.0\.1)(:\d+)?$/.test(value);
+// Only this recorder's own page may talk to the server: no other site, no other name for this address, and
+// no other web app on this computer (another port on localhost is another origin).
+const HOSTS = ['localhost', '127.0.0.1'].flatMap((h) => (PORT === 80 ? [h, h + ':80'] : [h + ':' + PORT]));
+const ORIGINS = HOSTS.map((h) => 'http://' + h);
+const allowed = (req) => HOSTS.includes(req.headers.host) && (req.headers.origin === undefined || ORIGINS.includes(req.headers.origin));
 
 http
   .createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     try {
-      if (!local(req.headers.host) || !local(req.headers.origin)) return json(res, 403, { error: 'forbidden' });
+      if (!allowed(req)) return json(res, 403, { error: 'forbidden' });
       if (req.method === 'GET' && url.pathname === '/') return send(res, 200, 'text/html; charset=utf-8', fs.readFileSync(path.join(__dirname, 'index.html')));
       if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, state());
       const audio = /^\/audio\/([A-Za-z0-9_-]+)\.wav$/.exec(url.pathname);
@@ -73,8 +83,12 @@ http
       }
       const take = /^\/api\/take\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
       if (req.method === 'POST' && take) {
-        const line = takes.readLines(SCRIPT).find((l) => l.id === take[1]);
-        if (!line) return json(res, 404, { error: 'unknown line' });
+        let shown;
+        try {
+          shown = req.headers['x-line-text'] === undefined ? undefined : decodeURIComponent(req.headers['x-line-text']);
+        } catch (e) {
+          return json(res, 400, { error: 'X-Line-Text is not URL-encoded' });
+        }
         const chunks = [];
         let size = 0;
         for await (const c of req) {
@@ -82,6 +96,10 @@ http
           if (size > 200 * 1024 * 1024) return json(res, 413, { error: 'too large' });
           chunks.push(c);
         }
+        // The script as it is now, after the upload: the text saved with the take must be the text that was read.
+        const line = takes.readLines(SCRIPT).find((l) => l.id === take[1]);
+        if (!line) return json(res, 404, { error: 'unknown line' });
+        if (shown !== undefined && shown !== line.text) return json(res, 409, { error: 'the script has changed since this line was shown: nothing was saved', text: line.text });
         fs.mkdirSync(path.join(DIR, 'raw'), { recursive: true });
         const upload = path.join(DIR, 'raw', line.id + '.upload');
         fs.writeFileSync(upload, Buffer.concat(chunks));
