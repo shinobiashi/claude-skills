@@ -499,16 +499,19 @@ CODEX_SUMMARY_MARK='<!-- codex-pull-request-review-summary -->'
 # object. Prints F instead of a number after reporting a transient failure,
 # so a single bad request never aborts the poll and each caller decides what
 # a failure means (see the header). F never goes to `-ge` or arithmetic.
+# A number counts only when the pipeline also succeeded: on an HTTP error gh
+# exits non-zero but still prints the JSON error body on stdout, which the
+# expression can reduce to a valid-looking 0 (only gh's stderr line, merged
+# in, happens to garble it today).
 probe_raw() {
-	local out rc=0
+	local out rc=0 bad=0
 	out="$(gh api --paginate "$1" 2>&1 | jq -s "[.[] | if type == \"array\" then .[] else . end] | $2" 2>&1)" || rc=$?
-	case "$out" in
-		''|*[!0-9]*)
-			echo "request-gate-review: probe failed (exit $rc): $out" >&2
-			echo F
-			return 0
-			;;
-	esac
+	case "$out" in ''|*[!0-9]*) bad=1 ;; esac
+	if [ "$rc" -ne 0 ] || [ "$bad" -eq 1 ]; then
+		echo "request-gate-review: probe failed (exit $rc): $out" >&2
+		echo F
+		return 0
+	fi
 	printf '%s' "$out"
 }
 
@@ -549,18 +552,19 @@ codex_running_minutes() {
 # reviewers) lists Copilot, else 0; F when it could not be read, as
 # probe_raw.
 copilot_pending_graphql() {
-	local out rc=0
+	local out rc=0 bad=0
 	out="$(gh api graphql \
 		-f query='query($o: String!, $r: String!, $n: Int!) { repository(owner: $o, name: $r) { pullRequest(number: $n) { reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on Bot { login } ... on User { login } ... on Team { slug } } } } } } }' \
 		-f o="$owner" -f r="$repo" -F n="$pr" 2>&1 \
 		| jq "[.data.repository.pullRequest.reviewRequests.nodes[]?.requestedReviewer // {} | select($COPILOT)] | length" 2>&1)" || rc=$?
-	case "$out" in
-		''|*[!0-9]*)
-			echo "request-gate-review: GraphQL probe failed (exit $rc): $out" >&2
-			echo F
-			return 0
-			;;
-	esac
+	# As in probe_raw: an error response (exit 1, `errors` and a null `data`)
+	# reduces to 0 as well.
+	case "$out" in ''|*[!0-9]*) bad=1 ;; esac
+	if [ "$rc" -ne 0 ] || [ "$bad" -eq 1 ]; then
+		echo "request-gate-review: GraphQL probe failed (exit $rc): $out" >&2
+		echo F
+		return 0
+	fi
 	printf '%s' "$out"
 }
 

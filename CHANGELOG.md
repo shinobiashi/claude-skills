@@ -425,14 +425,15 @@
 ### Fixed
 - `dev-cycle`: `request-gate-review.sh` の GitHub への問い合わせ（probe）の失敗の扱いの残り（issue #11。PR #6 の review-loop の Low 4 件）。
   失敗を 0 と読む `probe_count` をやめ、呼び出し側ごとに扱いを決めた（`probe_raw` は失敗で `F` を返す）。
+  出力が数字でも、`gh` が失敗で終わったら失敗とする（HTTP エラーでも `gh` は JSON の本文を stdout に出し、式がそれを 0 にしうる。今は混ぜた stderr の行が jq の解析を壊すので偶然 `F` になっていた。PR #17 の Copilot の指摘）。
   依頼の前に pending の一覧が読めなかったときは「不在」でなく「不明」とし、依頼の後に見えた pending（前回の残りの依頼）を「不在→出現」の確認と取り違えないようにした
   （以前は偽の確認のまま待ちに入った）。ほかで確かめられなければ一覧を読み直し、Copilot が載っていれば既に pending だったときと同じく待ち、載っていなければ exit 2。
   確認の poll と応答の待ちは失敗を「今回は無し」として待ち続けるが、諦める直前の回に失敗があれば、見落としたかもしれないもの（登録された依頼・応答・2 本目の Copilot レビュー）を
   標準エラー出力に出す（exit 2 は `could not be confirmed` と「手で依頼する前に PR を見て、Copilot がレビュー待ちか、`T` 以降に head へのレビューが届いていれば `--wait-only` だけ」の案内。2 ラウンド目以降は前のラウンドでレビューした Copilot が Reviewers に載り続け、同じ HEAD への再依頼では前のラウンドのレビューも残るので、どちらも数えない。TIMEOUT は「`--wait-only` で待ち直す」）。
   失敗の数は最後に答えた probe より後だけを数える（PR #6 の `settle_failed` は 0 に戻らず、問い合わせが回復して 2 本目のレビューを数えた後も「見落としたかもしれない」と出ていた）。
   終了コードと状態行は変えない。SKILL.md の exit 2 の節に `could not be confirmed` のときの手順を足し、スクリプト冒頭の経緯に PR #6 の件を足した。
-  シナリオテストを 69 件足し、既存の assert 2 件の文言を書き換えた（旧版で落ちるのは、書き換えた 2 件を含めて 25 件。どれも出力の文言の assert で、終了コードと状態行の assert は旧版でも通る）。
-  偽の `gh` に、timeline・issue comments・reactions・GraphQL と REST の pending の一覧を、それぞれ任意の回で失敗させるノブを足した
+  シナリオテストを 75 件足し、既存の assert 2 件の文言を書き換えた（旧版で落ちるのは、書き換えた 2 件を含めて 29 件。どれも出力の文言の assert で、終了コードと状態行の assert は旧版でも通る）。
+  偽の `gh` に、timeline・issue comments・reactions・GraphQL と REST の pending の一覧を、それぞれ任意の回で失敗させるノブと、失敗を `gh` 自身の HTTP エラーの形（JSON の本文と exit 1）にするノブを足した
 - `psi-measure`: `extract-report.js` がレポートを最大 150 秒待つ作りだったが、`javascript_tool` は 1 回 45 秒で打ち切るため、分析が 45 秒を超えると
   評価ごと失敗し、`browser_batch` の残りも止まった（2026-11-26、okatora-shop の本番トップの 1 回目）。待ちの上限を 40 秒にし、`timed out` が返ったら
   行を追記せず、`navigate` し直さずに同じタブでスクリプトだけを実行し直す手順を SKILL.md に書いた。修正後のスクリプトをそのまま貼って 1 回実行し、

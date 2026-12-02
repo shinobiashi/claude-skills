@@ -80,6 +80,8 @@ EOS
 #                          the calls of that endpoint (GraphQL reviewRequests, REST requested_reviewers, timeline,
 #                          issue comments, reactions) that fail the same way: space-separated call numbers,
 #                          "N-" for the Nth and every later one (the comments count includes the summary reads)
+#   FAKE_FAIL_STYLE        how those failures look: text (default: a line that is not JSON) | json (gh's own HTTP
+#                          error: the JSON error body on stdout, nothing on stderr, exit 1 — jq still parses it)
 #   FAKE_REVIEWS_BEFORE_T  1: Copilot and Codex reviews of FAKE_HEAD exist, submitted before T
 #                          (the previous round's reviews when a round is asked again on the same head)
 #   FAKE_HEAD_MOVES_TO     sha: from the 2nd `gh pr view` on, the PR head is this (a push during the wait,
@@ -94,7 +96,14 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 register() { touch "$S/pending"; now > "$S/event"; }
 # Succeeds when call number $2 is in the list $1 ("2 3", "5-": the 5th and every later one).
 listed() { local item; for item in $1; do case "$item" in *-) [ "$2" -ge "${item%-}" ] && return 0 ;; *) [ "$2" -eq "$item" ] && return 0 ;; esac; done; return 1; }
-fail() { echo "error connecting to api.github.com"; exit 1; }
+fail() {
+	if [ "${FAKE_FAIL_STYLE:-text}" = json ]; then
+		echo '{"message":"Server Error","documentation_url":"https://docs.github.com/rest","status":"500"}'
+	else
+		echo "error connecting to api.github.com"
+	fi
+	exit 1
+}
 
 case "$1 $2" in
 	"repo view") echo "o/r"; exit 0 ;;
@@ -194,11 +203,10 @@ case "$1 $2" in
 			*/reviews)
 				n="$(count reviews)"
 				if [ -n "${FAKE_REVIEWS_FAIL_FROM:-}" ] && [ "$n" -ge "$FAKE_REVIEWS_FAIL_FROM" ]; then
-					echo "error connecting to api.github.com"
-					exit 1
+					fail
 				fi
 				case " ${FAKE_REVIEWS_FAIL_AT:-} " in
-					*" $n "*) echo "error connecting to api.github.com"; exit 1 ;;
+					*" $n "*) fail ;;
 				esac
 				items=""
 				[ -n "${FAKE_COPILOT_STALE:-}" ] && items="{\"user\":{\"login\":\"copilot-pull-request-reviewer[bot]\"},\"commit_id\":\"$FAKE_COPILOT_STALE\",\"submitted_at\":\"$(now)\"}"
@@ -396,6 +404,17 @@ check "pending lists failing after the first read: called unconfirmed" has "requ
 FAKE_TIMELINE_FAIL="1-" run 5 --copilot-only --timeout 5
 check "timeline failing: exit 2" rc_is 2
 check "timeline failing: called unconfirmed" has "request could not be confirmed through either method"
+
+echo "== gh's own HTTP error (JSON body, exit 1) is a failure, not a count of 0 (G2-1)"
+FAKE_FAIL_STYLE=json FAKE_REVIEWS_FAIL_FROM=1 run 5 --wait-only --copilot-only --timeout 0
+check "REST: exit 1" rc_is 1
+check "REST: reported as a failed probe" has "probe failed (exit 1)"
+check "REST: says the response may have arrived unseen" has "the last 1 Copilot probe(s) failed, so its response may have arrived unseen"
+
+FAKE_FAIL_STYLE=json FAKE_GRAPHQL_FAIL="1" FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 5
+check "GraphQL: reported as a failed probe" has "GraphQL probe failed (exit 1)"
+check "GraphQL: the pending list before the request is unknown, not absent" has "pending reviewers could not be read before the request"
+check "GraphQL: exit 0 (confirmed by the timeline)" rc_is 0
 
 echo "== Copilot: one pending list fails, the other answers (R1-2)"
 FAKE_GRAPHQL_FAIL="2-" FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 5
