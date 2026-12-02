@@ -423,6 +423,15 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `dev-cycle`: `request-gate-review.sh` の GitHub への問い合わせ（probe）の失敗の扱いの残り（issue #11。PR #6 の review-loop の Low 4 件）。
+  失敗を 0 と読む `probe_count` をやめ、呼び出し側ごとに扱いを決めた（`probe_raw` は失敗で `F` を返す）。
+  依頼の前に pending の一覧が読めなかったときは「不在」でなく「不明」とし、依頼の後に見えた pending（前回の残りの依頼）を「不在→出現」の確認と取り違えないようにした
+  （以前は偽の確認のまま待ちに入った）。ほかで確かめられなければ一覧を読み直し、Copilot が載っていれば既に pending だったときと同じく待ち、載っていなければ exit 2。
+  確認の poll と応答の待ちは失敗を「今回は無し」として待ち続けるが、諦める直前の回に失敗があれば、見落としたかもしれないもの（登録された依頼・応答・2 本目の Copilot レビュー）を
+  標準エラー出力に出す（exit 2 は `could not be confirmed` と「Reviewers を見てから手で依頼する」案内、TIMEOUT は「`--wait-only` で待ち直す」）。
+  失敗の数は最後に答えた probe より後だけを数える（PR #6 の `settle_failed` は 0 に戻らず、問い合わせが回復して 2 本目のレビューを数えた後も「見落としたかもしれない」と出ていた）。
+  終了コードと状態行は変えない。SKILL.md の exit 2 の節に `could not be confirmed` のときの手順を 1 文足し、スクリプト冒頭の経緯に PR #6 の件を足した。
+  シナリオテストを 48 件足した（新しい場面の実行 10 回と、既存の場面への assert。うち 17 件は旧版で落ちる）
 - `psi-measure`: `extract-report.js` がレポートを最大 150 秒待つ作りだったが、`javascript_tool` は 1 回 45 秒で打ち切るため、分析が 45 秒を超えると
   評価ごと失敗し、`browser_batch` の残りも止まった（2026-11-26、okatora-shop の本番トップの 1 回目）。待ちの上限を 40 秒にし、`timed out` が返ったら
   行を追記せず、`navigate` し直さずに同じタブでスクリプトだけを実行し直す手順を SKILL.md に書いた。修正後のスクリプトをそのまま貼って 1 回実行し、
