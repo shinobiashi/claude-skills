@@ -169,8 +169,24 @@ def to_blocks(body, path):
                 blocks.append('<!-- wp:table -->\n<figure class="wp-block-table"><table class="has-fixed-layout">'
                               + thead + tbody + '</table></figure>\n<!-- /wp:table -->')
                 continue
+            m = re.fullmatch(r'!\[([^\]]*)\]\(([^)\s]+)\)', line.strip())
+            if m:
+                # duotone "unset": a theme may put a duotone filter on every image block,
+                # which tints a screenshot (wc4jp-pro.work turned them orange).
+                alt, url = m.group(1).strip(), m.group(2)
+                if not alt:
+                    raise ValueError(f'an image needs alt text: {line}')
+                if not url.startswith('https://'):
+                    raise ValueError(f'an image must be an https:// URL (upload it to the site first): {url}')
+                blocks.append('<!-- wp:image {"sizeSlug":"full","linkDestination":"none","style":{"color":{"duotone":"unset"}}} -->\n'
+                              '<figure class="wp-block-image size-full"><img src="' + html.escape(url, quote=True)
+                              + '" alt="' + html.escape(alt, quote=True) + '"/></figure>\n<!-- /wp:image -->')
+                i += 1
+                continue
+            if '![' in line:
+                raise ValueError(f'an image must be on a line of its own: {line}')
             para = []
-            while i < len(lines) and lines[i].strip() and not re.match(r'(#|```|\||- |[0-9]+\. )', lines[i]):
+            while i < len(lines) and lines[i].strip() and not re.match(r'(#|```|\||- |[0-9]+\. |!\[)', lines[i]):
                 para.append(lines[i].strip())
                 i += 1
             blocks.append('<!-- wp:paragraph -->\n<p>' + inline(''.join(para)) + '</p>\n<!-- /wp:paragraph -->')

@@ -189,6 +189,26 @@ rm "$S/faq/q3.md" "$S/faq/q2.md"
 run payload "$S" "$W/p9.json"
 has "a file that is gone is reported" "faq/q2.md: in manifest.json but the file is gone"
 
+# Images --------------------------------------------------------------------------------------
+
+I="$W/images"
+source_file "$I" kb 01-img kb-img 10 cat-a \
+	'## Heading' '' 'Text before.' '![The "COD" panel & more](https://example.com/wp-content/uploads/a.png)' 'Text after.'
+manifest "$I"
+run build "$I" "$W/images.json"
+status "an image line builds" 0
+file_has "an image becomes an image block without the theme duotone" "$W/images.json" 'wp:image {\"sizeSlug\":\"full\",\"linkDestination\":\"none\",\"style\":{\"color\":{\"duotone\":\"unset\"}}}'
+file_has "the alt text is escaped" "$W/images.json" 'alt=\"The &quot;COD&quot; panel &amp; more\"'
+file_has "the text after an image is its own paragraph" "$W/images.json" '<p>Text after.</p>'
+source_file "$I" kb 02-noalt kb-noalt 20 cat-a '## Heading' '' '![](https://example.com/a.png)'
+source_file "$I" kb 03-local kb-local 30 cat-a '## Heading' '' '![Alt](images/a.png)'
+source_file "$I" kb 04-inline kb-inline 40 cat-a '## Heading' '' 'See ![Alt](https://example.com/a.png) here.'
+run check "$I"
+status "image problems exit 1" 1
+has "an image without alt text is refused" "kb/02-noalt.md: an image needs alt text"
+has "a local image path is refused" "kb/03-local.md: an image must be an https:// URL"
+has "an image inside a paragraph is refused" "kb/04-inline.md: an image must be on a line of its own"
+
 run payload "$W/convert-nope" "$W/p10.json"
 status "missing folder exits 1" 1
 

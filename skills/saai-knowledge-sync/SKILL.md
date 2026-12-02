@@ -1,6 +1,6 @@
 ---
 name: saai-knowledge-sync
-description: リポジトリの Markdown の原稿（kb/・faq/ と manifest.json）を、SAAI Knowledge（FAQ / ナレッジベースの WordPress プラグイン）のサイトへ登録・更新するスキル。原稿をブロックエディターのマークアップに変換し（kbtool.py。段落・見出し・リスト・表・コード）、変わった項目だけを下書きで送り、サイトが返した ID と状態を対応表に書き戻す。カテゴリー（saai_category）の階層と並び、商品への紐づけ（SAAI Knowledge for WooCommerce）、FAQ の並び順の決まり、公開前のプレビュー、公開後の確認までを含む。「ナレッジを登録して」「FAQ を作って登録して」「SAAI Knowledge に反映して」「readme の FAQ をサイトに載せて」「ナレッジの原稿を直したのでサイトも更新して」「docs/knowledge を同期して」などと言われたら使う。
+description: リポジトリの Markdown の原稿（kb/・faq/ と manifest.json）を、SAAI Knowledge（FAQ / ナレッジベースの WordPress プラグイン）のサイトへ登録・更新するスキル。原稿をブロックエディターのマークアップに変換し（kbtool.py。段落・見出し・リスト・表・コード・画像）、変わった項目だけを下書きで送り、サイトが返した ID と状態を対応表に書き戻す。カテゴリー（saai_category）の階層と並び、商品への紐づけ（SAAI Knowledge for WooCommerce）、FAQ の並び順の決まり、公開前のプレビュー、公開後の確認までを含む。「ナレッジを登録して」「FAQ を作って登録して」「SAAI Knowledge に反映して」「readme の FAQ をサイトに載せて」「ナレッジの原稿を直したのでサイトも更新して」「docs/knowledge を同期して」などと言われたら使う。
 ---
 
 # saai-knowledge-sync — 原稿から SAAI Knowledge へ登録・更新する
@@ -73,6 +73,16 @@ source: readme.txt (Installation)    # 元にした箇所
 }
 ```
 
+### 画像（設定画面のスクリーンショットなど）
+
+1. 画像を撮る。設定画面は、ローカルの開発サイト（サイトの言語を原稿の表記と同じにしたもの）を Playwright で開き、パネルの要素だけを撮ると、管理バーや通知が入らない。**公開する前に 1 枚ずつ見る**: API キー・Webhook の URL・メールアドレス・開発環境だけの警告が写っていないか、ブラウザーの部品（日付の入力・ファイル選択）が別の言語になっていないか。
+2. サイトのメディアライブラリに上げる（画像は公開してよいもの。有料の zip とは違う）。管理画面の `media-new.php` のファイル入力に `file_upload` でまとめて渡せる。上げた後、REST の `/wp/v2/media?search=<接頭辞>` で ID と URL を読む。
+3. 画像のファイルは原稿のフォルダーの `images/` に置き、`manifest.json` の `media`（`"images/<ファイル>": {"id": …, "url": …}`）に ID と URL を書く（`kbtool.py` はこのキーを読まない。上げ直さないための記録）。
+4. 原稿には 1 行に 1 つ、`![説明](https://…/uploads/….png)` と書く。説明（alt）は必須。段落の中には書けない。
+5. 最初の 1 本だけ送り、実際のページで色・幅・目次を見てから残りを送る。
+
+`kbtool.py` は画像ブロックにデュオトーンの解除（`"style":{"color":{"duotone":"unset"}}`）を付ける。テーマが画像ブロックにデュオトーンをかけているサイトでは、付けないとスクリーンショットの色が変わる（wc4jp-pro.work ではオレンジ色になり、公開済みの記事で気づいた）。
+
 ## 並びと表示の決まり（SAAI Knowledge 1.0.x）
 
 - **カテゴリー**: ナレッジのサイドバーは `saai_category` の階層そのまま。FAQ の一覧は、各 FAQ の「表示順で最初のカテゴリー」ごとにまとめる。並びはタームのメタ `saai_order`（小さいほど前）、同じなら名前。製品ごとに親を 1 つ作り、その下に機能ごとの子を作ると、サイドバーは製品 › 機能 › 記事になり、FAQ は機能ごとにまとまる。項目には子だけを付ける。
@@ -127,4 +137,5 @@ WordPress.com の連携なら `wpcom-content-terms-create`（`taxonomy: saai_cat
 - 下書きに `date` を付けておくと、公開してもその日時のままになる（FAQ の並びが崩れない）。
 - `saai_faq`・`saai_kb` は Jetpack の共有ボタンには対応するが、SNS への自動投稿とメール購読の配信の対象ではない（公開しても告知は飛ばない）。別の投稿タイプへ広げるときは確かめる。
 - サイトが本文を書き換えたとき（`same` が false）は、`apply` が止まる。権限の低いユーザーで送ると kses がタグを落とす。管理者で送る。
+- `javascript_tool` で要素を足すスニペットは、ページの読み込みが終わってから実行する。`navigate` の直後だと `document.body` が null で失敗する（もう一度実行すればよい）。
 - 原稿のファイルを消したら、サイトの投稿をゴミ箱に入れてから `manifest.json` の行を消す（`payload` が「ファイルが無い」と知らせる）。スラッグを変えると URL が変わる。

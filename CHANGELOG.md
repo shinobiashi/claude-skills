@@ -6,10 +6,12 @@
 
 ### Added
 - `saai-knowledge-sync`: 新規。リポジトリの Markdown の原稿（`kb/`・`faq/` と `manifest.json`）を、SAAI Knowledge のサイトへ登録・更新する。
-  `scripts/kbtool.py` は原稿を検査し（front matter、スラッグの重複、使えない書き方、ナレッジの見出しの有無、NBSP）、ブロックエディターのマークアップ（段落・見出し・リスト・表・コード）に変換し、
+  `scripts/kbtool.py` は原稿を検査し（front matter、スラッグの重複、使えない書き方、ナレッジの見出しの有無、NBSP）、ブロックエディターのマークアップ（段落・見出し・リスト・表・コード・画像）に変換し、
   `manifest.json` と比べて新規と変わった項目だけの送信データを作り（新規は下書き。`--all` で全件、`--publish` で下書きの公開だけ）、サイトが返した ID・状態・ハッシュを書き戻す。
   FAQ は公開日時の新しい順に並ぶので、`order` を日時にする。`scripts/send-payload.js`・`read-results.js` は、ログイン済みの管理画面のページから REST API へ送るためのもの
-  （`javascript_tool` の 45 秒の打ち切りを避けるため、送信を待たずに戻り、結果は後から読む）。`scripts/test-kbtool.sh` はシナリオテスト 60 件。
+  （`javascript_tool` の 45 秒の打ち切りを避けるため、送信を待たずに戻り、結果は後から読む）。`scripts/test-kbtool.sh` はシナリオテスト 68 件。
+  画像は 1 行に 1 つ `![説明](https://…)` と書く（先にサイトのメディアへ上げる。説明の無い画像・https でない URL・段落の中の画像は `check` が止める）。
+  画像ブロックにはデュオトーンの解除（`"duotone":"unset"`）を付ける。テーマが画像ブロックにデュオトーンをかけているサイトでは、付けないと設定画面のスクリーンショットの色が変わる（wc4jp-pro.work ではオレンジ色になった）。
   jp4wc-pro のナレッジ 9 本・FAQ 28 本を wc4jp-pro.work に登録したときの手順から作った（2026-12-02）。
 - `wc-am-register-version`: 新規。WooCommerce API Manager の商品に新しい版を登録する。zip は商品の画面のファイル選択から上げ（`woocommerce_uploads/` に入る。メディアライブラリに置くと URL から誰でも取れる）、
   ダウンロードファイルを先に差し替えて読み直し、最後に「ライセンス管理」タブのバージョンと最終更新日を変える（逆の順だと、新しい版を案内して古い zip を配る）。
