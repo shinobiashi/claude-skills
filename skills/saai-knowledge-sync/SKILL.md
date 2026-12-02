@@ -1,0 +1,130 @@
+---
+name: saai-knowledge-sync
+description: リポジトリの Markdown の原稿（kb/・faq/ と manifest.json）を、SAAI Knowledge（FAQ / ナレッジベースの WordPress プラグイン）のサイトへ登録・更新するスキル。原稿をブロックエディターのマークアップに変換し（kbtool.py。段落・見出し・リスト・表・コード）、変わった項目だけを下書きで送り、サイトが返した ID と状態を対応表に書き戻す。カテゴリー（saai_category）の階層と並び、商品への紐づけ（SAAI Knowledge for WooCommerce）、FAQ の並び順の決まり、公開前のプレビュー、公開後の確認までを含む。「ナレッジを登録して」「FAQ を作って登録して」「SAAI Knowledge に反映して」「readme の FAQ をサイトに載せて」「ナレッジの原稿を直したのでサイトも更新して」「docs/knowledge を同期して」などと言われたら使う。
+---
+
+# saai-knowledge-sync — 原稿から SAAI Knowledge へ登録・更新する
+
+販売サイトなどの SAAI Knowledge に載せる FAQ とナレッジベースを、**リポジトリの原稿を正**として管理する。
+サイトの編集画面で直接書くと、readme や実装が変わったときにどこを直すのかが分からなくなる。原稿を直し、変換し、変わった分だけ送る。
+
+```bash
+K=~/.claude/skills/saai-knowledge-sync/scripts/kbtool.py
+python3 -I "$K" check   docs/knowledge                      # 原稿の検査（front matter・書き方・スラッグの重複）
+python3 -I "$K" payload docs/knowledge payload.json         # 送るもの（新規と、前回から変わったもの）
+python3 -I "$K" payload docs/knowledge payload.json --all   # 全件を送り直す
+python3 -I "$K" payload docs/knowledge payload.json --publish  # 下書きを公開にするだけ
+python3 -I "$K" apply   docs/knowledge results.txt          # サイトが返した ID・状態を manifest.json へ
+```
+
+| ファイル | 役割 |
+|---|---|
+| `scripts/kbtool.py` | 原稿の検査、Markdown → ブロックのマークアップ、送るデータ（payload）の作成、対応表の更新 |
+| `scripts/send-payload.js` | 管理画面のページで動かす。payload を受け取るファイル入力を足し、WordPress の REST API へ 1 件ずつ送る |
+| `scripts/read-results.js` | 送信の進み具合と結果（`file|id|status|same` の行）を読む |
+| `scripts/test-kbtool.sh` | kbtool.py のシナリオテスト（ネットワーク・ブラウザー不要） |
+
+## 前提を確かめる
+
+- サイトに **SAAI Knowledge** が入っている（投稿タイプ `saai_faq`・`saai_kb`・`saai_glossary`、タクソノミー `saai_category`）。商品に紐づけるなら **SAAI Knowledge for WooCommerce** も。WordPress.com の連携があれば `wpcom-content-types-list` で見える。
+- 既にある内容を先に見る（`wpcom-content-items-list` を `status: any` で、`wpcom-content-terms-list` で `saai_category`）。同じ内容を別の場所（固定ページ、古いナレッジの投稿タイプ）に書いていないかも見て、重なるものは写さずリンクする。
+- 書く内容の元を決める。プラグインなら **readme.txt（機能説明・FAQ）と、画面の訳語（`.po`）**。readme に無い動きを足さない。画面のラベルは訳語をそのまま使う（自分で訳さない）。
+
+## 原稿の置き方
+
+```
+docs/knowledge/
+  README.md        どこから書いたか・書き方・反映の手順（リポジトリごとに書く）
+  manifest.json    カテゴリーのターム ID、ファイルごとの投稿 ID・状態・ハッシュ
+  kb/01-install.md ナレッジの記事（saai_kb）。1 ファイル 1 記事
+  faq/xxx.md       FAQ（saai_faq）。1 ファイル 1 問。title が質問、本文が回答
+```
+
+front matter:
+
+```
+---
+type: kb                 # kb か faq（フォルダーと同じ）
+slug: myplugin-install   # 半角の英小文字・数字・ハイフン。必ず書く（日本語のタイトルから作らせない）
+title: インストールとライセンスの有効化
+category: myplugin-getting-started   # saai_category のスラッグ。複数は [a, b]
+order: 10                # 並び順（小さいほど前）
+products: [188]          # 紐づける商品 ID（無ければ行ごと省く）
+source: readme.txt (Installation)    # 元にした箇所
+---
+```
+
+本文は Markdown の一部だけ: 段落（1 段落 1 行）、`##`・`###`、`- ` と `1. `（入れ子なし）、表（見出し行と `|---|`）、```` ``` ````、文中の `` `code` ``・`**太字**`・`[文字](URL)`。それ以外は `check` が止める。
+**ナレッジの記事には `##` が要る**（右の目次は `core/heading` から作られる。無いと目次が空になる）。FAQ の回答には見出しを使わない。
+
+`manifest.json` の形（初回は `items` を空にして作る）:
+
+```json
+{
+  "site": "https://example.com",
+  "product_id": 188,
+  "taxonomy": "saai_category",
+  "categories": {
+    "myplugin": {"id": 370, "name": "My Plugin", "parent": null, "saai_order": 10},
+    "myplugin-getting-started": {"id": 372, "name": "導入", "parent": "myplugin", "saai_order": 10}
+  },
+  "faq_date_base": "2026-12-01T12:00:00",
+  "items": {}
+}
+```
+
+## 並びと表示の決まり（SAAI Knowledge 1.0.x）
+
+- **カテゴリー**: ナレッジのサイドバーは `saai_category` の階層そのまま。FAQ の一覧は、各 FAQ の「表示順で最初のカテゴリー」ごとにまとめる。並びはタームのメタ `saai_order`（小さいほど前）、同じなら名前。製品ごとに親を 1 つ作り、その下に機能ごとの子を作ると、サイドバーは製品 › 機能 › 記事になり、FAQ は機能ごとにまとまる。項目には子だけを付ける。
+- **ナレッジの並び**は `menu_order`（`order` がそのまま入る）。
+- **FAQ の並びは公開日時の新しい順**（`saai_faq` は `menu_order` を持たない）。`faq_date_base` から `order` 分だけ前の日時を付けるので、`order` が小さいほど先頭になる。`faq_date_base` は過去の日時にする（未来だと予約投稿になる）。
+- **商品への紐づけ**はメタ `saai_linked_products`（商品 ID の配列。1 値 1 行）。公開すると、商品ページに「FAQ」タブ（紐づけた FAQ が全部アコーディオンで出る）と「関連ドキュメント」（ナレッジの一覧）が加わる。**公開は商品ページも変える**と利用者に伝える。
+- **用語集（`saai_glossary`）は、頼まれるまで作らない**。登録した用語が、サイトの投稿・固定ページ・ナレッジ・FAQ の本文で自動リンクになる（サイト全体に効く）。
+
+## 手順
+
+### 1. カテゴリーを作る（初回・機能を足したとき）
+
+WordPress.com の連携なら `wpcom-content-terms-create`（`taxonomy: saai_category`、`slug`、`parent`、`meta: {"saai_order": 10}`）。返った ID を `manifest.json` の `categories` に書く。空のカテゴリーは、項目を公開するまで訪問者には出ない。
+
+### 2. 原稿を書いて検査する
+
+`check` が 0 problems になるまで直す。1 件だけ先に下書きで送り、読み直して、本文・スラッグ・カテゴリー・紐づけが保存されることを確かめてから残りを書くと、手戻りが少ない。
+
+### 3. 送る
+
+`payload` で送るデータを作る。新規は必ず下書きになり、既存の項目は状態を変えずに中身だけ更新する。
+
+**少ないとき（1〜3 件）**は連携の `wpcom-content-items-create` / `update` で 1 件ずつ送れる（`saai_category` はターム ID の配列、`meta.saai_linked_products`、`saai_kb` は `menu_order`、`saai_faq` は `date`）。本文は payload の `content` をそのまま渡す。
+
+**まとめて送るとき**は、ログイン済みの管理画面のページから REST API へ送る（本文を手で写さないので、原稿と一字も違わない）:
+
+1. Claude in Chrome で、そのサイトの管理画面（たとえば FAQ の一覧）を開く。ログインしていなければ、利用者にログインを頼む（パスワードは入力しない）。
+2. `send-payload.js` の step 1 を `javascript_tool` で実行する（ファイル入力が足される）。
+3. `find` で "knowledge payload file" の入力を探し、`file_upload` で `payload.json` を渡す。
+4. step 2 を実行する（`started` が返る）。**二度実行しない**（新規の項目がもう一度作られる）。
+5. `read-results.js` を、`done` が true になるまで間をあけて実行する。下書きの作成は 1 件 2 秒、公開は 1 件 2〜3 秒かかる。
+6. `failed` が空で、`changedByTheSite` が空であることを確かめる。`lines` を `results.txt` に保存し、`apply` で `manifest.json` に書き戻す。
+
+### 4. プレビューで確かめてから公開する
+
+下書きのプレビュー（`/?post_type=saai_kb&p=<ID>&preview=true`）で、サイドバーのツリー、右の目次、リスト・表・コードの見え方を確かめる。公開は、利用者に内容を見てもらってから: `payload --publish` → 手順 3 と同じ送り方 → `apply`。
+
+### 5. 公開後に確かめる
+
+- `/faq/`: カテゴリーごとのまとまりと、その中の順番（`wpcom-rendered-page-get` の見出しの並びで分かる。`FAQPage` の JSON-LD も出る）
+- `/kb/` と記事 1 本、商品ページ（「FAQ」タブと「関連ドキュメント」）
+- `wpcom-rendered-page-get` が 403 を返しても、訪問者に 403 とは限らない。`curl` にブラウザーの User-Agent を付けて確かめる
+
+### 6. 原稿と `manifest.json` をコミットする
+
+`*.md` と `docs/` の下だけの変更なので、ドキュメントの更新として扱える（リポジトリの決まりに従う）。
+
+## 落とし穴
+
+- **`javascript_tool` は 45 秒で打ち切られる**。37 件を 1 回の `await` で送ると途中で戻ってくるが、ページの中の処理は続いている。打ち切られても**やり直さず**、REST で件数を数えるか `read-results.js` で結果を待つ（2026-12-02、jp4wc-pro の初回）。`send-payload.js` はこのため、送信を待たずに戻る。
+- `javascript_tool` の出力は、`a=b&c=d` の形や `3.5.1` のような文字列を「Cookie」「JWT」と見て伏せることがある。結果は `=` を使わない形で返し、版数は `split('.')` して確かめる。
+- 下書きに `date` を付けておくと、公開してもその日時のままになる（FAQ の並びが崩れない）。
+- `saai_faq`・`saai_kb` は Jetpack の共有ボタンには対応するが、SNS への自動投稿とメール購読の配信の対象ではない（公開しても告知は飛ばない）。別の投稿タイプへ広げるときは確かめる。
+- サイトが本文を書き換えたとき（`same` が false）は、`apply` が止まる。権限の低いユーザーで送ると kses がタグを落とす。管理者で送る。
+- 原稿のファイルを消したら、サイトの投稿をゴミ箱に入れてから `manifest.json` の行を消す（`payload` が「ファイルが無い」と知らせる）。スラッグを変えると URL が変わる。
