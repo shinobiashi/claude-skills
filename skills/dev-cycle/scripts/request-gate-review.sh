@@ -183,8 +183,8 @@
 #   2  a request could not be made or never registered: Copilot confirmed
 #      through neither method (request it in the UI, then --wait-only; when
 #      stderr says "could not be confirmed", a probe failed, so first look
-#      at the PR: Copilot awaiting review, or a review of the head, means
-#      only --wait-only), or
+#      at the PR: Copilot awaiting review, or a review of the head
+#      submitted at or after T, means only --wait-only), or
 #      the "@codex review" comment could not be posted. Returned within a
 #      few minutes when nothing else is waited on; when the other bot is
 #      waited on, that wait runs first and the status lines say which bot
@@ -752,7 +752,7 @@ request_copilot() {
 	[ "$unseen" -eq 1 ] && verdict="could not be confirmed"
 	echo "request-gate-review: Copilot's review request $verdict through either method (gh pr edit --add-reviewer @copilot, REST copilot-pull-request-reviewer[bot])." >&2
 	if [ "$unseen" -eq 1 ]; then
-		echo "request-gate-review: GitHub could not be read in the last look (probe failed, above), so the request may have registered unseen: before requesting by hand, look at the PR — if Reviewers shows Copilot as awaiting review (not merely as having reviewed an earlier push), or a Copilot review of ${head_sha:0:7} has appeared, only run the --wait-only below." >&2
+		echo "request-gate-review: GitHub could not be read in the last look (probe failed, above), so the request may have registered unseen: before requesting by hand, look at the PR — if Reviewers shows Copilot as awaiting review (not merely as having reviewed an earlier push), or a Copilot review of ${head_sha:0:7} submitted at or after $T has appeared (an earlier round's review of the same head does not count), only run the --wait-only below." >&2
 	fi
 	cat >&2 <<EOM
 request-gate-review: request it by hand — open the PR (gh pr view $pr --web), Reviewers → Copilot — then wait for it with:

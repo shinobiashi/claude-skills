@@ -355,6 +355,7 @@ check "called unconfirmed" has "request could not be confirmed through either me
 check "says it may have registered unseen" has "may have registered unseen"
 check "says to look at the PR before requesting by hand" has "before requesting by hand, look at the PR"
 check "an earlier review listed in Reviewers is not taken for this request" has "awaiting review (not merely as having reviewed an earlier push)"
+check "an earlier round's review of the same head is not taken for this request" has "submitted at or after 2026-09-20T00:00:00Z has appeared"
 check "still tells how to wait" has "request-gate-review.sh 5 --wait-only --since 2026-09-20T00:00:00Z --copilot-only"
 
 echo "== Copilot: probes fail early in the confirmation, then answer -> plain unregistered"
@@ -568,8 +569,8 @@ for probe in COMMENTS REACTIONS; do
 	export "FAKE_${probe}_FAIL=1-"
 	run 5 --wait-only --codex-only --timeout 0
 	unset "FAKE_${probe}_FAIL"
-	check "$probe probe failing, no response: exit 1 with the status lines (no F in the arithmetic)" rc_is 1
-	check "$probe probe failing, no response: CODEX=timeout" has "^CODEX=timeout$"
+	check "$probe probe failing, no response: exit 1" rc_is 1
+	check "$probe probe failing, no response: CODEX=timeout (the status lines: no F in the arithmetic)" has "^CODEX=timeout$"
 	check "$probe probe failing, no response: says the response may have arrived unseen" has "the last 1 Codex poll(s) had a failed probe"
 done
 
