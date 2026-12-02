@@ -527,6 +527,12 @@ check "reviews probe failing, no response: exit 1" rc_is 1
 check "reviews probe failing, no response: CODEX=timeout" has "^CODEX=timeout$"
 check "reviews probe failing, no response: says the response may have arrived unseen" has "the last 1 Codex poll(s) had a failed probe"
 
+# --timeout 2 (real seconds: sleep is fake) leaves room for polls after the first.
+FAKE_REVIEWS_FAIL_AT="1" run 5 --wait-only --codex-only --timeout 2
+check "reviews probe failing once, then answering: exit 1" rc_is 1
+check "reviews probe failing once, then answering: the failure is reported" has "probe failed"
+check "reviews probe failing once, then answering: no hint, the later polls answered" hasnt "Codex poll(s) had a failed probe"
+
 FAKE_REVIEWS_FAIL_FROM=1 FAKE_CODEX_COMMENT_AFTER=1 run 5 --wait-only --codex-only --timeout 5
 check "reviews probe failing, Codex's note found: exit 0" rc_is 0
 check "reviews probe failing, Codex's note found: CODEX=responded" has "^CODEX=responded$"
