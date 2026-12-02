@@ -565,9 +565,9 @@ check "reviews probe failing once, then answering: the failure is reported" has 
 check "reviews probe failing once, then answering: no hint, the later polls answered" hasnt "Codex poll(s) had a failed probe"
 
 for probe in COMMENTS REACTIONS; do
-	env "FAKE_${probe}_FAIL=1-" "$SCRIPT" 5 --wait-only --codex-only --timeout 0 > "$W/out" 2>&1
-	RC=$?
-	OUT="$(cat "$W/out")"
+	export "FAKE_${probe}_FAIL=1-"
+	run 5 --wait-only --codex-only --timeout 0
+	unset "FAKE_${probe}_FAIL"
 	check "$probe probe failing, no response: exit 1 with the status lines (no F in the arithmetic)" rc_is 1
 	check "$probe probe failing, no response: CODEX=timeout" has "^CODEX=timeout$"
 	check "$probe probe failing, no response: says the response may have arrived unseen" has "the last 1 Codex poll(s) had a failed probe"
