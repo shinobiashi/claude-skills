@@ -98,7 +98,8 @@
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
-  const fmt = (s) => Math.floor(s / 60) + ':' + String(Math.round(s) % 60).padStart(2, '0');
+  // Rounded once, so that 59.6 seconds is 1:00 and not 0:00.
+  const fmt = (s) => { const t = Math.round(s); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
   let data = null;
   let index = 0;
   let recording = null; // { stream, ctx, node, source, chunks, started, id, text }
@@ -150,7 +151,7 @@
         g.className = 'group';
         g.appendChild(document.createTextNode(l.groupTitle || l.group));
         const n = document.createElement('span');
-        n.textContent = members.filter((x) => x.recorded && !x.stale).length + ' / ' + members.length + '　' + fmt(members.reduce((a, x) => a + x.length, 0));
+        n.textContent = members.filter((x) => x.recorded && !x.stale).length + ' / ' + members.length + '　' + fmt(members.reduce((a, x) => a + x.projected, 0));
         g.appendChild(n);
         list.appendChild(g);
       }
@@ -177,7 +178,7 @@
     $('text').textContent = l.text;
     $('text').lang = data.unit === 'chars' ? 'ja' : 'en';
     $('staleNote').hidden = !l.stale;
-    $('hint').textContent = l.recorded ? '' : '読む長さの目安は約 ' + l.length.toFixed(1) + ' 秒です（' + (data.measured ? 'これまでの録音の速さから' : '仮の速さから') + '）。';
+    $('hint').textContent = l.recorded && !l.stale ? '' : '読む長さの目安は約 ' + l.projected.toFixed(1) + ' 秒です（' + (data.measured ? 'これまでの録音の速さから' : '仮の速さから') + '）。';
     $('play').disabled = !l.recorded;
     $('prev').disabled = index === 0;
     $('next').disabled = index === data.lines.length - 1;
@@ -278,23 +279,24 @@
       return setStatus('短すぎたので保存していません。');
     }
     setStatus('保存しています…');
+    // busy stays set until the page has been read again and the saved take has started to play: a recording
+    // started in between would have that playback in it.
     try {
       // The text that was read goes with the take: if the script has changed the line since, nothing is saved.
       const res = await fetch('/api/take/' + r.id, { method: 'POST', headers: { 'Content-Type': 'audio/wav', 'X-Line-Text': encodeURIComponent(r.text) }, body: wavFile(r.chunks, sampleRate) });
       const result = await res.json();
       if (res.status === 409) {
-        busy = false;
         await load(true);
         return setStatus('録音しているあいだに台本のこの文が変わったので、保存していません。表示し直した文で録り直してください。', true);
       }
       if (!res.ok) throw new Error(result.error || res.statusText);
-      busy = false;
       await load(true);
       setStatus('保存しました：' + result.length.toFixed(2) + ' 秒（録った長さ ' + result.rawLength.toFixed(2) + ' 秒）。' + (result.voiceFound ? '' : '声の部分を見つけられなかったので、録ったままの長さで保存しました。'), !result.voiceFound);
       $('audio').play().catch(() => {});
     } catch (e) {
-      busy = false;
       setStatus('保存できませんでした。もう一度録音してください。（' + e.message + '）', true);
+    } finally {
+      busy = false;
     }
   }
 

@@ -89,6 +89,16 @@ bare_voice() {
 		-filter_complex "[0:a]volume=4[v];[v][1:a]concat=n=2:v=0:a=1" -ar 44100 -ac 1 "$1"
 }
 
+# take_of <file> <seconds>: a take of exactly that length as it is saved: 0.15 s of room noise, a tone, 0.3 s
+# of room noise (the margins kept around the voice).
+take_of() {
+	ffmpeg -hide_banner -loglevel error -y \
+		-f lavfi -i "anoisesrc=color=white:amplitude=0.0005:duration=0.15:sample_rate=48000" \
+		-f lavfi -i "sine=frequency=220:duration=$(node -e "console.log($2 - 0.45)"):sample_rate=48000" \
+		-f lavfi -i "anoisesrc=color=white:amplitude=0.0005:duration=0.3:sample_rate=48000" \
+		-filter_complex "[1:a]volume=0.5[v];[0:a][v][2:a]concat=n=3:v=0:a=1" -ac 1 -c:a pcm_s16le "$1"
+}
+
 cat >"$WORK/script.md" <<'EOF'
 # Test script
 
@@ -227,6 +237,8 @@ check "check names the missing take" grep -q '02-01 *MISSING' "$WORK/check-all.t
 sed -i.bak 's/And this is the second line\./And this is the second line, reworded./' "$WORK/script.md"
 STATE="$(curl -s "$BASE/api/state")"
 check "a take read from an older text is marked stale" test "$(field "$STATE" 'o.lines[1].stale')" = "true"
+check "the page gets an estimate for a stale take" test "$(field "$STATE" 'o.lines[1].projected !== o.lines[1].length')" = "true"
+check "the projection adds up the estimate of a stale take" near "$(field "$STATE" 'o.total')" "$(field "$STATE" 'o.lines.reduce((a, l) => a + l.projected + 0.15, 0)')" 0.02
 if node "$SRC/takes.cjs" join "$WORK/script.md" "$WORK/takes" 1 "$WORK/out/01.wav" >/dev/null 2>&1; then fail "a join with a stale take is refused"; else ok "a join with a stale take is refused"; fi
 
 # A take that clips is flagged (the tone source peaks at 1/8 of full scale, so 12 times is over it).
@@ -310,6 +322,47 @@ global.Date = class extends Real { constructor(...a) { super(...(a.length ? a : 
 for (let i = 0; i < 3; i++) t.saveTake(process.argv[2], { id: "A1", text: "The same second." }, process.argv[3]);
 ' "$SRC/takes.cjs" "$WORK/same" "$WORK/b.wav"
 check "takes replaced within the same second are all kept in old/" test "$(find "$WORK/same/old" -name 'A1-*.wav' | wc -l | tr -d ' ')" = "2"
+
+echo "stale takes stay out of the projection and the medians"
+# P1, P2 and P5 are read from the current text, at 5, 4 and 5 words a second. P3, P4 and P6 are short takes of
+# an older text: counted with the words of the new one, they would be read at 25 words a second.
+node -e 'console.log(JSON.stringify(["P1", "P2", "P3", "P4", "P5", "P6"].map((id) => ({ id, text: "Line " + id + " has ten words in it, read aloud.", group: "P" }))))' >"$WORK/pace.json"
+mkdir -p "$WORK/pace"
+for take in P1:2.45 P2:2.95 P3:0.85 P4:0.85 P5:2.45 P6:0.85; do
+	id="${take%%:*}"
+	take_of "$WORK/pace/$id.wav" "${take#*:}"
+	if [ "${take#*:}" = "0.85" ]; then printf 'An older text.' >"$WORK/pace/$id.txt"; else printf 'Line %s has ten words in it, read aloud.' "$id" >"$WORK/pace/$id.txt"; fi
+done
+PACE_CHECK="$(node -e 'const t = require(require("path").resolve(process.argv[1])); console.log(JSON.stringify(t.check(t.readLines(process.argv[2]), process.argv[3])))' "$SRC/takes.cjs" "$WORK/pace.json" "$WORK/pace")"
+check "the median pace comes from the takes of the current text" between "$(field "$PACE_CHECK" 'o.medianPace.words')" 4.5 5.5
+check "stale takes do not get the current ones flagged" test "$(field "$PACE_CHECK" 'o.rows.filter((r) => !r.stale && r.flags.some((f) => f.startsWith("pace"))).length')" = "0"
+check "a stale take gets no pace flag" test "$(field "$PACE_CHECK" 'o.rows.filter((r) => r.stale && r.flags.some((f) => f.startsWith("pace"))).length')" = "0"
+check "a stale take is still named" test "$(field "$PACE_CHECK" 'o.rows.filter((r) => r.flags.includes("the text has changed since this take")).length')" = "3"
+PACE_STATUS="$(node -e 'const t = require(require("path").resolve(process.argv[1])); console.log(JSON.stringify(t.status(t.readLines(process.argv[2]), process.argv[3])))' "$SRC/takes.cjs" "$WORK/pace.json" "$WORK/pace")"
+check "a stale take counts as its estimate in the projection" between "$(field "$PACE_STATUS" 'o.rows.find((r) => r.id === "P3").projected')" 2 6
+check "a stale take keeps the length of the take" near "$(field "$PACE_STATUS" 'o.rows.find((r) => r.id === "P3").length')" 0.85 0.01
+check "the total adds up what the projection counts" near "$(field "$PACE_STATUS" 'o.total')" "$(field "$PACE_STATUS" 'o.rows.reduce((a, r) => a + r.projected + 0.15, 0)')" 0.02
+
+echo "a failure while cutting the voice out"
+# An ffmpeg that fails on the cut (atrim) only: the conversion before it works.
+mkdir -p "$WORK/failbin"
+printf '#!/bin/sh\ncase "$*" in *atrim=*) echo "simulated failure" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v ffmpeg)" >"$WORK/failbin/ffmpeg"
+chmod +x "$WORK/failbin/ffmpeg"
+# save_take <file> [<PATH>]: saves a take of line F1; prints saved, saved as recorded (no voice found) or refused.
+save_take() {
+	PATH="${2:-$PATH}" node -e 'const t = require(require("path").resolve(process.argv[1])); try { console.log(t.saveTake(process.argv[2], { id: "F1", text: "A line." }, process.argv[3]).voiceFound ? "saved" : "saved as recorded"); } catch (e) { console.log("refused"); }' "$SRC/takes.cjs" "$WORK/fail" "$1" 2>/dev/null
+}
+check "a take is saved" test "$(save_take "$WORK/a.wav")" = "saved"
+F1_BEFORE="$(cksum <"$WORK/fail/F1.wav")"
+F1_RAW_BEFORE="$(cksum <"$WORK/fail/raw/F1.wav")"
+check "a failure of ffmpeg while cutting is passed on" test "$(save_take "$WORK/b.wav" "$WORK/failbin:$PATH")" = "refused"
+check "the take is left as it was" test "$(cksum <"$WORK/fail/F1.wav")" = "$F1_BEFORE"
+check "the raw take is left as it was" test "$(cksum <"$WORK/fail/raw/F1.wav")" = "$F1_RAW_BEFORE"
+check "nothing goes to old/" test "$(find "$WORK/fail/old" -type f | wc -l | tr -d ' ')" = "0"
+check "no scratch file is left" test "$(find "$WORK/fail/raw" \( -name '*.new.wav' -o -name '*.trimmed.wav' \) | wc -l | tr -d ' ')" = "0"
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "anoisesrc=color=white:amplitude=0.0005:duration=1.5" -ar 44100 -ac 1 "$WORK/silence.wav"
+check "a take with no voice in it is still saved as recorded" test "$(save_take "$WORK/silence.wav")" = "saved as recorded"
+check "the take with no voice is the whole recording" near "$(seconds "$WORK/fail/F1.wav")" 1.5 0.05
 
 echo
 echo "$PASS passed, $FAIL failed"

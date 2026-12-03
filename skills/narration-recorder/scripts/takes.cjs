@@ -210,19 +210,22 @@ function saveTake(dir, line, upload) {
   const fresh = path.join(dir, 'raw', line.id + '.new.wav');
   const trimmed = path.join(dir, 'raw', line.id + '.trimmed.wav');
   const target = path.join(dir, line.id + '.wav');
-  // A take that cannot be read must not cost the one already there: convert first, replace afterwards.
-  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', upload, '-ar', String(SAMPLE_RATE), '-ac', '1', '-c:a', 'pcm_s16le', fresh]);
-  fs.renameSync(fresh, raw);
-  const rawLength = audioLength(raw);
-  let use = trimmed;
-  let voiceFound = true;
+  // A take that cannot be read or cut must not cost the one already there: convert and cut first, replace
+  // afterwards. A failure (ffmpeg, the disk) is passed on and changes nothing.
+  let cut;
   try {
-    const cut = cleanTake(raw, trimmed);
-    if (!cut.found || cut.length < 0.3) throw new Error('no voice');
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', upload, '-ar', String(SAMPLE_RATE), '-ac', '1', '-c:a', 'pcm_s16le', fresh]);
+    cut = cleanTake(fresh, trimmed);
   } catch (e) {
-    use = raw;
-    voiceFound = false;
+    fs.rmSync(fresh, { force: true });
+    fs.rmSync(trimmed, { force: true });
+    throw e;
   }
+  // Only a take with no voice found in it (or too little) is kept as recorded.
+  const voiceFound = cut.found && cut.length >= 0.3;
+  const rawLength = audioLength(fresh);
+  fs.renameSync(fresh, raw);
+  const use = voiceFound ? trimmed : raw;
   if (fs.existsSync(target)) {
     // Two takes replaced within the same second must not share a name: the second rename would overwrite the first.
     let archived = path.join(dir, 'old', line.id + '-' + stamp + '.wav');
@@ -265,15 +268,19 @@ function status(lines, dir, gap = GAP) {
     pace[u] = (count + prior) / (spoken + prior / PACE[u]);
   }
   for (const r of rows) {
-    if (!r.recorded) r.length = r.count / pace[r.unit] + LEAD + TAIL;
+    const estimate = r.count / pace[r.unit] + LEAD + TAIL;
+    if (!r.recorded) r.length = estimate;
     r.exactLength = r.length; // Unrounded, for the beats of a join.
     r.length = round(r.length);
+    // What the projection counts: the take, or the estimate when there is none or it was read from an older
+    // text (it is to be recorded again, from the new text). length stays the length of the take.
+    r.projected = r.recorded && !r.stale ? r.length : round(estimate);
     r.estimated = !r.recorded;
   }
-  const total = rows.reduce((a, r) => a + r.length + gap, 0);
+  const total = rows.reduce((a, r) => a + r.projected + gap, 0);
   // Words or characters a minute, of the lines in the script's main unit only (the page shows one unit).
   const main = rows.filter((r) => r.unit === unit);
-  const mainSeconds = main.reduce((a, r) => a + r.length + gap, 0);
+  const mainSeconds = main.reduce((a, r) => a + r.projected + gap, 0);
   return { rows, unit, measured: done.length > 0, pace: round(pace[unit], 2), perMinute: Math.round((main.reduce((a, r) => a + r.count, 0) / (mainSeconds || 1)) * 60), total: round(total) };
 }
 
@@ -305,13 +312,16 @@ function check(lines, dir) {
     return row;
   });
   const present = rows.filter((r) => !r.missing);
+  // The medians come from the takes of the current text: a stale take's length goes with an older text, not
+  // with the count of the line as it is now, and it is to be recorded again anyway.
+  const current = present.filter((r) => !r.stale);
   const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
-  const midLufs = median(present.map((r) => r.lufs).filter((v) => v !== null));
+  const midLufs = median(current.map((r) => r.lufs).filter((v) => v !== null));
   // Words a second and characters a second are not comparable: each take is compared with the takes in its unit.
   const midPace = {};
   const inUnit = {};
-  for (const r of present) inUnit[r.unit] = (inUnit[r.unit] || 0) + 1;
-  for (const u of Object.keys(inUnit)) midPace[u] = median(present.filter((r) => r.unit === u).map((r) => r.pace));
+  for (const r of current) inUnit[r.unit] = (inUnit[r.unit] || 0) + 1;
+  for (const u of Object.keys(inUnit)) midPace[u] = median(current.filter((r) => r.unit === u).map((r) => r.pace));
   for (const r of present) {
     if (r.stale) r.flags.push('the text has changed since this take');
     if (r.lufs !== null && Math.abs(r.lufs - midLufs) > 2.5) r.flags.push('loudness ' + round(r.lufs - midLufs, 1) + ' dB from the median');
@@ -322,7 +332,7 @@ function check(lines, dir) {
     // A line of a few words is read faster or slower than the rest as a matter of course.
     const long = r.count >= (r.unit === 'chars' ? 20 : 6);
     const mid = midPace[r.unit];
-    if (long && inUnit[r.unit] > 2 && (r.pace < mid * 0.75 || r.pace > mid * 1.3)) r.flags.push('pace ' + r.pace + ' ' + r.unit + '/s (median ' + mid + ')');
+    if (!r.stale && long && inUnit[r.unit] > 2 && (r.pace < mid * 0.75 || r.pace > mid * 1.3)) r.flags.push('pace ' + r.pace + ' ' + r.unit + '/s (median ' + mid + ')');
   }
   return { present: present.length, total: rows.length, medianLufs: midLufs, medianPace: midPace, flagged: rows.filter((r) => r.flags.length).length, rows };
 }

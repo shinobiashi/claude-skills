@@ -53,7 +53,7 @@ function state() {
   return {
     title: TITLE || path.basename(SCRIPT), folder: DIR, unit: s.unit, measured: s.measured, perMinute: s.perMinute,
     total: s.total, target: TARGET, limit: LIMIT, start: startKey,
-    lines: s.rows.map((r) => ({ id: r.id, group: r.group, groupTitle: r.groupTitle, text: r.text, count: r.count, recorded: r.recorded, stale: r.stale, length: r.length, version: r.version })),
+    lines: s.rows.map((r) => ({ id: r.id, group: r.group, groupTitle: r.groupTitle, text: r.text, count: r.count, recorded: r.recorded, stale: r.stale, length: r.length, projected: r.projected, version: r.version })),
   };
 }
 
