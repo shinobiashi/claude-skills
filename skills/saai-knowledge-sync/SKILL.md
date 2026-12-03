@@ -44,15 +44,27 @@ front matter:
 
 ```
 ---
-type: kb                 # kb か faq（フォルダーと同じ）
-slug: myplugin-install   # 半角の英小文字・数字・ハイフン。必ず書く（日本語のタイトルから作らせない）
+type: kb
+slug: myplugin-install
 title: インストールとライセンスの有効化
-category: myplugin-getting-started   # saai_category のスラッグ。複数は [a, b]
-order: 10                # 並び順（小さいほど前）
-products: [188]          # 紐づける商品 ID（無ければ行ごと省く）
-source: readme.txt (Installation)    # 元にした箇所
+category: myplugin-getting-started
+order: 10
+products: [188]
+source: readme.txt (Installation)
 ---
 ```
+
+この形をそのまま写して使う（値の後ろに `#` のコメントを書くと、値の一部として読まれて `check` が止める）。
+
+| キー | 書くこと |
+|---|---|
+| `type` | `kb` か `faq`（フォルダーと同じ） |
+| `slug` | 半角の英小文字・数字・ハイフン。必ず書く（日本語のタイトルから作らせない） |
+| `title` | 記事の題名。FAQ は質問 |
+| `category` | `saai_category` のスラッグ。複数は `[a, b]` |
+| `order` | 並び順（小さいほど前） |
+| `products` | 紐づける商品 ID。無ければ行ごと省く |
+| `source` | 元にした箇所 |
 
 本文は Markdown の一部だけ: 段落（1 段落 1 行）、`##`・`###`、`- ` と `1. `（入れ子なし）、表（見出し行と `|---|`）、```` ``` ````、文中の `` `code` ``・`**太字**`・`[文字](URL)`。それ以外は `check` が止める。
 **ナレッジの記事には `##` が要る**（右の目次は `core/heading` から作られる。無いと目次が空になる）。FAQ の回答には見出しを使わない。
@@ -118,7 +130,7 @@ WordPress.com の連携なら `wpcom-content-terms-create`（`taxonomy: saai_cat
 
 ### 4. プレビューで確かめてから公開する
 
-下書きのプレビュー（`/?post_type=saai_kb&p=<ID>&preview=true`）で、サイドバーのツリー、右の目次、リスト・表・コードの見え方を確かめる。公開は、利用者に内容を見てもらってから: `payload --publish` → 手順 3 と同じ送り方（ページを読み込み直してから）→ `apply`（公開の payload を渡す）。
+下書きのプレビュー（`/?post_type=saai_kb&p=<ID>&preview=true`）で、サイドバーのツリー、右の目次、リスト・表・コードの見え方を確かめる。公開は、利用者に内容を見てもらってから: `payload --publish` → 手順 3 と同じ送り方（ページを読み込み直してから）→ `apply`（公開の payload を渡す）。下書きを送った後に直した原稿があると、`--publish` は止まる（公開は状態しか送らないので、古い下書きが公開される）。先に `payload`（`--publish` なし）で送り直す。
 
 ### 5. 公開後に確かめる
 

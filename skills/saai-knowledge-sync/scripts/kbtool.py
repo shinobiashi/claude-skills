@@ -7,7 +7,8 @@
                                               what to send to the site, from <dir>/manifest.json:
                                               new and changed items (--all: every item), new ones
                                               as drafts; --publish: only {status: publish} for the
-                                              items the manifest holds as drafts
+                                              items the manifest holds as drafts (refused for a
+                                              draft whose source has changed since it was sent)
   kbtool.py apply   <dir> <payload.json> <results.txt> [--date YYYY-MM-DD]
                                               write the IDs and statuses the site returned (lines
                                               "file|id|status|same") into <dir>/manifest.json, with
@@ -263,6 +264,11 @@ def make_payload(root, send_all, publish):
         post_id = known.get('id')
         if publish:
             if post_id and known.get('status') == 'draft':
+                # Publishing sends no content: a source edited after its draft was sent would go live as
+                # the old draft. Send it again first (payload without --publish).
+                if known.get('sha256') != it['sha256']:
+                    problems.append(f'{it["file"]}: changed since its draft was sent; send it again (payload without --publish) before publishing')
+                    continue
                 out.append({'file': it['file'], 'post_type': it['post_type'], 'id': post_id,
                             'body': {'status': 'publish'}})
             continue

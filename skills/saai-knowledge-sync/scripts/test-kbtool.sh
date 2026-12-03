@@ -146,6 +146,7 @@ json_is "manifest holds the date" "$S/manifest.json" "d['items']['faq/q1.md']['s
 run payload "$S" "$W/p2.json"
 has "nothing changed, nothing to send" "0 to send (0 new, 0 existing)"
 
+cp "$S/faq/q1.md" "$W/q1.orig"
 printf 'changed answer\n' >>"$S/faq/q1.md"
 run payload "$S" "$W/p3.json"
 has "only the changed file is sent" "1 to send (0 new, 1 existing)"
@@ -155,6 +156,11 @@ json_is "an update sends no status" "$W/p3.json" "'status' in d[0]['body']" 'fal
 run payload "$S" "$W/p4.json" --all
 has "--all sends everything" "3 to send (0 new, 3 existing)"
 
+run payload "$S" "$W/p5x.json" --publish
+status "--publish with a draft changed since it was sent exits 1" 1
+has "--publish names the draft changed since it was sent" "faq/q1.md: changed since its draft was sent"
+if [ -e "$W/p5x.json" ]; then bad "--publish writes nothing when a draft is stale"; else ok "--publish writes nothing when a draft is stale"; fi
+cp "$W/q1.orig" "$S/faq/q1.md"
 run payload "$S" "$W/p5.json" --publish
 has "--publish names the drafts" "3 to send (0 new, 3 existing)"
 json_is "--publish sends only the status" "$W/p5.json" "[i['body'] for i in d][0]" '{"status": "publish"}'
@@ -162,6 +168,7 @@ json_is "--publish items carry no hash" "$W/p5.json" "['sha256' in i for i in d]
 
 printf 'kb/01-a.md|501|publish|-\nfaq/q1.md|502|publish|-\nfaq/q2.md|503|publish|-\n' >"$W/r2.txt"
 run apply "$S" "$W/p5.json" "$W/r2.txt" --date 2026-12-03
+printf 'changed answer\n' >>"$S/faq/q1.md"
 json_is "publishing keeps the stored hash" "$S/manifest.json" "len(d['items']['kb/01-a.md']['sha256'])" '64'
 run payload "$S" "$W/p6.json" --publish
 has "published items are not published again" "0 to send (0 new, 0 existing)"
