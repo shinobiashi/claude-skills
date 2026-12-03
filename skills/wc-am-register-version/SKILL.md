@@ -1,6 +1,6 @@
 ---
 name: wc-am-register-version
-description: WooCommerce API Manager（Kestrel）で販売している自社プラグインの新しい版を、販売サイトの商品に登録するスキル。リリースの zip を商品の編集画面からアップロードし（woocommerce_uploads/ に入れる）、ダウンロードファイルを差し替え、「ライセンス管理」タブのバージョンと最終更新日を変えて、ライセンスを有効にしたサイトへ更新が届くようにする。Claude in Chrome でログイン済みの管理画面を操作し、今の登録の読み取り・バリエーションへの入力・版数の入力・登録後の確認のスニペットを同梱する。「販売サイトに最新版を登録して」「API Manager の商品を更新して」「新しい版を配布できるようにして」「ライセンス管理のバージョンを上げて」「リリースしたのに更新が出ない」「wc4jp-pro.work の商品に zip を登録して」などと言われたら使う。GitHub Release の公開や版数の更新（bump）は release-bump、社内ライセンスの mu-plugin は wc-am-internal-license を使う。
+description: WooCommerce API Manager（Kestrel）で販売している自社プラグインの新しい版を、販売サイトの商品に登録するスキル。リリースの zip を商品の編集画面からアップロードし（woocommerce_uploads/ に入れる）、ダウンロードファイルを差し替え、「ライセンス管理」タブのバージョンと最終更新日を変えて、ライセンスを有効にしたサイトへ更新が届くようにする。Claude in Chrome でログイン済みの管理画面を操作し、今の登録の読み取り・ダウンロードファイルへの入力（可変商品のバリエーション、単純商品）・版数の入力・登録後の確認のスニペットを同梱する。「販売サイトに最新版を登録して」「API Manager の商品を更新して」「新しい版を配布できるようにして」「ライセンス管理のバージョンを上げて」「リリースしたのに更新が出ない」「wc4jp-pro.work の商品に zip を登録して」などと言われたら使う。GitHub Release の公開や版数の更新（bump）は release-bump、社内ライセンスの mu-plugin は wc-am-internal-license を使う。
 ---
 
 # wc-am-register-version — API Manager の商品に新しい版を登録する
@@ -12,13 +12,15 @@ jp4wc-pro では、この登録が抜けたまま 2 つの版（3.4.0・3.5.0）
 
 | ファイル | 役割 |
 |---|---|
-| `scripts/read-product.js` | 今の登録を読む（「ライセンス管理」タブの値、ダウンロードファイル）。何も変えない |
-| `scripts/set-variation-files.js` | バリエーションごとのダウンロードファイルの名前と URL を入力する（保存はしない） |
+| `scripts/read-product.js` | 今の登録を読む（「ライセンス管理」タブの値、保存済みのダウンロードファイル。バリエーションは全件）。何も変えない |
+| `scripts/set-variation-files.js` | 可変商品: バリエーションごとのダウンロードファイルの名前と URL を入力する（保存はしない） |
+| `scripts/set-simple-file.js` | 単純商品: 「一般」タブのダウンロードファイルの名前と URL を入力する（保存はしない） |
 | `scripts/set-version.js` | 親の「ライセンス管理」タブのバージョンと最終更新日を入力する（保存はしない） |
-| `scripts/verify.js` | 保存の後に読み直す（版数、各バリエーションのファイル、zip の URL が外から取れないこと） |
+| `scripts/verify.js` | 保存の後に読み直す（版数、全部のバリエーションか単純商品のファイル、zip の URL が外から取れないこと） |
 
 スニペットは `javascript_tool` にそのまま貼って実行する（先頭が `await` なので、結果が返る）。定数（`VERSION`・`NEW_URL` など）は実行の前に書き換える。
-作りは API Manager 3.9.1・WooCommerce 11.3 の商品編集画面（クラシックの商品エディター）で確かめた。
+可変商品の流れは、API Manager 3.9.1・WooCommerce 11.3 の商品編集画面（クラシックの商品エディター）で確かめた。そのあと足した確認（REST の全ページとルート、パネルに出ているバリエーションの件数）と、単純商品の `set-simple-file.js` は、WooCommerce 11.3 のテンプレートから作った画面と偽の REST で確かめただけで、実際の商品ではまだ使っていない（初めて使うときは、保存する前の結果と、保存した後の `read-product.js` を特によく見る）。
+REST の URL は、ページの `wpApiSettings.root` から作る（サブディレクトリのサイト、別の接頭辞、`?rest_route=` でも動く）。
 
 ## 前提
 
@@ -33,7 +35,7 @@ jp4wc-pro では、この登録が抜けたまま 2 つの版（3.4.0・3.5.0）
 商品の編集画面（`wp-admin/post.php?post=<商品ID>&action=edit`）で `read-product.js` を実行する。見るところ:
 
 - `parent.versionParts` と `lastUpdated`: 今の版。**リリース済みの版と合っているか**（合っていなければ、間の版が登録されていない。利用者に伝える）
-- `downloads`: ファイルがどこに付いているか。可変商品（定期購入の月間・年間など）はバリエーションごとに付く
+- `downloads`: ファイルがどこに付いているか。可変商品（定期購入の月間・年間など）はバリエーションごとに付く（REST のページを全部読むので、件数は `variationsTotal` と同じになる）
 - `extractFromFile` / `changelogFromFile`: zip からメタデータ・changelog を読む設定か（true なら、版数の欄は zip から埋まる。この手順の 4 は不要かもしれないので、画面の説明を読む）
 - バリエーションの「上書き」（`_api_data_is_global_override`）が外れていれば、親の「ライセンス管理」の値が全バリエーションに使われる。バリエーション側の欄は親の値を映しているだけ
 
@@ -58,10 +60,21 @@ jp4wc-pro では、この登録が抜けたまま 2 つの版（3.4.0・3.5.0）
 
 **順番を守る。** 版数を先に上げると、新しい版を案内しながら古い zip を配る時間ができる。
 
-1. `set-variation-files.js` の `NEW_NAME`・`NEW_URL` を書き換えて実行する。各バリエーションの今の行を書き換えるので（行を足さない）、ダウンロードの ID が変わらず、既存のお客様のダウンロード権限がそのまま新しいファイルを指す。
+可変商品:
+
+1. `set-variation-files.js` の `NEW_NAME`・`NEW_URL` を書き換えて実行する。各バリエーションの今の行を書き換えるので（行を足さない）、ダウンロードの ID が変わらず、既存のお客様のダウンロード権限がそのまま新しいファイルを指す。バリエーションがパネルに全部出ていないとき（パネルは 15 件ずつ出す。読み込み中も）は、何も変えずに断る。
 2. バリエーションの「変更を保存」（`button.save-variation-changes`）を押し、数秒待つ。
 3. REST で読み直す（`read-product.js` の `downloads`）。**全部のバリエーションが新しいファイルになっている**ことを確かめる。古いファイルはサーバーに残す（消さない）。
-4. `set-version.js` の `VERSION`・`LAST_UPDATED`（登録する日。サイトのタイムゾーン）を書き換えて実行する。
+
+単純商品:
+
+1. `set-simple-file.js` の `NEW_NAME`・`NEW_URL` を書き換えて実行する。「一般」タブのダウンロードファイルの行を書き換える（行を足さないので、ダウンロードの ID は変わらない。`keepsDownloadId` が true になる）。
+2. 商品の「更新」（`#publish`）を押す。ページが読み込み直される。
+3. `read-product.js` の `downloads` で、新しいファイルになっていることを確かめる。
+
+そのあと（どちらも）:
+
+4. `set-version.js` の `VERSION`・`LAST_UPDATED`（登録する日。サイトのタイムゾーン）を書き換えて実行する。ダウンロードファイルの変更が保存されていなければ断る。
 5. 商品の「更新」（`#publish`）を押す。ページが読み込み直される。
 
 ### 5. 確かめる
@@ -69,7 +82,8 @@ jp4wc-pro では、この登録が抜けたまま 2 つの版（3.4.0・3.5.0）
 `verify.js` の定数を書き換えて実行する。
 
 - `parent.versionIsNew` が true、`lastUpdated` が今日
-- 各バリエーション: `fileIsNew`・`versionIsNew` が true、`overridesParent` が false
+- `allFilesNew` が true（保存済みのファイルを REST で読む。`downloads` の各行の `fileIsNew` が全部 true で、ファイルが 2 つ以上ある行は false になる）
+- 可変商品: `downloads` の各行の `versionIsNew` が true、`overridesParent` が false。`notOnPanel` が 0（0 でなければ、パネルのページを送って、残りのバリエーションの「上書き」を画面で見る）
 - `publicFetch.status` が 403 か 404（ログイン無しで zip の URL を開けない）。**200 なら、有料の zip が外から取れる**ので、すぐ利用者に伝える
 
 できれば、ライセンスを有効にしたテスト用のサイトで、更新が表示され、更新できることを見てもらう。
@@ -85,5 +99,5 @@ jp4wc-pro では、この登録が抜けたまま 2 つの版（3.4.0・3.5.0）
 - `(async () => { … })()` をそのまま実行すると `{}` が返る（Promise が待たれない）。先頭に `await` を付ける。
 - 商品の画面から、未保存の変更を残して別のページへ移ると、ブラウザーの確認ダイアログが出て操作が止まる。変更したら保存してから移る。何も変えていないときに移るのは問題ない。
 - バリエーションごとに版を変える設定（「上書き」が入っている）の商品は、親の欄を変えても届かない。そのバリエーションの欄を画面で変える（このスキルのスニペットは親だけを書く）。
-- zip を商品の画面以外から上げた・`woocommerce_uploads/` の外に置いたときは、`set-variation-files.js` が拒む。上げ直す。
+- `NEW_URL` が、このサイトの `woocommerce_uploads/` の下でないとき（商品の画面以外から上げた、別のサイトの URL を写した）は、`set-variation-files.js`・`set-simple-file.js` が拒む。上げ直す。
 - 保存の操作は画面のボタンで行う。API Manager の欄は商品のメタで、WooCommerce の REST や連携の商品更新では書けないものがある。

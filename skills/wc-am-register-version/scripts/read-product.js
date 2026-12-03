@@ -1,9 +1,12 @@
 // Run with javascript_tool on the product's edit screen (wp-admin/post.php?post=<ID>&action=edit).
 // Reads what is registered now, without changing anything:
 //   - the fields of the licensing tab of the parent (version, last updated, requirements, notices)
-//   - for a variable product, each variation's download and whether it overrides the parent's API data
+//   - the downloads as saved (REST): every variation of a variable product (all pages: WooCommerce
+//     gives at most 100 a page), or the product itself
 // Key-like values are masked. Versions come back split ("3 / 5 / 1"): the tool
-// hides strings like 3.5.1 as if they were tokens.
+// hides strings like 3.5.1 as if they were tokens. The REST URLs are built from the
+// root WordPress gives the page (wpApiSettings.root), so a site in a subfolder, with
+// another REST prefix or with ?rest_route= works as well.
 await (async () => {
 	const mask = ( v ) => ( /^[A-Za-z0-9_-]{24,}$/.test( v ) ? '(masked)' : v );
 	const value = ( el ) => {
@@ -37,25 +40,43 @@ await (async () => {
 	};
 	const productType = value( document.querySelector( '#product-type' ) );
 	const postId = document.querySelector( '#post_ID' ) ? document.querySelector( '#post_ID' ).value : null;
-	const nonce = window.wpApiSettings && window.wpApiSettings.nonce;
+	const api = window.wpApiSettings;
 	const strip = ( url ) => String( url ).split( '?' )[ 0 ].replace( /^https?:\/\//, '' );
-	let downloads = 'no REST nonce on this page';
-	if ( nonce && postId ) {
+	const rest = async ( path, query ) => {
+		const url = new URL( api.root + path, location.href );
+		Object.entries( query || {} ).forEach( ( [ k, v ] ) => url.searchParams.set( k, v ) );
+		const r = await fetch( url, { headers: { 'X-WP-Nonce': api.nonce }, credentials: 'same-origin' } );
+		if ( ! r.ok ) {
+			throw new Error( 'HTTP ' + r.status );
+		}
+		return r;
+	};
+	let downloads = 'no REST root or nonce on this page';
+	let variationsTotal = null;
+	if ( api && api.root && api.nonce && postId ) {
 		const isVariable = !! document.querySelector( '.product_data_tabs a[href="#variable_product_options"]' ) && /variable/.test( document.querySelector( '#product-type' ).value );
-		const url = isVariable ? '/wp-json/wc/v3/products/' + postId + '/variations?per_page=100' : '/wp-json/wc/v3/products/' + postId;
-		const r = await fetch( url, { headers: { 'X-WP-Nonce': nonce }, credentials: 'same-origin' } );
-		if ( r.ok ) {
-			const data = await r.json();
-			downloads = ( Array.isArray( data ) ? data : [ data ] ).map( ( p ) => ( {
+		try {
+			let products = [];
+			if ( isVariable ) {
+				for ( let page = 1, pages = 1; page <= pages; page++ ) {
+					const r = await rest( 'wc/v3/products/' + postId + '/variations', { per_page: 100, page } );
+					pages = Number( r.headers.get( 'X-WP-TotalPages' ) ) || 1;
+					variationsTotal = Number( r.headers.get( 'X-WP-Total' ) );
+					products = products.concat( await r.json() );
+				}
+			} else {
+				products = [ await ( await rest( 'wc/v3/products/' + postId ) ).json() ];
+			}
+			downloads = products.map( ( p ) => ( {
 				id: p.id,
 				attributes: ( p.attributes || [] ).map( ( a ) => a.option ).filter( Boolean ).join( ' / ' ),
 				downloadable: p.downloadable,
 				// One string per file: the tool cuts objects nested this deep.
 				files: ( p.downloads || [] ).map( ( d ) => d.name + ' -> ' + strip( d.file ) ),
 			} ) );
-		} else {
-			downloads = 'HTTP ' + r.status;
+		} catch ( e ) {
+			downloads = String( e.message || e ).slice( 0, 80 );
 		}
 	}
-	return { postId, productType, parent, downloads };
+	return { postId, productType, parent, variationsTotal, downloads };
 })();

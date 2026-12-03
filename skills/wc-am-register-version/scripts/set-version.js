@@ -13,6 +13,9 @@ await (async () => {
 	if ( document.querySelectorAll( '.variation-needs-update' ).length ) {
 		return 'refused: the variations have unsaved changes; save them first and read them back';
 	}
+	if ( window.__wcAmUnsavedDownload ) {
+		return 'refused: the download file (set-simple-file.js) is not saved; click Update (#publish), wait for the reload and read it back first';
+	}
 	document.querySelector( 'ul.product_data_tabs a[href="#licensing_product_data"]' ).click();
 	await new Promise( ( r ) => setTimeout( r, 500 ) );
 	const panel = document.querySelector( '#licensing_product_data' );
