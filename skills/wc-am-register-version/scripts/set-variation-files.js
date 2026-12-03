@@ -4,8 +4,9 @@
 // It saves nothing: click "Save changes" of the variations panel afterwards
 // (button.save-variation-changes), then read the variations back.
 //
-// Set the two constants first. A variation with no row, or with more than one,
-// is left alone and reported: decide by hand what its rows should be.
+// Set the two constants first. A variation with no row, with more than one, or
+// with a row that has no download ID, is left alone and reported: decide by hand
+// what its rows should be.
 // Variable products only (a simple product: set-simple-file.js). Nothing is
 // changed unless every variation is on the panel: WooCommerce shows 15 a page.
 await (async () => {
@@ -47,6 +48,13 @@ await (async () => {
 		}
 		const nameEl = rows[ 0 ].querySelector( 'input[name*="_wc_variation_file_names"]' );
 		const urlEl = rows[ 0 ].querySelector( 'input[name*="_wc_variation_file_urls"]' );
+		// Without its download ID, WooCommerce saves the row as a new download, and the customers' permissions
+		// stay with the old one.
+		const idEl = rows[ 0 ].querySelector( 'input[name*="_wc_variation_file_hashes"]' );
+		if ( ! idEl || ! idEl.value ) {
+			out.push( { id, skipped: 'no download ID' } );
+			continue;
+		}
 		const before = { name: nameEl.value, file: urlEl.value.split( '/' ).pop() };
 		nameEl.value = NEW_NAME;
 		urlEl.value = NEW_URL;

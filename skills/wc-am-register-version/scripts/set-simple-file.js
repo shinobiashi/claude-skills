@@ -7,8 +7,9 @@
 // the page to reload, and read the download back (read-product.js) before
 // set-version.js. set-version.js refuses to run while this change is unsaved.
 //
-// Set the two constants first. A product with no row, or with more than one, is
-// left alone and reported: decide by hand what its rows should be.
+// Set the two constants first. A product with no row, with more than one, or with
+// a row that has no download ID, is left alone and reported: decide by hand what
+// its rows should be.
 await (async () => {
 	const NEW_NAME = 'my-plugin-1.2.3.zip'; // what customers see as the file name
 	const NEW_URL = 'https://example.com/wp-content/uploads/woocommerce_uploads/2019/08/my-plugin-1.2.3-abcdef.zip';
@@ -43,6 +44,11 @@ await (async () => {
 	if ( ! nameEl || ! urlEl ) {
 		return 'the download row has no name or URL field';
 	}
+	// Without its download ID, WooCommerce saves the row as a new download, and the customers' permissions
+	// stay with the old one.
+	if ( ! idEl || ! idEl.value ) {
+		return 'refused: the download row has no download ID (an unsaved row?); nothing was changed';
+	}
 	const before = { name: nameEl.value, file: urlEl.value.split( '/' ).pop() };
 	nameEl.value = NEW_NAME;
 	urlEl.value = NEW_URL;
@@ -50,5 +56,5 @@ await (async () => {
 	window.jQuery( urlEl ).trigger( 'input' ).trigger( 'change' );
 	// Read by set-version.js; gone once the product is saved and the page reloads.
 	window.__wcAmUnsavedDownload = true;
-	return { before, after: { name: nameEl.value, file: urlEl.value.split( '/' ).pop() }, keepsDownloadId: !! ( idEl && idEl.value ) };
+	return { before, after: { name: nameEl.value, file: urlEl.value.split( '/' ).pop() }, keepsDownloadId: idEl.value !== '' };
 })();
