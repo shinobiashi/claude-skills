@@ -7,8 +7,14 @@
 // Step 2 (after file_upload put payload.json into the input): start sending.
 // The loop runs in the page and is not awaited: javascript_tool gives up after
 // 45 seconds, and publishing takes about 2 seconds per post. Poll with
-// read-results.js until done is true. Never start it twice: the second run
-// would create every new post again.
+// read-results.js until done is true. A page sends one payload: step 2 refuses
+// to run again, even after the first run is done, since a second run would
+// create every new post again. To send another payload, save the lines of
+// read-results.js, reload the page and start again from step 1.
+//
+// The endpoints are built from the REST root WordPress gives the page
+// (wpApiSettings.root), so a site in a subfolder, with another REST prefix or
+// without pretty permalinks (?rest_route=) works as well.
 
 // ---- step 1 ----
 (() => {
@@ -28,24 +34,37 @@
 // ---- step 2 ----
 (() => {
 	if ( window.__saaiKb && ! window.__saaiKb.done ) {
-		return 'already running: ' + window.__saaiKb.results.length + ' sent so far';
+		return 'refused: still sending, ' + window.__saaiKb.results.length + ' sent so far; run read-results.js until done is true';
+	}
+	if ( window.__saaiKb ) {
+		return 'refused: a payload was already sent from this page; save the lines of read-results.js, then reload the page and start again from step 1';
 	}
 	const input = document.getElementById( 'saai-kb-payload' );
 	if ( ! input || ! input.files.length ) {
 		return 'no payload file in the input';
 	}
-	const nonce = window.wpApiSettings.nonce;
+	const api = window.wpApiSettings;
+	if ( ! api || ! api.root || ! api.nonce ) {
+		return 'no wpApiSettings (REST root and nonce) on this page: open another wp-admin page, such as the FAQ list';
+	}
 	window.__saaiKb = { done: false, results: [] };
 	( async () => {
-		const items = JSON.parse( await input.files[ 0 ].text() );
+		let items;
+		try {
+			items = JSON.parse( await input.files[ 0 ].text() );
+		} catch ( e ) {
+			window.__saaiKb.results.push( { file: '(the payload file)', error: String( e ).slice( 0, 100 ) } );
+			window.__saaiKb.done = true;
+			return;
+		}
 		window.__saaiKb.total = items.length;
 		for ( const it of items ) {
-			const base = '/wp-json/wp/v2/' + it.post_type;
+			const base = api.root + 'wp/v2/' + it.post_type;
 			try {
 				const r = await fetch( it.id ? base + '/' + it.id : base, {
 					method: 'POST',
 					credentials: 'same-origin',
-					headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': nonce },
+					headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': api.nonce },
 					body: JSON.stringify( it.body ),
 				} );
 				const j = await r.json();

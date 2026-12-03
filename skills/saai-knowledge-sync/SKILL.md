@@ -14,13 +14,13 @@ python3 -I "$K" check   docs/knowledge                      # 原稿の検査（
 python3 -I "$K" payload docs/knowledge payload.json         # 送るもの（新規と、前回から変わったもの）
 python3 -I "$K" payload docs/knowledge payload.json --all   # 全件を送り直す
 python3 -I "$K" payload docs/knowledge payload.json --publish  # 下書きを公開にするだけ
-python3 -I "$K" apply   docs/knowledge results.txt          # サイトが返した ID・状態を manifest.json へ
+python3 -I "$K" apply   docs/knowledge payload.json results.txt  # サイトが返した ID・状態を manifest.json へ
 ```
 
 | ファイル | 役割 |
 |---|---|
 | `scripts/kbtool.py` | 原稿の検査、Markdown → ブロックのマークアップ、送るデータ（payload）の作成、対応表の更新 |
-| `scripts/send-payload.js` | 管理画面のページで動かす。payload を受け取るファイル入力を足し、WordPress の REST API へ 1 件ずつ送る |
+| `scripts/send-payload.js` | 管理画面のページで動かす。payload を受け取るファイル入力を足し、WordPress の REST API へ 1 件ずつ送る（エンドポイントはページの `wpApiSettings.root` から作る） |
 | `scripts/read-results.js` | 送信の進み具合と結果（`file|id|status|same` の行）を読む |
 | `scripts/test-kbtool.sh` | kbtool.py のシナリオテスト（ネットワーク・ブラウザー不要） |
 
@@ -112,13 +112,13 @@ WordPress.com の連携なら `wpcom-content-terms-create`（`taxonomy: saai_cat
 1. Claude in Chrome で、そのサイトの管理画面（たとえば FAQ の一覧）を開く。ログインしていなければ、利用者にログインを頼む（パスワードは入力しない）。
 2. `send-payload.js` の step 1 を `javascript_tool` で実行する（ファイル入力が足される）。
 3. `find` で "knowledge payload file" の入力を探し、`file_upload` で `payload.json` を渡す。
-4. step 2 を実行する（`started` が返る）。**二度実行しない**（新規の項目がもう一度作られる）。
+4. step 2 を実行する（`started` が返る）。1 つのページから送れる payload は 1 つで、送り終えた後でも step 2 は二度目を断る（新規の項目がもう一度作られるため）。別の payload（公開など）を送るときは、結果を保存してからページを読み込み直し、step 1 からやり直す。
 5. `read-results.js` を、`done` が true になるまで間をあけて実行する。下書きの作成は 1 件 2 秒、公開は 1 件 2〜3 秒かかる。
-6. `failed` が空で、`changedByTheSite` が空であることを確かめる。`lines` を `results.txt` に保存し、`apply` で `manifest.json` に書き戻す。
+6. `failed` が空で、`changedByTheSite` が空であることを確かめる。`lines` を `results.txt` に保存し、`apply docs/knowledge payload.json results.txt` で `manifest.json` に書き戻す。`apply` は、ハッシュとスラッグを送った payload から取る（送った後に直した原稿は、次の `payload` でもう一度送られる。`NOTE … changed since the payload was made` と出る）。
 
 ### 4. プレビューで確かめてから公開する
 
-下書きのプレビュー（`/?post_type=saai_kb&p=<ID>&preview=true`）で、サイドバーのツリー、右の目次、リスト・表・コードの見え方を確かめる。公開は、利用者に内容を見てもらってから: `payload --publish` → 手順 3 と同じ送り方 → `apply`。
+下書きのプレビュー（`/?post_type=saai_kb&p=<ID>&preview=true`）で、サイドバーのツリー、右の目次、リスト・表・コードの見え方を確かめる。公開は、利用者に内容を見てもらってから: `payload --publish` → 手順 3 と同じ送り方（ページを読み込み直してから）→ `apply`（公開の payload を渡す）。
 
 ### 5. 公開後に確かめる
 

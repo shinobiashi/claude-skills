@@ -8,9 +8,11 @@
                                               new and changed items (--all: every item), new ones
                                               as drafts; --publish: only {status: publish} for the
                                               items the manifest holds as drafts
-  kbtool.py apply   <dir> <results.txt> [--date YYYY-MM-DD]
-                                              write the IDs, statuses and hashes the site returned
-                                              into <dir>/manifest.json (lines "file|id|status|same")
+  kbtool.py apply   <dir> <payload.json> <results.txt> [--date YYYY-MM-DD]
+                                              write the IDs and statuses the site returned (lines
+                                              "file|id|status|same") into <dir>/manifest.json, with
+                                              the hash and slug of the source as it was sent: the
+                                              ones payload.json holds, not the files as they are now
 
 <dir> holds kb/, faq/ and manifest.json. Markdown subset: paragraphs, ## and ###
 headings, "- " and "1. " lists (one level), ``` fenced code, | tables with a
@@ -282,19 +284,20 @@ def make_payload(root, send_all, publish):
         else:
             # The FAQ list shows the newest first: a smaller order gets a later date.
             body['date'] = (base - timedelta(minutes=it['order'])).strftime('%Y-%m-%dT%H:%M:%S')
-        out.append({'file': it['file'], 'post_type': it['post_type'], 'id': post_id, 'body': body})
+        # The hash of the source as sent: apply records it, so a file edited after the payload
+        # was made still differs from the manifest and is sent again.
+        out.append({'file': it['file'], 'post_type': it['post_type'], 'id': post_id, 'body': body,
+                    'sha256': it['sha256']})
     for file in manifest['items']:
         if file not in {it['file'] for it in items}:
             problems.append(f'{file}: in manifest.json but the file is gone (trash the post on the site, then remove the entry)')
     return out, problems
 
 
-def apply_results(root, results_path, day):
-    items, problems = load(root)
-    if problems:
-        return problems
-    by_file = {it['file']: it for it in items}
+def apply_results(root, payload_path, results_path, day):
     manifest = read_manifest(root)
+    sent = {it['file']: it for it in json.loads(Path(payload_path).read_text(encoding='utf-8'))}
+    problems, notes = [], []
     seen = 0
     for n, line in enumerate(Path(results_path).read_text(encoding='utf-8').splitlines(), 1):
         if not line.strip():
@@ -304,23 +307,34 @@ def apply_results(root, results_path, day):
             problems.append(f'{results_path}:{n}: expected "file|id|status|same": {line}')
             continue
         file, post_id, status, same = parts
-        if file not in by_file:
-            problems.append(f'{results_path}:{n}: no such source file: {file}')
+        item = sent.get(file)
+        if item is None:
+            problems.append(f'{results_path}:{n}: {file} is not in {payload_path} (apply the payload that was sent)')
             continue
         if same == 'false':
             problems.append(f'{file}: the site did not keep the content as sent (post {post_id}); look at it before trusting the manifest')
+            continue
+        if same == 'true' and not re.fullmatch(r'[0-9a-f]{64}', str(item.get('sha256', ''))):
+            problems.append(f'{file}: {payload_path} has no hash for it (make the payload again with this kbtool.py)')
             continue
         entry = manifest['items'].setdefault(file, {})
         if entry.get('id') and entry['id'] != int(post_id):
             problems.append(f'{file}: manifest.json says post {entry["id"]}, the site answered {post_id}')
             continue
-        entry.update({'post_type': by_file[file]['post_type'], 'id': int(post_id), 'slug': by_file[file]['slug'],
-                      'status': status, 'synced': day})
+        entry.update({'post_type': item['post_type'], 'id': int(post_id), 'status': status, 'synced': day})
+        if 'slug' in item['body']:
+            entry['slug'] = item['body']['slug']
         if same == 'true':
-            entry['sha256'] = by_file[file]['sha256']
+            entry['sha256'] = item['sha256']
+            source = Path(root) / file
+            now = hashlib.sha256(source.read_text(encoding='utf-8').encode('utf-8')).hexdigest() if source.is_file() else None
+            if now != item['sha256']:
+                notes.append(f'{file}: changed since the payload was made; the next payload sends it again')
         seen += 1
     if not problems:
         write_manifest(root, manifest)
+        for note in notes:
+            print('NOTE ' + note)
         print(f'{seen} entries written to manifest.json')
     return problems
 
@@ -353,8 +367,8 @@ def main(argv):
             for p in problems:
                 print('PROBLEM ' + p)
             return 1 if problems else 0
-        elif len(args) == 3 and args[0] == 'apply' and not flags:
-            problems = apply_results(args[1], args[2], day)
+        elif len(args) == 4 and args[0] == 'apply' and not flags:
+            problems = apply_results(args[1], args[2], args[3], day)
             for p in problems:
                 print('PROBLEM ' + p)
             return 1 if problems else 0

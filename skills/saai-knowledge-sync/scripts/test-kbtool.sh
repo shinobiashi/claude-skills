@@ -134,9 +134,10 @@ json_is "kb carries menu_order" "$W/p1.json" "[i['body']['menu_order'] for i in 
 json_is "faq dates: a smaller order is later" "$W/p1.json" "[i['body']['date'] for i in d if i['post_type']=='saai_faq']" '["2026-12-01T11:50:00", "2026-12-01T11:40:00"]'
 json_is "categories become term IDs in order" "$W/p1.json" "[i['body']['saai_category'] for i in d if i['file']=='faq/q2.md']" '[[12, 11]]'
 json_is "products become the linked meta" "$W/p1.json" "d[0]['body']['meta']" '{"saai_linked_products": [188]}'
+json_is "every item carries the hash of its source" "$W/p1.json" "[len(i['sha256']) for i in d]" '[64, 64, 64]'
 
 printf 'kb/01-a.md|501|draft|true\nfaq/q1.md|502|draft|true\nfaq/q2.md|503|draft|true\n' >"$W/r1.txt"
-run apply "$S" "$W/r1.txt" --date 2026-12-02
+run apply "$S" "$W/p1.json" "$W/r1.txt" --date 2026-12-02
 status "apply exits 0" 0
 has "apply reports the entries" "3 entries written to manifest.json"
 json_is "manifest holds the IDs" "$S/manifest.json" "sorted(v['id'] for v in d['items'].values())" '[501, 502, 503]'
@@ -157,9 +158,10 @@ has "--all sends everything" "3 to send (0 new, 3 existing)"
 run payload "$S" "$W/p5.json" --publish
 has "--publish names the drafts" "3 to send (0 new, 3 existing)"
 json_is "--publish sends only the status" "$W/p5.json" "[i['body'] for i in d][0]" '{"status": "publish"}'
+json_is "--publish items carry no hash" "$W/p5.json" "['sha256' in i for i in d]" '[false, false, false]'
 
 printf 'kb/01-a.md|501|publish|-\nfaq/q1.md|502|publish|-\nfaq/q2.md|503|publish|-\n' >"$W/r2.txt"
-run apply "$S" "$W/r2.txt" --date 2026-12-03
+run apply "$S" "$W/p5.json" "$W/r2.txt" --date 2026-12-03
 json_is "publishing keeps the stored hash" "$S/manifest.json" "len(d['items']['kb/01-a.md']['sha256'])" '64'
 run payload "$S" "$W/p6.json" --publish
 has "published items are not published again" "0 to send (0 new, 0 existing)"
@@ -169,17 +171,44 @@ has "the changed file is still to send after publishing" "1 to send (0 new, 1 ex
 # Refusals of apply and payload ---------------------------------------------------------------
 
 printf 'faq/q1.md|502|publish|false\n' >"$W/r3.txt"
-run apply "$S" "$W/r3.txt"
+run apply "$S" "$W/p3.json" "$W/r3.txt"
 status "content changed by the site exits 1" 1
 has "content changed by the site is named" "faq/q1.md: the site did not keep the content as sent"
 
 printf 'faq/q1.md|999|publish|true\n' >"$W/r4.txt"
-run apply "$S" "$W/r4.txt"
+run apply "$S" "$W/p3.json" "$W/r4.txt"
 has "a different post ID is refused" "faq/q1.md: manifest.json says post 502, the site answered 999"
 
 printf 'faq/q1.md 502 publish\n' >"$W/r5.txt"
-run apply "$S" "$W/r5.txt"
+run apply "$S" "$W/p3.json" "$W/r5.txt"
 has "a malformed line is refused" 'expected "file|id|status|same"'
+
+printf 'kb/01-a.md|501|publish|-\n' >"$W/r6.txt"
+run apply "$S" "$W/p3.json" "$W/r6.txt"
+status "a result for a file not in the payload exits 1" 1
+has "a result for a file not in the payload is refused" "kb/01-a.md is not in $W/p3.json"
+
+python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); [i.pop('sha256') for i in d]; json.dump(d, open(sys.argv[2], 'w'))" "$W/p3.json" "$W/p3-old.json"
+printf 'faq/q1.md|502|publish|true\n' >"$W/r7.txt"
+run apply "$S" "$W/p3-old.json" "$W/r7.txt"
+has "a payload without hashes is refused" "faq/q1.md: $W/p3-old.json has no hash for it"
+
+# A source edited after the payload was made ----------------------------------------------------
+
+E="$W/edited"
+source_file "$E" faq q1 faq-q1 10 cat-b 'first answer'
+manifest "$E"
+run payload "$E" "$W/e1.json"
+SENT="$(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))[0]['sha256'])" "$W/e1.json")"
+python3 -I -c "import sys; p=sys.argv[1]; t=open(p, encoding='utf-8').read(); open(p, 'w', encoding='utf-8').write(t.replace('slug: faq-q1', 'slug: faq-q1-renamed') + 'edited after the payload\n')" "$E/faq/q1.md"
+printf 'faq/q1.md|601|draft|true\n' >"$W/e1.txt"
+run apply "$E" "$W/e1.json" "$W/e1.txt" --date 2026-12-04
+status "apply after an edit exits 0" 0
+has "apply says the file changed since the payload" "NOTE faq/q1.md: changed since the payload was made"
+json_is "the manifest holds the hash that was sent" "$E/manifest.json" "d['items']['faq/q1.md']['sha256']" "\"$SENT\""
+json_is "the manifest holds the slug that was sent" "$E/manifest.json" "d['items']['faq/q1.md']['slug']" '"faq-q1"'
+run payload "$E" "$W/e2.json"
+has "the edited file is sent again" "1 to send (0 new, 1 existing)"
 
 source_file "$S" faq q3 faq-q3 30 cat-unknown 'third answer'
 run payload "$S" "$W/p8.json"
@@ -214,8 +243,10 @@ status "missing folder exits 1" 1
 
 run
 status "missing argument is a usage error" 2
-run apply "$S" "$W/r1.txt" --date tomorrow
+run apply "$S" "$W/p1.json" "$W/r1.txt" --date tomorrow
 status "a bad --date is a usage error" 2
+run apply "$S" "$W/r1.txt"
+status "apply without the payload is a usage error" 2
 
 echo ""
 echo "passed: $PASS  failed: $FAIL"
