@@ -84,7 +84,7 @@ REST の URL は、ページの `wpApiSettings.root` から作る（サブディ
 - `parent.versionIsNew` が true、`lastUpdated` が今日
 - `allFilesNew` が true（保存済みのファイルを REST で読む。`downloads` の各行の `fileIsNew` が全部 true で、ファイルが 2 つ以上ある行は false になる）
 - 可変商品: `downloads` の各行の `versionIsNew` が true、`overridesParent` が false。`notOnPanel` が 0（0 でなければ、パネルのページを送って、残りのバリエーションの「上書き」を画面で見る）
-- `publicFetch.status` が 403 か 404（ログイン無しで zip の URL を開けない）。**200 なら、有料の zip が外から取れる**ので、すぐ利用者に伝える
+- `publicFetch.public` が false（`status` が 403 か 404。ログイン無しの GET で zip を取れない）。**true（200・206）なら、有料の zip が外から取れる**ので、すぐ利用者に伝える。`error` が返ったときも確かめられていないので伝える
 
 できれば、ライセンスを有効にしたテスト用のサイトで、更新が表示され、更新できることを見てもらう。
 

@@ -20,7 +20,7 @@
   jp4wc-pro のナレッジ 9 本・FAQ 28 本を wc4jp-pro.work に登録したときの手順から作った（2026-12-02）。
 - `wc-am-register-version`: 新規。WooCommerce API Manager の商品に新しい版を登録する。zip は商品の画面のファイル選択から上げ（`woocommerce_uploads/` に入る。メディアライブラリに置くと URL から誰でも取れる）、
   ダウンロードファイルを先に差し替えて読み直し、最後に「ライセンス管理」タブのバージョンと最終更新日を変える（逆の順だと、新しい版を案内して古い zip を配る）。
-  `scripts/read-product.js`（今の登録を読む）・`set-variation-files.js`（可変商品）・`set-simple-file.js`（単純商品）・`set-version.js`（入力だけ。保存は画面のボタン）・`verify.js`（保存後の読み直しと、zip の URL が外から取れないことの確認）。
+  `scripts/read-product.js`（今の登録を読む）・`set-variation-files.js`（可変商品）・`set-simple-file.js`（単純商品）・`set-version.js`（入力だけ。保存は画面のボタン）・`verify.js`（保存後の読み直しと、zip の URL が外から取れないことの確認。ログイン無しの GET で先頭の 1 バイトを取りにいく）。
   読み取りの 2 本は API Manager 3.9.1 の実際の商品画面で動かした。入力の 2 本（バリエーションと版数）は、同じ日に手で実行した操作を写したもので、ファイルのままでは実行していない。
   REST はページの `wpApiSettings.root` から URL を作り、バリエーションは全ページを読む（100 件ずつ）。入力は、パネルに全部のバリエーションが出ていないとき（15 件ずつ出る）と、
   `NEW_URL` がこのサイトの `woocommerce_uploads/` の下でないときに、何も変えずに断る。ダウンロード ID の無い行は書き換えない（新しいダウンロードとして保存され、お客様の権限が古いファイルに残るため）。`verify.js` は保存済みのファイルを REST で全件確かめる（単純商品も）。

@@ -7,8 +7,9 @@
 //   - for each variation on the panel: whether it overrides the parent's API data
 //     and the version its licensing fields show. The panel shows 15 variations a
 //     page: notOnPanel counts the ones whose licensing fields were not checked
-//   - the status of the zip's URL without the login (403 or 404 is right: the
-//     file must not be fetched by its URL)
+//   - the status of the zip's URL without the login, by a GET of its first byte (a
+//     server can answer HEAD and GET differently). public must be false: 403 or 404
+//     is right, any 2xx means the paid file can be fetched by its URL
 //
 // Set the two constants first.
 await (async () => {
@@ -77,8 +78,13 @@ await (async () => {
 			downloads = String( e.message || e ).slice( 0, 80 );
 		}
 	}
-	const publicFetch = await fetch( NEW_URL, { method: 'HEAD', credentials: 'omit' } )
-		.then( ( r ) => ( { status: r.status, type: r.headers.get( 'content-type' ) } ) )
+	const publicFetch = await fetch( NEW_URL, { method: 'GET', headers: { Range: 'bytes=0-0' }, credentials: 'omit', cache: 'no-store' } )
+		.then( ( r ) => {
+			if ( r.body ) {
+				r.body.cancel();
+			}
+			return { status: r.status, public: r.ok, type: r.headers.get( 'content-type' ) };
+		} )
 		.catch( ( e ) => ( { error: String( e ).slice( 0, 80 ) } ) );
 	return { parent, allFilesNew, downloads, notOnPanel, publicFetch };
 })();
