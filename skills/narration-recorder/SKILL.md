@@ -36,7 +36,7 @@ description: 解説動画・チュートリアル動画のナレーションを�
   > The product page shows what this purchase will earn.
   ```
 
-- **JSON**: `[{ "id": "S00", "text": "…", "group": "導入" }, …]`（`group` は無くてもよい。`id` は英数字と `-` `_`）。
+- **JSON**: `[{ "id": "S00", "text": "…", "group": "導入" }, …]`（`group` は無くてもよい。`id` は英数字と `-` `_` で、大文字と小文字だけが違う `id` は使えない。Mac のディスクでは同じファイルになるため）。読む文が 1 つも無い台本では、ページを起動しない。
   グループを指定するとき（`lines`・`check`・`retrim`・`join` の `<グループ>`、`--start`）は、台本に書いたとおりの名前を渡す
   （`"group": "2"` なら `2`）。Markdown のグループ `02` は `2` でも選べる
 

@@ -111,6 +111,14 @@
     if (!res.ok) throw new Error(next.error || res.statusText);
     data = next;
     const lines = data.lines;
+    if (!lines.length) {
+      // The script was changed to hold no narration lines while the page was open (the server refuses one at start).
+      $('list').innerHTML = '';
+      $('text').textContent = '';
+      $('take').hidden = true;
+      setStatus('台本に読む文がありません。台本を直して、ページを読み込み直してください。', true);
+      return;
+    }
     const fresh = (l) => l.recorded && !l.stale;
     $('title').textContent = '（' + data.title + '）';
     $('count').textContent = lines.filter(fresh).length + ' / ' + lines.length + ' 文';
@@ -176,7 +184,7 @@
     $('position').textContent = (index + 1) + ' / ' + data.lines.length;
     $('groupTitle').textContent = l.groupTitle || '';
     $('text').textContent = l.text;
-    $('text').lang = data.unit === 'chars' ? 'ja' : 'en';
+    $('text').lang = l.unit === 'chars' ? 'ja' : 'en';
     $('staleNote').hidden = !l.stale;
     $('hint').textContent = l.recorded && !l.stale ? '' : '読む長さの目安は約 ' + l.projected.toFixed(1) + ' 秒です（' + (data.measured ? 'これまでの録音の速さから' : '仮の速さから') + '）。';
     $('play').disabled = !l.recorded;
@@ -233,6 +241,7 @@
       node.connect(mute);
       mute.connect(ctx.destination);
       recording = { stream, ctx, node, source, chunks, started: performance.now(), id: data.lines[index].id, text: data.lines[index].text };
+      $('play').disabled = true; // the take played through the speakers would be recorded
       $('rec').textContent = '■ 録音を止める';
       $('rec').classList.add('on');
       setStatus('録音中です（' + (track && track.label ? track.label : 'マイク') + '）。読み終えたらスペースキーか、ボタンで止めてください。');
@@ -265,6 +274,7 @@
     const r = recording;
     recording = null;
     busy = true;
+    $('play').disabled = !data.lines[index].recorded;
     r.node.disconnect();
     r.source.disconnect();
     r.stream.getTracks().forEach((t) => t.stop());
@@ -328,11 +338,19 @@
   // Level test: listens to the chosen microphone without saving anything, so the bar shows whether
   // the voice is coming in. It stops by itself after 30 seconds.
   let monitor = null;
+  // Counts the starts and stops: a start still waiting for the microphone when another start or a stop
+  // comes (a second click, a recording) closes the stream it gets instead of installing it.
+  let monitorTurn = 0;
   async function startMonitor() {
     stopMonitor();
+    const turn = monitorTurn;
     try {
       const chosen = $('mic').value;
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(chosen ? { deviceId: { exact: chosen } } : {}), channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      if (turn !== monitorTurn) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       const ctx = new AudioContext();
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
@@ -357,6 +375,7 @@
     }
   }
   function stopMonitor() {
+    monitorTurn += 1;
     if (!monitor) return;
     cancelAnimationFrame(monitor.raf);
     clearTimeout(monitor.timer);
@@ -391,7 +410,9 @@
   }
 
   $('rec').addEventListener('click', toggle);
-  $('play').addEventListener('click', () => { const a = $('audio'); a.currentTime = 0; a.play(); });
+  $('play').addEventListener('click', () => { if (recording || busy) return; const a = $('audio'); a.currentTime = 0; a.play(); });
+  // The player's own controls too: nothing plays while a take is being recorded.
+  $('audio').addEventListener('play', () => { if (recording) $('audio').pause(); });
   $('prev').addEventListener('click', () => go(index - 1));
   $('next').addEventListener('click', () => go(index + 1));
   document.addEventListener('keydown', (e) => {

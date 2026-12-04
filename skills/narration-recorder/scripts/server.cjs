@@ -41,7 +41,11 @@ if (!SCRIPT || !DIR) {
   console.error('Usage: node server.cjs <script> <takes dir> [--port 8760] [--title T] [--target S] [--limit S] [--start G] [--gap 0.15] [--no-open]');
   process.exit(2);
 }
-takes.readLines(SCRIPT); // Fail now, not on the first page load, if the script cannot be read.
+// Fail now, not on the first page load, if the script cannot be read or holds nothing to read.
+if (!takes.readLines(SCRIPT).length) {
+  console.error('No narration lines in ' + SCRIPT + ' (Markdown: "> " lines under "## 1. Heading"; JSON: [{ "id", "text" }])');
+  process.exit(2);
+}
 fs.mkdirSync(DIR, { recursive: true });
 
 function state() {
@@ -53,7 +57,7 @@ function state() {
   return {
     title: TITLE || path.basename(SCRIPT), folder: DIR, unit: s.unit, measured: s.measured, perMinute: s.perMinute,
     total: s.total, target: TARGET, limit: LIMIT, start: startKey,
-    lines: s.rows.map((r) => ({ id: r.id, group: r.group, groupTitle: r.groupTitle, text: r.text, count: r.count, recorded: r.recorded, stale: r.stale, length: r.length, projected: r.projected, version: r.version })),
+    lines: s.rows.map((r) => ({ id: r.id, group: r.group, groupTitle: r.groupTitle, text: r.text, unit: r.unit, count: r.count, recorded: r.recorded, stale: r.stale, length: r.length, projected: r.projected, version: r.version })),
   };
 }
 

@@ -76,9 +76,13 @@ function readLines(file, group) {
   for (const l of lines) {
     if (!/^[A-Za-z0-9_-]+$/.test(l.id)) throw new Error('Line id "' + l.id + '" in ' + file + ' may only hold letters, digits, "-" and "_"');
   }
-  const ids = lines.map((l) => l.id);
-  const twice = ids.find((id, i) => ids.indexOf(id) !== i);
-  if (twice) throw new Error('Line id "' + twice + '" appears twice in ' + file);
+  // Ids name files, and a disk that ignores case (as macOS's usually does) takes A1 and a1 for one file.
+  const ids = lines.map((l) => l.id.toLowerCase());
+  const at = ids.findIndex((id, i) => ids.indexOf(id) !== i);
+  if (at >= 0) {
+    const first = lines[ids.indexOf(ids[at])].id;
+    throw new Error(first === lines[at].id ? 'Line id "' + first + '" appears twice in ' + file : 'Line ids "' + first + '" and "' + lines[at].id + '" in ' + file + ' differ only in case: on most Mac disks they would share one file');
+  }
   if (group === undefined || group === null || group === '') return lines;
   const key = resolveGroup(lines, group);
   if (key === null) throw new Error('No narration lines for group ' + group + ' in ' + file);
@@ -224,17 +228,35 @@ function saveTake(dir, line, upload) {
   // Only a take with no voice found in it (or too little) is kept as recorded.
   const voiceFound = cut.found && cut.length >= 0.3;
   const rawLength = audioLength(fresh);
-  fs.renameSync(fresh, raw);
-  const use = voiceFound ? trimmed : raw;
+  // Every new file is written next to its place before anything is replaced, so that a full disk or a
+  // folder that cannot be written changes nothing. What is left are renames within the takes folder.
+  const textFile = path.join(dir, line.id + '.txt');
+  const staged = target + '.new';
+  const stagedText = textFile + '.new';
+  try {
+    fs.copyFileSync(voiceFound ? trimmed : fresh, staged);
+    fs.writeFileSync(stagedText, line.text);
+  } catch (e) {
+    for (const f of [fresh, trimmed, staged, stagedText]) fs.rmSync(f, { force: true });
+    throw e;
+  }
+  let archived = null;
   if (fs.existsSync(target)) {
     // Two takes replaced within the same second must not share a name: the second rename would overwrite the first.
-    let archived = path.join(dir, 'old', line.id + '-' + stamp + '.wav');
+    archived = path.join(dir, 'old', line.id + '-' + stamp + '.wav');
     for (let n = 2; fs.existsSync(archived); n++) archived = path.join(dir, 'old', line.id + '-' + stamp + '-' + n + '.wav');
     fs.renameSync(target, archived);
   }
-  fs.copyFileSync(use, target);
+  try {
+    fs.renameSync(staged, target);
+  } catch (e) {
+    if (archived) fs.renameSync(archived, target); // The take that was there goes back.
+    for (const f of [fresh, trimmed, staged, stagedText]) fs.rmSync(f, { force: true });
+    throw e;
+  }
+  fs.renameSync(stagedText, textFile);
+  fs.renameSync(fresh, raw);
   fs.rmSync(trimmed, { force: true });
-  fs.writeFileSync(path.join(dir, line.id + '.txt'), line.text);
   return { id: line.id, length: round(audioLength(target)), rawLength: round(rawLength), voiceFound };
 }
 

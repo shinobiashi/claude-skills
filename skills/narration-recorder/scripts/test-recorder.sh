@@ -129,6 +129,27 @@ check "three narration lines, the quoted note left out" test "$(field "$LINES_JS
 check "a group can be picked by its number" test "$(node "$SRC/takes.cjs" lines "$WORK/script.md" 2 | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.parse(s).length))')" = "1"
 printf '[{"id":"S00","text":"こんにちは。"},{"id":"S00","text":"もう一度。"}]' >"$WORK/twice.json"
 if node "$SRC/takes.cjs" lines "$WORK/twice.json" >/dev/null 2>&1; then fail "a line id used twice is refused"; else ok "a line id used twice is refused"; fi
+# A1 and a1 are one file on a disk that ignores case (as most Mac disks do).
+printf '[{"id":"A1","text":"One."},{"id":"a1","text":"Two."}]' >"$WORK/case.json"
+node "$SRC/takes.cjs" lines "$WORK/case.json" >"$WORK/case.txt" 2>&1
+check "line ids that differ only in case are refused" test "$?" != "0"
+check "the refusal names both ids" grep -q '"A1" and "a1"' "$WORK/case.txt"
+# A script with nothing to read: the server does not start a page that cannot show a line.
+printf '[]' >"$WORK/empty.json"
+node "$SRC/server.cjs" "$WORK/empty.json" "$WORK/empty-takes" --port "$((PORT + 4))" --no-open >"$WORK/empty.log" 2>&1 &
+EMPTY_PID=$!
+for _ in $(seq 1 30); do
+	if ! kill -0 "$EMPTY_PID" 2>/dev/null; then break; fi
+	sleep 0.1
+done
+if kill -0 "$EMPTY_PID" 2>/dev/null; then
+	kill "$EMPTY_PID" 2>/dev/null
+	fail "the server refuses a script with no narration lines"
+else
+	wait "$EMPTY_PID"
+	check "the server refuses a script with no narration lines" test "$?" = "2"
+fi
+check "the refusal says there is nothing to read" grep -q 'No narration lines' "$WORK/empty.log"
 
 echo "server"
 node "$SRC/server.cjs" "$WORK/script.md" "$WORK/takes" --port "$PORT" --target 60 --limit 90 --start 2 --no-open >"$WORK/server.log" 2>&1 &
@@ -363,6 +384,24 @@ check "no scratch file is left" test "$(find "$WORK/fail/raw" \( -name '*.new.wa
 ffmpeg -hide_banner -loglevel error -y -f lavfi -i "anoisesrc=color=white:amplitude=0.0005:duration=1.5" -ar 44100 -ac 1 "$WORK/silence.wav"
 check "a take with no voice in it is still saved as recorded" test "$(save_take "$WORK/silence.wav")" = "saved as recorded"
 check "the take with no voice is the whole recording" near "$(seconds "$WORK/fail/F1.wav")" 1.5 0.05
+
+echo "a takes folder that cannot be written"
+# The new take is written next to its place before anything is replaced: a folder that refuses the write
+# (as a full disk would) leaves the take, raw/ and old/ as they were.
+WORK_FAIL="$WORK/fail"
+F1_BEFORE="$(cksum <"$WORK_FAIL/F1.wav")"
+F1_RAW_BEFORE="$(cksum <"$WORK_FAIL/raw/F1.wav")"
+F1_TEXT_BEFORE="$(cksum <"$WORK_FAIL/F1.txt")"
+OLD_BEFORE="$(find "$WORK_FAIL/old" -type f | wc -l | tr -d ' ')"
+chmod 555 "$WORK_FAIL"
+check "a take that cannot be written is refused" test "$(save_take "$WORK/a.wav")" = "refused"
+chmod 755 "$WORK_FAIL"
+check "the take is left as it was" test "$(cksum <"$WORK_FAIL/F1.wav")" = "$F1_BEFORE"
+check "the raw take is left as it was" test "$(cksum <"$WORK_FAIL/raw/F1.wav")" = "$F1_RAW_BEFORE"
+check "the text is left as it was" test "$(cksum <"$WORK_FAIL/F1.txt")" = "$F1_TEXT_BEFORE"
+check "nothing more goes to old/" test "$(find "$WORK_FAIL/old" -type f | wc -l | tr -d ' ')" = "$OLD_BEFORE"
+check "no staged or scratch file is left" test "$(find "$WORK_FAIL" \( -name '*.new' -o -name '*.new.wav' -o -name '*.trimmed.wav' \) | wc -l | tr -d ' ')" = "0"
+check "the folder takes a take again once it can be written" test "$(save_take "$WORK/a.wav")" = "saved"
 
 echo
 echo "$PASS passed, $FAIL failed"
