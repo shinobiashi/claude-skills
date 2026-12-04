@@ -187,6 +187,12 @@ bash install.sh --check      # 配置済みコピーとの差分を検出（変�
 |---|---|
 | [`md-to-docx-manual`](skills/md-to-docx-manual/SKILL.md) | 複数の Markdown ファイルを、画像を埋め込んだまま1つの docx にまとめるスキル。生成した docx は Google ドライブにアップロードするとそのまま Goo… |
 
+### 動画制作
+
+| スキル | 用途 |
+|---|---|
+| [`narration-recorder`](skills/narration-recorder/SKILL.md) | 解説動画のナレーションを、台本の 1 文ずつブラウザーで録音する。この Mac の中だけで動く録音用ページ（スペースキーで録音、聞き直し、録り直し、全体の長さの見込み）、キーを押した音と前後の無音の切り落とし、テイクの点検（欠け・途切れ・音割れ・声の大きさや速さの外れ値）、場面ごとの結合と 1 文ごとの秒数（画面収録をナレーションの長さに合わせるためのもの） |
+
 ## 動作確認済み環境（2026-09-09）
 
 WordPress 7.1 / WooCommerce 11.1.0 / PHP 8.3 / @wordpress/scripts 34 / WPCS 3.4.1 + PHPCS 3.13 / PHPUnit 9.6（WP テストスイート）/ Action Scheduler 4.1 / qit-cli 1.3.1 / Plugin Check 2.1.0
