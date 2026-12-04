@@ -9,11 +9,13 @@
 - テストを足したら、修正前のスクリプトで落ちることも確かめる。テストの多くは対象スクリプトのパスを引数に取る（`bash test-x.sh <旧版のパス>`）。旧版はスキルのディレクトリごと取り出す（`git archive <commit> skills/<name> | tar -x -C <一時ディレクトリ>`）。`git show` で 1 ファイルだけ書き出すと実行ビットが落ち、`generate.py` が読む `../templates` のような隣のディレクトリも無いので、旧版が落ちても、テストが捕まえたのか環境の欠けなのか見分けられない
 - ミューテーション検証（review-loop の `mutate-check.sh`）は `--failure-line '^  FAIL - '` を付ける（`test-*.sh` は失敗を `  FAIL - <名前>` で出す）。何個もまとめて試す `mutate-batch.py` では、JSON のトップに `"failure_line": "^  FAIL - "` を書けば全件に効く
 - WordPress に依存する PHP（`wp eval-file` で動かすもの）は `php -l` で済ませず、偽の `$wpdb` と WP / WP-CLI のスタブで実際に動かすテストを書く（見本: `wc-studio-prod-copy/scripts/test-anonymize.sh`・`test-inventory.sh`。PR #5 では洗い出しの追加分が 1 ラウンドの間、一度も実行されていなかった）
+- ブラウザーで動くもの（録音用ページ、`javascript_tool` に貼るスニペット）は、Playwright（`~/Dev/Japanized-for-WooCommerce/node_modules/playwright`）の Chromium で動かす。マイクは `--use-fake-device-for-media-stream`、管理画面は `~/Studio/*/wp-content/plugins/woocommerce/` の実際のテンプレートのマークアップで作り、REST は `page.route` の偽物にする。スクリプトは scratchpad に置く（PR #16・#18）
 
 ## PR とレビュー
 - コミットは `<type>(<skill>): ...`（例: `fix(dev-cycle): ...`）。変更は `CHANGELOG.md` の `[Unreleased]` に、新しいスキルは `README.md` の一覧にも足す
 - `docs/` は無い。dev-cycle・review-loop の記録（`R*.md`・`G*.md`）は既定の `.git/dev-cycle/<ブランチ>/` に置き（コミットしない）、要約を PR 本文とラウンドのコメントに書く
 - CI が無いので、dev-cycle の CI 待ち（`--wait-ci`・`--ci-only`）は使わない（`CI=none` で止まる）
+- マージしたスキルは、post-merge で `bash install.sh <name>` を実行して配置する（レビュー中は配置しない）。`install.sh` は自分のディレクトリの `skills/` を配置するので、`main` の作業ツリーが別の PR のブランチにいるときは、マージした内容と同じツリーの worktree の `install.sh` を使う
 - Codex は push では自動レビューしない（`request-gate-review.sh --request-codex`）。Copilot は PR を作った時点で依頼済みになる（PR #2）
 - `main` の作業ツリーには、別のスキルの未コミットの作業が残っていることが多い。PR のブランチの作業は一時ディレクトリの worktree（`git worktree add`）で行い、`main` には触れない。`main` を pull するときは stash して戻す
 - `main` の未コミットの作業そのものを worktree へ複製して PR にしたときは、`main` に残るのはレビュー前のコピーなので stash して戻さない（戻すと pull した版とぶつかるか、レビュー前の版に戻る）。マージ後の pull の前に、コピーがブランチの最初のコミットと同じこと（`git hash-object <path>` と `git rev-parse <commit>:<path>`）を確かめてから捨てる
