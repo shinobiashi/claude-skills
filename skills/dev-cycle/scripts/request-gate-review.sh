@@ -99,6 +99,25 @@
 #   head, and so does a PR that never catches up: the push then went
 #   somewhere the PR does not follow, and the PR's head is what CI and the
 #   bots see. Said on stderr.
+# - A probe can fail (jp4wc-pro PR #98 G1, 2026-11-22: four jq `Invalid
+#   numeric literal` in a row after the machine slept past the deadline).
+#   Every failure used to read as 0, and the settle wait took that for "no
+#   response": a round whose bots had both answered ended as a timeout. A
+#   response once seen is now kept, and each caller decides what a failure
+#   (probe_raw prints F) means where it is:
+#   * the pending list read before the request is unknown, not "absent": an
+#     absent-to-present change is what confirms a request, and a leftover
+#     request would pass as this one. When nothing else confirms, the list
+#     is read again: Copilot listed → waited on, as when it was already
+#     pending; not listed → exit 2.
+#   * the confirmation looks and the response wait keep looking: a failure
+#     is "nothing this time". But when the last look before giving up (exit
+#     2, a timeout, the end of the settle wait) had a failed probe, stderr
+#     says what it may have hidden: a registered request, a response,
+#     Copilot's second review. Exit status and status lines do not change.
+#   * a probe that answers counts every review up to then, so failures are
+#     counted only since the last probe that answered (PR #6 counted them
+#     all, and warned of a second review it had in fact seen).
 #
 # Usage:
 #   request-gate-review.sh <PR> [--copilot-only|--codex-only] [--request-codex]
@@ -162,7 +181,10 @@
 #      --timeout (default 900s). Not "no findings": rerun with --wait-only
 #      later, or proceed and re-check with fix-copilot-review afterwards
 #   2  a request could not be made or never registered: Copilot confirmed
-#      through neither method (request it in the UI, then --wait-only), or
+#      through neither method (request it in the UI, then --wait-only; when
+#      stderr says "could not be confirmed", a probe failed, so first look
+#      at the PR: Copilot awaiting review, or a review of the head
+#      submitted at or after T, means only --wait-only), or
 #      the "@codex review" comment could not be posted. Returned within a
 #      few minutes when nothing else is waited on; when the other bot is
 #      waited on, that wait runs first and the status lines say which bot
@@ -242,9 +264,8 @@ if [ "$want_copilot" -eq 0 ] && [ "$want_codex" -eq 0 ]; then
 	exit 64
 fi
 
-# Every probe below pipes through jq; without it each probe would quietly
-# count as 0 and both request methods would look unregistered. Fail before
-# asking anything.
+# Every probe below pipes through jq; without it every probe would fail and
+# both request methods would look unconfirmed. Fail before asking anything.
 command -v jq >/dev/null 2>&1 || {
 	echo "request-gate-review: jq is required but was not found on PATH" >&2
 	exit 69
@@ -475,27 +496,23 @@ CODEX_SUMMARY_MARK='<!-- codex-pull-request-review-summary -->'
 # Array pages (timeline, reviews, comments) are flattened into one list of
 # items; object pages (`requested_reviewers` returns `{users, teams}`) are
 # kept whole, so the expression sees `.[]` as either one item or one page
-# object. Prints F after reporting a transient failure, so a single bad
-# request never aborts the poll and a caller that must tell a failure from
-# "none yet" can (the settle wait below); probe_count reads F as 0.
+# object. Prints F instead of a number after reporting a transient failure,
+# so a single bad request never aborts the poll and each caller decides what
+# a failure means (see the header). F never goes to `-ge` or arithmetic.
+# A number counts only when the pipeline also succeeded: on an HTTP error gh
+# exits non-zero but still prints the JSON error body on stdout, which the
+# expression can reduce to a valid-looking 0 (only gh's stderr line, merged
+# in, happens to garble it today).
 probe_raw() {
-	local out rc=0
+	local out rc=0 bad=0
 	out="$(gh api --paginate "$1" 2>&1 | jq -s "[.[] | if type == \"array\" then .[] else . end] | $2" 2>&1)" || rc=$?
-	case "$out" in
-		''|*[!0-9]*)
-			echo "request-gate-review: probe failed (exit $rc): $out" >&2
-			echo F
-			return 0
-			;;
-	esac
+	case "$out" in ''|*[!0-9]*) bad=1 ;; esac
+	if [ "$rc" -ne 0 ] || [ "$bad" -eq 1 ]; then
+		echo "request-gate-review: probe failed (exit $rc): $out" >&2
+		echo F
+		return 0
+	fi
 	printf '%s' "$out"
-}
-
-probe_count() {
-	local n
-	n="$(probe_raw "$@")"
-	[ "$n" = F ] && n=0
-	printf '%s' "$n"
 }
 
 # `<status>@<commit>` from Codex's summary comment, read off its table row
@@ -532,73 +549,99 @@ codex_running_minutes() {
 }
 
 # 1 while the GraphQL `reviewRequests` (what the web UI shows as pending
-# reviewers) lists Copilot, else 0. Same failure handling as probe_count.
+# reviewers) lists Copilot, else 0; F when it could not be read, as
+# probe_raw.
 copilot_pending_graphql() {
-	local out rc=0
+	local out rc=0 bad=0
 	out="$(gh api graphql \
 		-f query='query($o: String!, $r: String!, $n: Int!) { repository(owner: $o, name: $r) { pullRequest(number: $n) { reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on Bot { login } ... on User { login } ... on Team { slug } } } } } } }' \
 		-f o="$owner" -f r="$repo" -F n="$pr" 2>&1 \
 		| jq "[.data.repository.pullRequest.reviewRequests.nodes[]?.requestedReviewer // {} | select($COPILOT)] | length" 2>&1)" || rc=$?
-	case "$out" in
-		''|*[!0-9]*)
-			echo "request-gate-review: GraphQL probe failed (exit $rc): $out" >&2
-			echo 0
-			return 0
-			;;
-	esac
+	# As in probe_raw: an error response (exit 1, `errors` and a null `data`)
+	# reduces to 0 as well.
+	case "$out" in ''|*[!0-9]*) bad=1 ;; esac
+	if [ "$rc" -ne 0 ] || [ "$bad" -eq 1 ]; then
+		echo "request-gate-review: GraphQL probe failed (exit $rc): $out" >&2
+		echo F
+		return 0
+	fi
 	printf '%s' "$out"
 }
 
-# 1 while Copilot is a pending reviewer of the PR, else 0. Asked of both
-# the GraphQL and the REST pending list, so a lag or a bot-shaped gap in
-# one of them does not hide a registration.
+# 1 while Copilot is a pending reviewer of the PR, 0 when both lists say it
+# is not, F when neither lists it and at least one could not be read (that
+# one may be the list that shows it). Asked of both the GraphQL and the
+# REST pending list, so a lag or a bot-shaped gap in one of them does not
+# hide a registration.
 copilot_pending() {
 	local g r
 	g="$(copilot_pending_graphql)"
-	r="$(probe_count "repos/$slug/pulls/$pr/requested_reviewers" "[.[].users[]? | select($COPILOT)] | length")"
-	if [ "$g" -ge 1 ] || [ "$r" -ge 1 ]; then
+	r="$(probe_raw "repos/$slug/pulls/$pr/requested_reviewers" "[.[].users[]? | select($COPILOT)] | length")"
+	if { [ "$g" != F ] && [ "$g" -ge 1 ]; } || { [ "$r" != F ] && [ "$r" -ge 1 ]; }; then
 		echo 1
+	elif [ "$g" = F ] || [ "$r" = F ]; then
+		echo F
 	else
 		echo 0
 	fi
 }
 
 # Prints the evidence source showing Copilot's request registered, or
-# nothing (return 1). $1 is whether Copilot was already pending before this
-# run's attempts: the pending list only reports the current state, so it
-# proves a registration only on an absent-to-present transition — a request
-# left over from an earlier round would otherwise pass as fresh evidence.
+# nothing: then returns 1 when every probe of this look answered, 2 when one
+# failed (the evidence may be in it). $1 is whether Copilot was already
+# pending before this run's attempts — 1, 0, or F when that could not be
+# read: the pending list only reports the current state, so it proves a
+# registration only on an absent-to-present transition, and only after a
+# read that said "absent" — a request left over from an earlier round would
+# otherwise pass as fresh evidence.
 copilot_registration_evidence() {
-	local was_pending="${1:?pending state before the request required}" n
-	if [ "$was_pending" -eq 0 ]; then
+	local was_pending="${1:?pending state before the request required}" n failed=0
+	if [ "$was_pending" = 0 ]; then
 		n="$(copilot_pending)"
-		[ "$n" -ge 1 ] && { echo "pending reviewer list (absent before the request)"; return 0; }
+		case "$n" in
+			1) echo "pending reviewer list (absent before the request)"; return 0 ;;
+			F) failed=1 ;;
+		esac
 	fi
 
 	# `created_at >= $request_time`, not `>`: the request lands within the
 	# same second often enough that a strict `>` throws out a request that
 	# did register. request_time, not T: T can be well before the request
 	# (--since), and an older leftover request would then satisfy `>= T`.
-	n="$(probe_count "repos/$slug/issues/$pr/timeline" "[.[] | select(.event == \"review_requested\" and ((.requested_reviewer // {}) | $COPILOT) and .created_at >= \"$request_time\")] | length")"
-	[ "$n" -ge 1 ] && { echo "timeline event"; return 0; }
+	n="$(probe_raw "repos/$slug/issues/$pr/timeline" "[.[] | select(.event == \"review_requested\" and ((.requested_reviewer // {}) | $COPILOT) and .created_at >= \"$request_time\")] | length")"
+	if [ "$n" = F ]; then
+		failed=1
+	elif [ "$n" -ge 1 ]; then
+		echo "timeline event"
+		return 0
+	fi
 
-	n="$(probe_count "repos/$slug/pulls/$pr/reviews" "[.[] | select(((.user // {}) | $COPILOT) and .commit_id == \"$head_sha\" and .submitted_at >= \"$request_time\")] | length")"
-	[ "$n" -ge 1 ] && { echo "review of $head_sha"; return 0; }
+	n="$(probe_raw "repos/$slug/pulls/$pr/reviews" "[.[] | select(((.user // {}) | $COPILOT) and .commit_id == \"$head_sha\" and .submitted_at >= \"$request_time\")] | length")"
+	if [ "$n" = F ]; then
+		failed=1
+	elif [ "$n" -ge 1 ]; then
+		echo "review of $head_sha"
+		return 0
+	fi
 
+	[ "$failed" -eq 1 ] && return 2
 	return 1
 }
 
 # Polls copilot_registration_evidence for up to $2 seconds (counted in
 # sleeps, so the budget is the same whatever the probes' own latency).
-# Prints the evidence and returns 0 as soon as any shows up.
+# Prints the evidence and returns 0 as soon as any shows up; otherwise
+# returns what the last look returned (1, or 2 when a probe of it failed).
 confirm_copilot() {
-	local was_pending="$1" window="$2" waited=0 evidence
+	local was_pending="$1" window="$2" waited=0 evidence rc
 	while :; do
-		if evidence="$(copilot_registration_evidence "$was_pending")"; then
+		rc=0
+		evidence="$(copilot_registration_evidence "$was_pending")" || rc=$?
+		if [ "$rc" -eq 0 ]; then
 			printf '%s' "$evidence"
 			return 0
 		fi
-		[ "$waited" -ge "$window" ] && return 1
+		[ "$waited" -ge "$window" ] && return "$rc"
 		sleep "$CONFIRM_STEP"
 		waited=$((waited + CONFIRM_STEP))
 	done
@@ -636,29 +679,39 @@ request_copilot_rest() {
 }
 
 # Returns 0 when a request is registered (or was accepted while Copilot
-# was already pending, which presence cannot confirm), 2 when nothing
+# was already pending, which presence cannot confirm — or while the pending
+# list could not be read, and it lists Copilot afterwards), 2 when nothing
 # registered — the caller then has nothing to wait for on Copilot's side.
 request_copilot() {
-	local was_pending accepted=0 spent=0 grace evidence rerun
+	local was_pending accepted=0 spent=0 grace evidence rerun rc last_look=1 unseen=0 verdict
 	was_pending="$(copilot_pending)"
-	[ "$was_pending" -ge 1 ] && echo "request-gate-review: Copilot is already listed as pending — only a post-request timeline event or a review of $head_sha will count as confirmation" >&2
+	case "$was_pending" in
+		1) echo "request-gate-review: Copilot is already listed as pending — only a post-request timeline event or a review of $head_sha will count as confirmation" >&2 ;;
+		F) echo "request-gate-review: the pending reviewers could not be read before the request — only a post-request timeline event or a review of $head_sha will count as confirmation" >&2 ;;
+	esac
 
 	if request_copilot_cli; then
 		accepted=1
-		if evidence="$(confirm_copilot "$was_pending" "$CONFIRM_WINDOW")"; then
+		rc=0
+		evidence="$(confirm_copilot "$was_pending" "$CONFIRM_WINDOW")" || rc=$?
+		if [ "$rc" -eq 0 ]; then
 			echo "request-gate-review: Copilot request confirmed ($evidence)"
 			return 0
 		fi
+		last_look="$rc"
 		spent=$((spent + CONFIRM_WINDOW))
 		echo "request-gate-review: nothing confirms the gh pr edit request after ${CONFIRM_WINDOW}s — trying the REST endpoint" >&2
 	fi
 
 	if request_copilot_rest; then
 		accepted=1
-		if evidence="$(confirm_copilot "$was_pending" "$CONFIRM_WINDOW")"; then
+		rc=0
+		evidence="$(confirm_copilot "$was_pending" "$CONFIRM_WINDOW")" || rc=$?
+		if [ "$rc" -eq 0 ]; then
 			echo "request-gate-review: Copilot request confirmed ($evidence)"
 			return 0
 		fi
+		last_look="$rc"
 		spent=$((spent + CONFIRM_WINDOW))
 		echo "request-gate-review: nothing confirms the REST request after ${CONFIRM_WINDOW}s" >&2
 	fi
@@ -669,21 +722,43 @@ request_copilot() {
 	grace=$((CONFIRM_TOTAL - spent))
 	if [ "$accepted" -eq 1 ] && [ "$grace" -gt 0 ]; then
 		echo "request-gate-review: polling for evidence for another ${grace}s before giving up (the timeline endpoint can lag)" >&2
-		if evidence="$(confirm_copilot "$was_pending" "$grace")"; then
+		rc=0
+		evidence="$(confirm_copilot "$was_pending" "$grace")" || rc=$?
+		if [ "$rc" -eq 0 ]; then
 			echo "request-gate-review: Copilot request confirmed late ($evidence)"
 			return 0
 		fi
+		last_look="$rc"
 	fi
 
-	if [ "$accepted" -eq 1 ] && [ "$was_pending" -ge 1 ]; then
+	if [ "$accepted" -eq 1 ] && [ "$was_pending" = 1 ]; then
 		echo "request-gate-review: Copilot was already pending before this run and the re-request was accepted; waiting for a review of $head_sha (the pending list cannot confirm a re-request)" >&2
 		return 0
 	fi
 
+	# Unread before the request, the pending list could confirm nothing; read
+	# now, it still tells whether Copilot is pending at all — this request or
+	# a leftover one, waited on as when Copilot was already pending.
+	if [ "$accepted" -eq 1 ] && [ "$was_pending" = F ]; then
+		case "$(copilot_pending)" in
+			1)
+				echo "request-gate-review: the pending reviewers could not be read before the request but list Copilot now (this request or a leftover one); waiting for a review of $head_sha" >&2
+				return 0
+				;;
+			F) unseen=1 ;;
+		esac
+	fi
+	[ "$last_look" -eq 2 ] && unseen=1
+
 	rerun="$(basename "$0") $pr --wait-only --since $T"
 	[ "$want_codex" -eq 0 ] && rerun="$rerun --copilot-only"
+	verdict="did not register"
+	[ "$unseen" -eq 1 ] && verdict="could not be confirmed"
+	echo "request-gate-review: Copilot's review request $verdict through either method (gh pr edit --add-reviewer @copilot, REST copilot-pull-request-reviewer[bot])." >&2
+	if [ "$unseen" -eq 1 ]; then
+		echo "request-gate-review: GitHub could not be read in the last look (probe failed, above), so the request may have registered unseen: before requesting by hand, look at the PR — if Reviewers shows Copilot as awaiting review (not merely as having reviewed an earlier push), or a Copilot review of ${head_sha:0:7} submitted at or after $T has appeared (an earlier round's review of the same head does not count), only run the --wait-only below." >&2
+	fi
 	cat >&2 <<EOM
-request-gate-review: Copilot's review request did not register through either method (gh pr edit --add-reviewer @copilot, REST copilot-pull-request-reviewer[bot]).
 request-gate-review: request it by hand — open the PR (gh pr view $pr --web), Reviewers → Copilot — then wait for it with:
 request-gate-review:   $rerun
 EOM
@@ -746,9 +821,29 @@ codex_summary=none
 copilot_seen=0
 settle_left=0
 settle_said=0
-# Copilot probes that failed during the settle window: a second review may
-# have arrived unseen, so the end of the wait says so (jp4wc-pro PR #98 G1).
-settle_failed=0
+# Polls whose probe for that bot failed, since the last one that answered:
+# a response, or Copilot's second review, may have arrived unseen in them,
+# and the end of the wait says so (see the header).
+copilot_failed=0
+codex_failed=0
+
+# Says on stderr what the failed probes at the end of the wait may have
+# hidden. A Copilot failure after its review was seen can only be about a
+# second review, as the review came from a probe that answered.
+report_unseen() {
+	if [ "$want_copilot" -eq 1 ] && [ "$copilot_failed" -gt 0 ]; then
+		if [ "$copilot_status" = responded ]; then
+			echo "request-gate-review: the last $copilot_failed Copilot probe(s) failed after its review was seen, so a second Copilot review of ${head_sha:0:7} may have been missed — take gate-threads.sh status again before acting on this round" >&2
+		else
+			echo "request-gate-review: the last $copilot_failed Copilot probe(s) failed, so its response may have arrived unseen — wait again with --wait-only --since $T" >&2
+		fi
+	fi
+	if [ "$want_codex" -eq 1 ] && [ "$codex_failed" -gt 0 ] && [ "$codex_status" != responded ]; then
+		echo "request-gate-review: the last $codex_failed Codex poll(s) had a failed probe, so its response may have arrived unseen — wait again with --wait-only --since $T" >&2
+	fi
+	return 0
+}
+
 deadline=$((SECONDS + timeout))
 while :; do
 	c=-
@@ -767,16 +862,29 @@ while :; do
 	# inclusive) instead. The summary comment is left out (see header).
 	if [ "$want_copilot" -eq 1 ]; then
 		c="$(probe_raw "repos/$slug/pulls/$pr/reviews" "[.[] | select(((.user // {}) | $COPILOT) and .commit_id == \"$head_sha\" and (.submitted_at // \"\") >= \"$T\")] | length")"
+		# A failure is "no review this time" (the wait goes on), counted until
+		# a probe answers again: that one counts every review up to then.
 		if [ "$c" = F ]; then
 			c=0
-			[ "$copilot_status" = responded ] && settle_failed=$((settle_failed + 1))
+			copilot_failed=$((copilot_failed + 1))
+		else
+			copilot_failed=0
 		fi
 	fi
 	summary_note=""
 	if [ "$want_codex" -eq 1 ]; then
-		xr="$(probe_count "repos/$slug/pulls/$pr/reviews" "[.[] | select(.user.login == \"$CODEX_LOGIN\" and .commit_id == \"$head_sha\" and (.submitted_at // \"\") >= \"$T\")] | length")"
-		xc="$(probe_count "repos/$slug/issues/$pr/comments" "[.[] | select(.user.login == \"$CODEX_LOGIN\" and .created_at >= \"$T\" and ((.body // \"\") | contains(\"$CODEX_SUMMARY_MARK\") | not))] | length")"
-		xt="$(probe_count "repos/$slug/issues/$pr/reactions" "[.[] | select(.user.login == \"$CODEX_LOGIN\" and .content == \"+1\" and .created_at >= \"$T\")] | length")"
+		xr="$(probe_raw "repos/$slug/pulls/$pr/reviews" "[.[] | select(.user.login == \"$CODEX_LOGIN\" and .commit_id == \"$head_sha\" and (.submitted_at // \"\") >= \"$T\")] | length")"
+		xc="$(probe_raw "repos/$slug/issues/$pr/comments" "[.[] | select(.user.login == \"$CODEX_LOGIN\" and .created_at >= \"$T\" and ((.body // \"\") | contains(\"$CODEX_SUMMARY_MARK\") | not))] | length")"
+		xt="$(probe_raw "repos/$slug/issues/$pr/reactions" "[.[] | select(.user.login == \"$CODEX_LOGIN\" and .content == \"+1\" and .created_at >= \"$T\")] | length")"
+		# The same for Codex, whose response can be in any of the three.
+		if [ "$xr" = F ] || [ "$xc" = F ] || [ "$xt" = F ]; then
+			codex_failed=$((codex_failed + 1))
+		else
+			codex_failed=0
+		fi
+		[ "$xr" = F ] && xr=0
+		[ "$xc" = F ] && xc=0
+		[ "$xt" = F ] && xt=0
 		x=$((xr + xc + xt))
 		codex_summary="$(codex_summary_state)"
 		summary_note=" codex-summary=$codex_summary"
@@ -789,10 +897,8 @@ while :; do
 		settle_left="$copilot_settle"
 	fi
 
-	# A response once seen is kept: a probe that fails later reports 0
-	# (probe_count), and reading that as "no response" turned a round whose
-	# bots had both answered into a timeout once the deadline had passed
-	# during the --copilot-settle wait (jp4wc-pro PR #98 G1, 2026-11-22).
+	# A response once seen is kept, whatever later probes say (see the
+	# header: jp4wc-pro PR #98 G1).
 	all=1
 	if [ "$want_copilot" -eq 1 ]; then
 		if [ "$c" -ge 1 ]; then copilot_status=responded; fi
@@ -805,7 +911,7 @@ while :; do
 
 	if [ "$all" -eq 1 ]; then
 		if [ "$settle_left" -le 0 ]; then
-			[ "$settle_failed" -gt 0 ] && echo "request-gate-review: $settle_failed Copilot probe(s) failed during the --copilot-settle wait, so a second Copilot review of ${head_sha:0:7} may have been missed — take gate-threads.sh status again before acting on this round" >&2
+			report_unseen
 			finish "$(exit_code_for 0)"
 		fi
 		if [ "$settle_said" -eq 0 ]; then
@@ -825,6 +931,7 @@ done
 [ "$want_copilot" -eq 1 ] && [ "$copilot_status" != responded ] && copilot_status=timeout
 [ "$want_codex" -eq 1 ] && [ "$codex_status" != responded ] && codex_status=timeout
 echo "request-gate-review: timed out waiting for a response" >&2
+report_unseen
 # What Codex's summary comment says about the current head, when it says
 # anything: the cheapest hint at what to do next.
 if [ "$codex_status" = timeout ]; then
