@@ -120,6 +120,8 @@ bash install.sh --check      # 配置済みコピーとの差分を検出（変�
 | [`saai-admin-react`](skills/saai-admin-react/SKILL.md) | Use when building or extending a WordPress / WooCommerce admin page in React the SAAI wa… |
 | [`payjp-v2-woocommerce`](skills/payjp-v2-woocommerce/SKILL.md) | Use when developing WooCommerce payment gateway plugins using PAY.JP v2 API: credit card… |
 | [`wc-am-internal-license`](skills/wc-am-internal-license/SKILL.md) | WooCommerce API Manager のクライアントを同梱する自社の有料プラグインに、社内ライセンスの mu-plugin を生成する。wp-config.php の定数の社内用キーで自動で有効化し、キーの入力・未有効化の通知なしで更新を受け取る。生成と wp-env での確認のスクリプト付き |
+| [`wc-am-register-version`](skills/wc-am-register-version/SKILL.md) | WooCommerce API Manager の商品に新しい版を登録する（zip を `woocommerce_uploads/` へ、ダウンロードファイルの差し替え、「ライセンス管理」のバージョンと最終更新日）。Claude in Chrome で管理画面を操作する。読み取り・入力・確認のスニペット付き |
+| [`saai-knowledge-sync`](skills/saai-knowledge-sync/SKILL.md) | リポジトリの Markdown の原稿を、SAAI Knowledge（FAQ / ナレッジベース）のサイトへ登録・更新する。ブロックへの変換、変わった項目だけの送信、ID の対応表（manifest.json）の更新、並び順と商品への紐づけの決まり。変換スクリプトとテスト付き |
 
 ### WooCommerce.com Marketplace
 
