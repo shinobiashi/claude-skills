@@ -133,6 +133,18 @@ fi
 echo "OK (1 test, 1 assertion)"
 exit 0
 EOF
+# Prints failures the way this repo's test-*.sh do ("  FAIL - <name>"), with
+# test names that start with "--".
+cat > runner-dash.sh <<'EOF'
+#!/usr/bin/env bash
+if ! grep -q "current_user_can" guard.php; then
+	echo "  FAIL - -- hides invisible items"
+	echo "  FAIL - --only: counts items"
+	exit 1
+fi
+echo "  ok   - -- hides invisible items"
+exit 0
+EOF
 # Runs the batch (argv: the script, then its arguments) with run() made to
 # raise once mutate-check.sh has finished: the batch fails on an entry after
 # the child ran. Leaves a line in raised.txt each time.
@@ -216,7 +228,7 @@ finally:
     sys.stdout.flush()
 sys.exit(code)
 EOF
-chmod +x runner.sh runner-two.sh slow.sh leaky-check.sh late-signal-check.sh argv-check.sh vanish-check.sh runner-crlf.sh
+chmod +x runner.sh runner-two.sh slow.sh leaky-check.sh late-signal-check.sh argv-check.sh vanish-check.sh runner-crlf.sh runner-dash.sh
 printf '%s\n' runs.txt started.txt leaks.txt late.txt argv.txt vanish.txt raised.txt crlf.orig '*.json' > .gitignore
 git add . && git commit -q -m init
 
@@ -512,6 +524,18 @@ printf '{"file": "guard.php", "test_cmd": "./runner.sh", "mutations": [%s, %s]}\
 OUT="$(MUTATE_BATCH_CHECK="$PWD/argv-check.sh" python3 -B reentrant-signal.py "$SCRIPT" reentrant.json 2>&1)"; STATUS=$?
 check "signal mid-write: the verdict is kept, exit 143" "$( [ "$STATUS" -eq 143 ] && has 'handler ran mid-write: True' && has 'CAUGHT      first' && ! has 'reentrant call' && ! has 'Traceback' && echo 0 || echo 1)"
 check "signal mid-write: says it stops, the next entry does not start" "$(has 'mutate-batch.py: stopping after the running entry has restored its file ...' && [ "$(grep -c '^====$' argv.txt)" -eq 1 ] && echo 0 || echo 1)"
+
+# ---- 23. "expect" and "failure_line" that start with "-" reach mutate-check.sh
+#      as patterns, not grep options (issue #22: it read them as options, and the
+#      named test came out NOT CAUGHT BY THE NAMED TEST)
+reset
+printf '{"file": "guard.php", "test_cmd": "./runner-dash.sh", "failure_line": "^  FAIL - ", "mutations": [%s, %s]}\n' \
+	'{"name": "dash name", "replace": ["current_user_can", "x"], "expect": "-- hides invisible items"}' \
+	'{"name": "dash only", "replace": ["current_user_can", "x"], "expect": "-- hides invisible items", "only": true}' > dash.json
+OUT="$(batch dash.json)"; STATUS=$?
+check "dash: an expect that starts with \"-\" is CAUGHT" "$(has 'CAUGHT      dash name' && echo 0 || echo 1)"
+check "dash: with only, the other failing test makes it NOT CAUGHT CLEANLY" "$( [ "$STATUS" -eq 1 ] && has 'NOT CAUGHT  dash only: NOT CAUGHT CLEANLY' && echo 0 || echo 1)"
+check "dash: the file is restored" "$(clean_tree && echo 0 || echo 1)"
 
 echo
 echo "passed: $PASS, failed: $FAIL"

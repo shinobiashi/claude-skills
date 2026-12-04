@@ -326,6 +326,60 @@ check "help: exits 0" "$( [ "$STATUS" -eq 0 ] && echo 0 || echo 1 )"
 check "help: lists --allow-dirty" "$(echo "$OUT" | grep -q -- '--allow-dirty' && echo 0 || echo 1)"
 check "help: ends with the exit codes, not the code" "$(echo "$OUT" | tail -1 | grep -q 'setup error' && ! echo "$OUT" | grep -q 'pipefail' && echo 0 || echo 1)"
 
+# ---- 15. --expect and --failure-line that start with "-" are patterns, not
+#      grep options. Unguarded, grep failed (exit 2) and the failure read as
+#      "no match": the named test was NOT CAUGHT BY THE NAMED TEST, --only and
+#      the WARNING missed the other failures, and a failure line like Go's
+#      "--- FAIL:" collected nothing (issue #22).
+#      dash.sh prints failures the way this repo's test-*.sh do ("  FAIL - <name>",
+#      and names that start with "--"); gotest.sh the way `go test -v` does.
+cat > dash.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	echo "  ok   - -- hides invisible items"
+	exit 0
+fi
+echo "  ok   - shows visible items"
+echo "  FAIL - -- hides invisible items"
+echo "  FAIL - --only: counts items"
+exit 1
+EOF
+cat > gotest.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	echo "ok  	example.com/guard	0.01s"
+	exit 0
+fi
+echo "=== RUN   TestShowsVisibleItems"
+echo "--- PASS: TestShowsVisibleItems (0.00s)"
+echo "=== RUN   TestHidesInvisibleItems"
+echo "--- FAIL: TestHidesInvisibleItems (0.00s)"
+echo "FAIL"
+exit 1
+EOF
+chmod +x dash.sh gotest.sh
+no_grep_error() { ! grep -q '^grep:' <<<"$OUT"; }
+DASH=(--file guard.php --test-cmd ./dash.sh --failure-line '^  FAIL - ' --delete-matching 'current_user_can')
+OUT="$(bash "$SCRIPT" "${DASH[@]}" --expect '-- hides invisible items' 2>&1)"
+STATUS=$?
+check "dash expect: the named test is CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT: a failing test matches' && echo 0 || echo 1 )"
+check "dash expect: warns about the other failing test" "$(echo "$OUT" | grep -q 'WARNING: 1 other failing test' && echo 0 || echo 1)"
+check "dash expect: grep says nothing about options" "$(no_grep_error && echo 0 || echo 1)"
+OUT="$(bash "$SCRIPT" "${DASH[@]}" --only --expect '-- hides invisible items' 2>&1)"
+STATUS=$?
+check "dash expect with --only: the other failure makes it NOT CAUGHT CLEANLY" "$( [ "$STATUS" -eq 1 ] && echo "$OUT" | grep -q '^NOT CAUGHT CLEANLY' && echo 0 || echo 1 )"
+OUT="$(bash "$SCRIPT" "${DASH[@]}" --only --expect '-- hides invisible items|--only: counts items' 2>&1)"
+STATUS=$?
+check "dash expect with --only: CAUGHT when both failures are named" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT' && no_grep_error && echo 0 || echo 1 )"
+GO=(--file guard.php --test-cmd ./gotest.sh --failure-line '--- FAIL: ' --delete-matching 'current_user_can')
+OUT="$(bash "$SCRIPT" "${GO[@]}" --expect 'TestHidesInvisibleItems' 2>&1)"
+STATUS=$?
+check "dash failure-line: the Go failure is collected and CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT' && echo "$OUT" | grep -qF -e '--- FAIL: TestHidesInvisibleItems' && echo 0 || echo 1 )"
+OUT="$(bash "$SCRIPT" "${GO[@]}" --expect 'TestShowsVisibleItems' 2>&1)"
+STATUS=$?
+check "dash failure-line: a test that passed is not a failure" "$( [ "$STATUS" -eq 1 ] && echo "$OUT" | grep -q '^NOT CAUGHT BY THE NAMED TEST' && no_grep_error && echo 0 || echo 1 )"
+check "dash patterns: file restored" "$(clean_tree && echo 0 || echo 1)"
+
 echo ""
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

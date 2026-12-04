@@ -456,6 +456,11 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `review-loop`: `mutate-check.sh` が、`-` で始まる `--expect`・`--failure-line` を `grep` のオプションと読んでいた（issue #22）。パターンを `-e` なしで渡していたので、`grep` が使い方のエラー（exit 2）で終わり、それが「一致なし」として扱われていた。
+  狙いのテストが落ちていても NOT CAUGHT BY THE NAMED TEST（exit 1）と出て、`--only` の NOT CAUGHT CLEANLY と WARNING はほかの失敗を見落とし、
+  Go の `--- FAIL:` のような `--failure-line` では失敗の行を 1 つも拾えなかった。このリポジトリの `test-*.sh` の名前（`--only: ...`）で実際に起き、PR #18 の K5 が NOT CAUGHT と出た。
+  `mutate-batch.py` は `"expect"`・`"failure_line"` をそのまま渡すので同じだった（スクリプトの修正で直る）。パターンを渡す `grep` にすべて `-e` を付けた。
+  シナリオテスト: `test-mutate-check.sh` に 8 件（`-` で始まるテスト名の CAUGHT・WARNING・`--only`、Go 形式の `--failure-line`。旧版で 7 件落ちる）、`test-mutate-batch.sh` に 3 件（旧版で 2 件落ちる）
 - `dev-cycle`: `request-gate-review.sh` の GitHub への問い合わせ（probe）の失敗の扱いの残り（issue #11。PR #6 の review-loop の Low 4 件）。
   失敗を 0 と読む `probe_count` をやめ、呼び出し側ごとに扱いを決めた（`probe_raw` は失敗で `F` を返す）。
   出力が数字でも、`gh` が失敗で終わったら失敗とする（HTTP エラーでも `gh` は JSON の本文を stdout に出し、式がそれを 0 にしうる。今は混ぜた stderr の行が jq の解析を壊すので偶然 `F` になっていた。PR #17 の Copilot の指摘）。
