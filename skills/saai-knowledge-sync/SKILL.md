@@ -81,6 +81,7 @@ source: readme.txt (Installation)
     "myplugin-getting-started": {"id": 372, "name": "導入", "parent": "myplugin", "saai_order": 10}
   },
   "faq_date_base": "2026-12-01T12:00:00",
+  "timezone": "Asia/Tokyo",
   "items": {}
 }
 ```
@@ -99,7 +100,7 @@ source: readme.txt (Installation)
 
 - **カテゴリー**: ナレッジのサイドバーは `saai_category` の階層そのまま。FAQ の一覧は、各 FAQ の「表示順で最初のカテゴリー」ごとにまとめる。並びはタームのメタ `saai_order`（小さいほど前）、同じなら名前。製品ごとに親を 1 つ作り、その下に機能ごとの子を作ると、サイドバーは製品 › 機能 › 記事になり、FAQ は機能ごとにまとまる。項目には子だけを付ける。
 - **ナレッジの並び**は `menu_order`（`order` がそのまま入る）。
-- **FAQ の並びは公開日時の新しい順**（`saai_faq` は `menu_order` を持たない）。`faq_date_base` から `order` 分だけ前の日時を付けるので、`order` が小さいほど先頭になる。`faq_date_base` は過去の日時にする（未来だと予約投稿になる）。
+- **FAQ の並びは公開日時の新しい順**（`saai_faq` は `menu_order` を持たない）。`faq_date_base` から `order` 分だけ前の日時を付けるので、`order` が小さいほど先頭になる。`faq_date_base` は過去の日時にする（未来だと予約投稿になる。未来なら `payload` が止める）。日時はサイトのタイムゾーンで書き、`timezone` にその名前を書いておくと、そのタイムゾーンの今と比べる（無ければこのコンピューターの時刻と比べる）。
 - **商品への紐づけ**はメタ `saai_linked_products`（商品 ID の配列。1 値 1 行）。公開すると、商品ページに「FAQ」タブ（紐づけた FAQ が全部アコーディオンで出る）と「関連ドキュメント」（ナレッジの一覧）が加わる。**公開は商品ページも変える**と利用者に伝える。
 - **用語集（`saai_glossary`）は、頼まれるまで作らない**。登録した用語が、サイトの投稿・固定ページ・ナレッジ・FAQ の本文で自動リンクになる（サイト全体に効く）。
 

@@ -28,6 +28,7 @@ import re
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 FM_KEYS = {'type', 'slug', 'title', 'category', 'order', 'products', 'source'}
 NBSP = chr(0xA0)
@@ -145,6 +146,9 @@ def to_blocks(body, path):
                     m = re.match(marker + r'(.+)$', lines[i])
                     if m:
                         items.append(m.group(1).strip())
+                    elif re.match(r'\s+(- |[0-9]+\. )', lines[i]):
+                        # An indented marker is a list inside the item: it would be run into the item's text.
+                        raise ValueError(f'nested lists are not supported: {lines[i]}')
                     elif lines[i].startswith('  ') and items:
                         items[-1] += lines[i].strip()
                     else:
@@ -258,6 +262,17 @@ def make_payload(root, send_all, publish):
         return None, problems
     manifest = read_manifest(root)
     base = datetime.strptime(manifest['faq_date_base'], '%Y-%m-%dT%H:%M:%S')
+    # A FAQ dated in the future is scheduled when it is published, not published. The dates are the site's
+    # local time: compared with the time in manifest.json's "timezone" (the site's), else this computer's.
+    if any(it['post_type'] == 'saai_faq' for it in items):
+        zone = manifest.get('timezone')
+        try:
+            now = datetime.now(ZoneInfo(zone)).replace(tzinfo=None) if zone else datetime.now()
+        except (ValueError, KeyError):
+            return None, [f'manifest.json: timezone {zone} is not a time zone name (such as Asia/Tokyo)']
+        if base > now:
+            return None, [f'manifest.json: faq_date_base {manifest["faq_date_base"]} is in the future ({"in " + zone if zone else "by this computer"}\'s clock); '
+                          'FAQs sent with it would be scheduled, not published: set a time in the past']
     out = []
     for it in items:
         known = manifest['items'].get(it['file'], {})

@@ -99,6 +99,7 @@ source_file "$P" faq same-slug kb-dup 10 cat-a 'A faq may share a slug with a kb
 printf -- '---\ntype: faq\nslug: no-order\ntitle: T\ncategory: cat-a\n---\n\nbody\n' >"$P/faq/no-order.md"
 printf -- '---\ntype: kb\nslug: wrong-folder\ntitle: T\ncategory: cat-a\norder: 1\n---\n\nbody\n' >"$P/faq/wrong-folder.md"
 printf -- '---\ntype: faq\nslug: nbsp\ntitle: T\ncategory: cat-a\norder: 1\n---\n\nbody\302\240here\n' >"$P/faq/nbsp.md"
+source_file "$P" kb nested kb-nested 10 cat-a '## H' '' '- Enable only these options:' '  - Payments' '  - Shipping'
 manifest "$P"
 
 run check "$P"
@@ -112,6 +113,7 @@ has "duplicate slug in one type" "kb/dup2.md: slug also used by kb/dup1.md"
 has "missing order" "faq/no-order.md: front matter lacks order"
 has "type and folder differ" "faq/wrong-folder.md: type kb in the faq folder"
 has "no-break space" "faq/nbsp.md: contains a no-break space"
+has "a nested list is refused" "kb/nested.md: nested lists are not supported:   - Payments"
 if printf '%s\n' "$OUT" | grep -qF 'faq/same-slug.md'; then bad "a faq may share a slug with a kb article"; else ok "a faq may share a slug with a kb article"; fi
 
 run build "$P" "$W/never.json"
@@ -224,6 +226,38 @@ has "unknown category is named" "faq/q3.md: category cat-unknown has no term ID 
 rm "$S/faq/q3.md" "$S/faq/q2.md"
 run payload "$S" "$W/p9.json"
 has "a file that is gone is reported" "faq/q2.md: in manifest.json but the file is gone"
+
+# FAQ dates in the future ---------------------------------------------------------------------
+
+# base_manifest DIR BASE [TIMEZONE]: a manifest with that faq_date_base (and time zone).
+base_manifest() {
+	python3 -I -c 'import json, sys; m = {"categories": {"cat-a": {"id": 11}}, "faq_date_base": sys.argv[2], "items": {}}
+if len(sys.argv) > 3: m["timezone"] = sys.argv[3]
+json.dump(m, open(sys.argv[1] + "/manifest.json", "w"))' "$@"
+}
+F="$W/future"
+source_file "$F" faq q1 faq-q1 10 cat-a 'an answer'
+base_manifest "$F" 2099-01-01T00:00:00
+run payload "$F" "$W/f1.json"
+status "a future faq_date_base exits 1" 1
+has "a future faq_date_base is refused" "faq_date_base 2099-01-01T00:00:00 is in the future"
+if [ -e "$W/f1.json" ]; then bad "nothing is written for a future faq_date_base"; else ok "nothing is written for a future faq_date_base"; fi
+# 13 hours ahead of UTC: already past in Kiritimati (UTC+14), still to come in Pago Pago (UTC-11).
+SOON="$(python3 -I -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) + timedelta(hours=13)).strftime("%Y-%m-%dT%H:%M:%S"))')"
+base_manifest "$F" "$SOON" Pacific/Kiritimati
+run payload "$F" "$W/f2.json"
+status "the base is compared in the site's time zone (past there)" 0
+base_manifest "$F" "$SOON" Pacific/Pago_Pago
+run payload "$F" "$W/f3.json"
+has "the base is compared in the site's time zone (future there)" "in Pacific/Pago_Pago's clock"
+base_manifest "$F" 2020-01-01T00:00:00 Not/A_Zone
+run payload "$F" "$W/f4.json"
+has "an unknown time zone is named" "timezone Not/A_Zone is not a time zone name"
+K="$W/kb-only"
+source_file "$K" kb 01-a kb-a 10 cat-a '## H' '' 'kb body'
+base_manifest "$K" 2099-01-01T00:00:00
+run payload "$K" "$W/k1.json"
+status "a future base does not matter without FAQs" 0
 
 # Images --------------------------------------------------------------------------------------
 
