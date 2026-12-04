@@ -408,6 +408,10 @@ Bash `run_in_background`、**timeout 1800000ms**(依頼と登録確認が最大�
 (Copilot のターンなら `--copilot-only` も)で待つ〔推奨。UI からの依頼はこれまで毎回登録された〕/
 (b) この bot を待たずに進める(「未確認」として記録)/ (c) 中断。手動依頼も依頼回数に数える(同じ HEAD への
 1 回の依頼)。手動依頼の後にスクリプトで依頼し直さない(二重依頼になる。待つのは `--wait-only`)。
+スクリプトが `could not be confirmed`(GitHub への問い合わせが失敗して確かめられなかった)と出したときは、登録されている
+かもしれないので、(a) の前に PR を見る。Reviewers で Copilot がレビュー待ち(Awaiting requested review)になっているか、現 HEAD への
+Copilot のレビューが `T` 以降に届いていれば、手で依頼せず `--wait-only` で待つだけにする。2 ラウンド目以降は、前のラウンドでレビューした Copilot が
+Reviewers に載り続け、同じ HEAD への再依頼では前のラウンドのレビューも残っているので、どちらも登録の証拠にならない。
 
 TIMEOUT(exit 1)なら「人間に確認する条件」(`--wait-only` で待ち直す / 待たずに進める / 中断)。**TIMEOUT は
 「bot が使えない/指摘を出し尽くした」ことを意味しない**(応答が Step 6 の待ち時間より遅れているだけの
