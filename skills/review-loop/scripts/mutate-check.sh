@@ -145,11 +145,14 @@ WORK_DIR="$(mktemp -d)"
 # starts with "-" ("-guard.php") was read as an option. basename and cp failed,
 # the run went on without a copy, mutated the file and could not put it back
 # (issue #26). GNU cmp and diff read it so too, wherever it stands.
-BACKUP="$WORK_DIR/$(basename -- "$FILE")"
+# The copy keeps the file's name (it is printed as the way back) in a directory
+# of its own: next to the runner's output, a file named out.txt shared its path,
+# the output replaced the copy, and the restore wrote the output over the file.
+BACKUP="$WORK_DIR/pre-run/$(basename -- "$FILE")"
 OUT_FILE="$WORK_DIR/out.txt"
 # No copy, no run: the restore below copies it back. This stays ahead of the
 # traps, so a partial copy is never written over the file.
-if ! cp -- "$FILE" "$BACKUP" || ! cmp -s -- "$FILE" "$BACKUP"; then
+if ! mkdir -- "$WORK_DIR/pre-run" || ! cp -- "$FILE" "$BACKUP" || ! cmp -s -- "$FILE" "$BACKUP"; then
 	rm -rf "$WORK_DIR"
 	die "could not copy $FILE before mutating it; nothing was changed"
 fi

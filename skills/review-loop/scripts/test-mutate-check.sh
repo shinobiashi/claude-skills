@@ -443,6 +443,27 @@ check "no copy: the tests never ran" "$( [ ! -e "$W/runs17.txt" ] && echo 0 || e
 check "no copy: leaves no work directory behind" "$( [ -z "$(ls -A "$W/tmp17")" ] && echo 0 || echo 1 )"
 git checkout -q -- guard.php
 
+# ---- 18. a file named out.txt, the name of the runner's output: the pre-run
+#      copy and the output shared a path. The output replaced the copy, the
+#      restore wrote it over the file, and with --allow-dirty the run still
+#      read "byte-identical" and CAUGHT — the uncommitted change lost. Without
+#      --allow-dirty, git caught the difference: RESTORE FAILED.
+printf 'keep current_user_can\n' > out.txt
+git add -- out.txt && git commit -q -m out-file
+OUT_CMD='echo "1) Test_Out::test_keeps"; exit 1'
+OUT="$(bash "$SCRIPT" --file out.txt --test-cmd "$OUT_CMD" --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "out.txt: CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT' && echo 0 || echo 1 )"
+check "out.txt: restored" "$(git diff --quiet -- out.txt && echo 0 || echo 1)"
+git checkout -q -- out.txt
+echo "// uncommitted" >> out.txt
+cp out.txt "$W/out-dirty"
+OUT="$(bash "$SCRIPT" --file out.txt --allow-dirty --test-cmd "$OUT_CMD" --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "out.txt allow-dirty: CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT' && echo 0 || echo 1 )"
+check "out.txt allow-dirty: the uncommitted content is kept byte-for-byte" "$(cmp -s "$W/out-dirty" out.txt && echo 0 || echo 1)"
+git checkout -q -- out.txt
+
 echo ""
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]
