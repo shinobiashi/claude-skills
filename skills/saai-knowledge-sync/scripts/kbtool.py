@@ -77,15 +77,22 @@ def parse_front_matter(text, path):
     return meta, text[end + 5:]
 
 
+def esc(text, quote=False):
+    """Escape text for the page. The site runs shortcodes in the content of every post, code blocks
+    included, so an opening bracket becomes &#91; (as the editor's code block saves it): a page that
+    explains a shortcode shows it instead of running it."""
+    return html.escape(text, quote=quote).replace('[', '&#91;')
+
+
 def inline(text):
     """Escape the text and turn `code`, **bold** and [text](url) into HTML."""
     out = []
     pos = 0
     pattern = re.compile(r'`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)')
     for m in pattern.finditer(text):
-        out.append(html.escape(text[pos:m.start()], quote=False))
+        out.append(esc(text[pos:m.start()]))
         if m.group(1) is not None:
-            out.append('<code>' + html.escape(m.group(1), quote=False) + '</code>')
+            out.append('<code>' + esc(m.group(1)) + '</code>')
         elif m.group(2) is not None:
             out.append('<strong>' + inline(m.group(2)) + '</strong>')
         else:
@@ -94,7 +101,7 @@ def inline(text):
                 raise ValueError(f'a link must be http(s) or start with one /: {url}')
             out.append('<a href="' + html.escape(url, quote=True) + '">' + inline(m.group(3)) + '</a>')
         pos = m.end()
-    out.append(html.escape(text[pos:], quote=False))
+    out.append(esc(text[pos:]))
     return ''.join(out)
 
 
@@ -123,7 +130,7 @@ def to_blocks(body, path):
                 if j >= len(lines):
                     raise ValueError('a code fence is not closed')
                 blocks.append('<!-- wp:code -->\n<pre class="wp-block-code"><code>'
-                              + html.escape('\n'.join(code), quote=False)
+                              + esc('\n'.join(code))
                               + '</code></pre>\n<!-- /wp:code -->')
                 i = j + 1
                 continue
@@ -187,7 +194,7 @@ def to_blocks(body, path):
                     raise ValueError(f'an image must be an https:// URL (upload it to the site first): {url}')
                 blocks.append('<!-- wp:image {"sizeSlug":"full","linkDestination":"none","style":{"color":{"duotone":"unset"}}} -->\n'
                               '<figure class="wp-block-image size-full"><img src="' + html.escape(url, quote=True)
-                              + '" alt="' + html.escape(alt, quote=True) + '"/></figure>\n<!-- /wp:image -->')
+                              + '" alt="' + esc(alt, quote=True) + '"/></figure>\n<!-- /wp:image -->')
                 i += 1
                 continue
             if '![' in line:

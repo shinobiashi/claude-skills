@@ -56,13 +56,17 @@ echo "kbtool.py"
 # Conversion --------------------------------------------------------------------------------
 
 D="$W/convert"
+# The backticks below are Markdown code spans in the source text, not command substitutions.
+# shellcheck disable=SC2016
 source_file "$D" kb 01-a kb-a 10 cat-a \
 	'First paragraph with `code <b>` and **bold** and [a link](https://example.com/?a=1&b=2).' \
 	'' '## Heading two' '' '### Heading three' '' \
 	'- one' '- two & three' '' \
 	'1. first' '2. second' '' \
 	'| H1 | H2 |' '|---|---|' '| a | b < c |' '' \
-	'```' 'define( "X", true ); // <tag>' '```'
+	'```' 'define( "X", true ); // <tag>' '```' '' \
+	'Put `[my_code]` or [plain] on a page.' '' \
+	'```' '[my_code id="1"]' '```'
 source_file "$D" faq q1 faq-q1 10 cat-b 'An answer.'
 manifest "$D"
 
@@ -84,6 +88,10 @@ file_has "table head" "$W/kb.html" '<thead><tr><th>H1</th><th>H2</th></tr></thea
 file_has "table cell is escaped" "$W/kb.html" '<td>b &lt; c</td>'
 file_has "code block is escaped" "$W/kb.html" '<pre class="wp-block-code"><code>define( "X", true ); // &lt;tag&gt;</code></pre>'
 file_hasnt "no raw tag from the source" "$W/kb.html" '<tag>'
+file_has "a shortcode in inline code is not run by the site" "$W/kb.html" '<code>&#91;my_code]</code>'
+file_has "a shortcode in the text is not run by the site" "$W/kb.html" ' or &#91;plain] on a page.'
+file_has "a shortcode in a code block is not run by the site" "$W/kb.html" '<code>&#91;my_code id="1"]</code></pre>'
+file_hasnt "no raw opening bracket of a shortcode" "$W/kb.html" '[my_code'
 
 # Problems ----------------------------------------------------------------------------------
 
