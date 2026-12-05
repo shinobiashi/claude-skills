@@ -458,6 +458,11 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `review-loop`: `mutate-check.sh` の `--file` が `-` で始まる（`-guard.php`）と、`basename`・`cp` がオプションと読んで失敗し、控えが無いまま変異を当て、復元にも失敗して RESTORE FAILED（exit 2）で終わり、変異したファイルが作業ツリーに残っていた（issue #26。PR #23 の review-loop R1-X2）。
+  `mutate-batch.py` は `"file"` をそのまま渡すので同じだった（batch が書き戻して exit 2 で止まった）。ファイルを受け取るコマンド（`basename`・`cp`・`cmp`・`diff`）にすべて `--` を付けた（`cmp` と復元の `cp` は BSD では壊れないが、GNU ではオプションを並べ替えるので壊れる）。
+  控えが取れなければ（取った控えがファイルと一致しなければ）、変異を当てる前に exit 2 で止まるようにした。
+  あわせて、対象の名前が `out.txt` のとき、控えとテストの出力（作業ディレクトリの `out.txt`）が同じパスになっていたのを直した（控えは `pre-run/` の下に置く）。テストの出力が控えを上書きし、復元がそれをファイルに書いていた。`--allow-dirty` では「byte-identical」「CAUGHT」と出たまま未コミットの変更を失い、付けなければ RESTORE FAILED になった。
+  シナリオテスト: `test-mutate-check.sh` に 20 件（`-` で始まるファイルの CAUGHT・復元・`--allow-dirty` の `diff` の経路、控えが取れないときと控えがファイルと一致しないときに変異もテストもしないこと、`out.txt`。旧版で 17 件落ちる）、`test-mutate-batch.sh` に 3 件（旧版で 2 件落ちる）
 - `review-loop`: `mutate-check.sh` が、`-` で始まる `--expect`・`--failure-line` を `grep` のオプションと読んでいた（issue #22）。パターンを `-e` なしで渡していたので、`grep` が使い方のエラー（exit 2）で終わり、それが「一致なし」として扱われていた。
   狙いのテストが落ちていても NOT CAUGHT BY THE NAMED TEST（exit 1）と出て、`--only` の NOT CAUGHT CLEANLY と WARNING はほかの失敗を見落とし、
   Go の `--- FAIL:` のような `--failure-line` では失敗の行を 1 つも拾えなかった。このリポジトリの `test-*.sh` の名前（`--only: ...`）で実際に起き、PR #18 の K5 が NOT CAUGHT と出た。
