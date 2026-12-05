@@ -264,11 +264,15 @@ fi
 # Collected once, without a pipe: `grep -q` closes the pipe on its first
 # match, which SIGPIPEs the upstream grep, and `pipefail` would then report
 # the whole pipeline as failed — turning a match into a miss.
-FAILING="$(grep -E "$FAILURE_LINE" "$OUT_FILE" || true)"
-BROKEN="$(grep -E "$BROKEN_LINE" "$OUT_FILE" | head -3 || true)"
+# Every pattern goes in with -e: --expect and --failure-line come from the
+# caller, and one that starts with "-" (a test named "--only: ...", Go's
+# "--- FAIL:") was read as an option. grep then failed, and the failure read
+# as "no match": the named test went unmatched and the others went unseen.
+FAILING="$(grep -E -e "$FAILURE_LINE" "$OUT_FILE" || true)"
+BROKEN="$(grep -E -e "$BROKEN_LINE" "$OUT_FILE" | head -3 || true)"
 OTHERS=""
 if [ -n "$EXPECT" ] && [ -n "$FAILING" ]; then
-	OTHERS="$(grep -Ev "$EXPECT" <<<"$FAILING" || true)"
+	OTHERS="$(grep -Ev -e "$EXPECT" <<<"$FAILING" || true)"
 fi
 
 VERDICT=0
@@ -284,7 +288,7 @@ elif [ "$ONLY" -eq 1 ] && [ -n "$OTHERS" ]; then
 	printf 'NOT CAUGHT CLEANLY: tests other than %s failed too — the mutation breaks more than the guard.\n' "$EXPECT"
 	VERDICT=1
 elif [ -n "$EXPECT" ]; then
-	if [ -n "$FAILING" ] && grep -Eq "$EXPECT" <<<"$FAILING"; then
+	if [ -n "$FAILING" ] && grep -Eq -e "$EXPECT" <<<"$FAILING"; then
 		printf 'CAUGHT: a failing test matches %s.\n' "$EXPECT"
 	else
 		printf 'NOT CAUGHT BY THE NAMED TEST: the run failed, but no failure header matched %s.\n' "$EXPECT"
