@@ -380,6 +380,69 @@ STATUS=$?
 check "dash failure-line: a test that passed is not a failure" "$( [ "$STATUS" -eq 1 ] && echo "$OUT" | grep -q '^NOT CAUGHT BY THE NAMED TEST' && no_grep_error && echo 0 || echo 1 )"
 check "dash patterns: file restored" "$(clean_tree && echo 0 || echo 1)"
 
+# ---- 16. a --file that starts with "-" is a file, not an option. Unguarded,
+#      basename and cp read it as one: the run went on without a copy, mutated
+#      the file and could not put it back — RESTORE FAILED, the file left
+#      mutated (issue #26). Only --file gets the bare name; the fixture says
+#      ./-guard.php, so its own commands cannot misread it.
+cp guard.php ./-guard.php
+git add -- ./-guard.php && git commit -q -m dash-file
+cat > dashfile.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" ./-guard.php; then
+	echo "OK (3 tests, 5 assertions)"
+	exit 0
+fi
+echo "1) Test_Guard::test_hides_invisible_items"
+exit 1
+EOF
+chmod +x dashfile.sh
+dash_clean() { git diff --quiet -- ./-guard.php; }
+no_option_error() { ! grep -qE 'illegal option|invalid option|unrecognized option' <<<"$OUT"; }
+OUT="$(bash "$SCRIPT" --file -guard.php --test-cmd ./dashfile.sh \
+	--expect 'test_hides_invisible_items' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "dash file: the named test is CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT: a failing test matches' && echo 0 || echo 1 )"
+check "dash file: restored" "$(dash_clean && echo 0 || echo 1)"
+check "dash file: no command read it as an option" "$(no_option_error && echo 0 || echo 1)"
+# --allow-dirty compares with the copy through diff, the one command left that
+# reads the file outside git. A diff that fails does not change the verdict,
+# so its output is what is checked.
+git checkout -q -- ./-guard.php
+echo "// scratch" >> ./-guard.php
+cp ./-guard.php "$W/dash-dirty"
+dash_as_dirty() { cmp -s "$W/dash-dirty" ./-guard.php; }
+OUT="$(bash "$SCRIPT" --file -guard.php --test-cmd ./dashfile.sh --allow-dirty \
+	--expect 'test_hides_invisible_items' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "dash file allow-dirty: CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT' && echo 0 || echo 1 )"
+check "dash file allow-dirty: the uncommitted content is kept byte-for-byte" "$(dash_as_dirty && echo 0 || echo 1)"
+check "dash file allow-dirty: the summary counts the changed line" "$(echo "$OUT" | grep -qF -e ' -guard.php | 1 lines changed' && echo 0 || echo 1)"
+check "dash file allow-dirty: no command read it as an option" "$(no_option_error && echo 0 || echo 1)"
+OUT="$(bash "$SCRIPT" --file -guard.php --dry-run --allow-dirty \
+	--replace "'current_user_can'" "'__return_true'" 2>&1)"
+STATUS=$?
+check "dash file allow-dirty dry-run: shows both sides of the mutation" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q "^-.*'current_user_can'" && echo "$OUT" | grep -q '^+.*__return_true' && echo 0 || echo 1 )"
+check "dash file allow-dirty dry-run: restored" "$(dash_as_dirty && echo 0 || echo 1)"
+git checkout -q -- ./-guard.php
+
+# ---- 17. no copy, no run: when the copy before the mutation cannot be taken,
+#      it stops with the file untouched. Unguarded, it mutated the file anyway,
+#      ran the tests, and left the file mutated when the restore failed too.
+#      A cp that always fails stands in for any reason the copy may fail.
+mkdir -p "$W/nocp" "$W/tmp17"
+printf '#!/bin/sh\necho "cp: stand-in failure" >&2\nexit 1\n' > "$W/nocp/cp"
+chmod +x "$W/nocp/cp"
+OUT="$(PATH="$W/nocp:$PATH" TMPDIR="$W/tmp17" bash "$SCRIPT" --file guard.php \
+	--test-cmd "echo run >> '$W/runs17.txt'; ./runner.sh" --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "no copy: exits 2" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
+check "no copy: says nothing was changed" "$(echo "$OUT" | grep -q 'nothing was changed' && echo 0 || echo 1)"
+check "no copy: the file is untouched" "$(clean_tree && [ "$(cat guard.php)" = "$ORIGINAL" ] && echo 0 || echo 1)"
+check "no copy: the tests never ran" "$( [ ! -e "$W/runs17.txt" ] && echo 0 || echo 1 )"
+check "no copy: leaves no work directory behind" "$( [ -z "$(ls -A "$W/tmp17")" ] && echo 0 || echo 1 )"
+git checkout -q -- guard.php
+
 echo ""
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]
