@@ -429,18 +429,35 @@ git checkout -q -- ./-guard.php
 # ---- 17. no copy, no run: when the copy before the mutation cannot be taken,
 #      it stops with the file untouched. Unguarded, it mutated the file anyway,
 #      ran the tests, and left the file mutated when the restore failed too.
-#      A cp that always fails stands in for any reason the copy may fail.
-mkdir -p "$W/nocp" "$W/tmp17"
+#      A cp that always fails stands in for any reason the copy may fail, and a
+#      mktemp that makes a known directory shows whether the work directory is
+#      left behind (macOS mktemp -d ignores TMPDIR).
+mkdir -p "$W/nocp"
 printf '#!/bin/sh\necho "cp: stand-in failure" >&2\nexit 1\n' > "$W/nocp/cp"
-chmod +x "$W/nocp/cp"
-OUT="$(PATH="$W/nocp:$PATH" TMPDIR="$W/tmp17" bash "$SCRIPT" --file guard.php \
+cat > "$W/nocp/mktemp" <<EOF
+#!/bin/sh
+mkdir "$W/work17" && echo "$W/work17"
+EOF
+chmod +x "$W/nocp/cp" "$W/nocp/mktemp"
+OUT="$(PATH="$W/nocp:$PATH" bash "$SCRIPT" --file guard.php \
 	--test-cmd "echo run >> '$W/runs17.txt'; ./runner.sh" --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "no copy: exits 2" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
 check "no copy: says nothing was changed" "$(echo "$OUT" | grep -q 'nothing was changed' && echo 0 || echo 1)"
 check "no copy: the file is untouched" "$(clean_tree && [ "$(cat guard.php)" = "$ORIGINAL" ] && echo 0 || echo 1)"
 check "no copy: the tests never ran" "$( [ ! -e "$W/runs17.txt" ] && echo 0 || echo 1 )"
-check "no copy: leaves no work directory behind" "$( [ -z "$(ls -A "$W/tmp17")" ] && echo 0 || echo 1 )"
+check "no copy: leaves no work directory behind" "$( [ ! -e "$W/work17" ] && echo 0 || echo 1 )"
+git checkout -q -- guard.php
+# A cp that reports success but copies nothing: the copy is compared with the
+# file before anything is mutated, not trusted on cp's word.
+mkdir -p "$W/fakecp"
+printf '#!/bin/sh\nexit 0\n' > "$W/fakecp/cp"
+chmod +x "$W/fakecp/cp"
+OUT="$(PATH="$W/fakecp:$PATH" bash "$SCRIPT" --file guard.php \
+	--test-cmd "echo run >> '$W/runs17b.txt'; ./runner.sh" --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "copy that does not match: exits 2 saying nothing was changed" "$( [ "$STATUS" -eq 2 ] && echo "$OUT" | grep -q 'nothing was changed' && echo 0 || echo 1 )"
+check "copy that does not match: the file is untouched and the tests never ran" "$(clean_tree && [ ! -e "$W/runs17b.txt" ] && echo 0 || echo 1)"
 git checkout -q -- guard.php
 
 # ---- 18. a file named out.txt, the name of the runner's output: the pre-run
