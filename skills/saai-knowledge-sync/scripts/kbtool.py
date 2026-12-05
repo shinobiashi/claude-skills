@@ -79,8 +79,9 @@ def parse_front_matter(text, path):
 
 def esc(text, quote=False):
     """Escape text for the page. The site runs shortcodes in the content of every post, code blocks
-    included, so an opening bracket becomes &#91; (as the editor's code block saves it): a page that
-    explains a shortcode shows it instead of running it."""
+    and quoted attributes such as href and src included (do_shortcodes_in_html_tags()), so an opening
+    bracket becomes &#91; (as the editor's code block saves it): a page that explains a shortcode
+    shows it instead of running it. A browser reads &#91; in an attribute as [."""
     return html.escape(text, quote=quote).replace('[', '&#91;')
 
 
@@ -99,7 +100,7 @@ def inline(text):
             url = m.group(4)
             if not re.match(r'https?://|/(?!/)', url):
                 raise ValueError(f'a link must be http(s) or start with one /: {url}')
-            out.append('<a href="' + html.escape(url, quote=True) + '">' + inline(m.group(3)) + '</a>')
+            out.append('<a href="' + esc(url, quote=True) + '">' + inline(m.group(3)) + '</a>')
         pos = m.end()
     out.append(esc(text[pos:]))
     return ''.join(out)
@@ -193,7 +194,7 @@ def to_blocks(body, path):
                 if not url.startswith('https://'):
                     raise ValueError(f'an image must be an https:// URL (upload it to the site first): {url}')
                 blocks.append('<!-- wp:image {"sizeSlug":"full","linkDestination":"none","style":{"color":{"duotone":"unset"}}} -->\n'
-                              '<figure class="wp-block-image size-full"><img src="' + html.escape(url, quote=True)
+                              '<figure class="wp-block-image size-full"><img src="' + esc(url, quote=True)
                               + '" alt="' + esc(alt, quote=True) + '"/></figure>\n<!-- /wp:image -->')
                 i += 1
                 continue

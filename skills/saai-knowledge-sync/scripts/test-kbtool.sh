@@ -66,7 +66,8 @@ source_file "$D" kb 01-a kb-a 10 cat-a \
 	'| H1 | H2 |' '|---|---|' '| a | b < c |' '' \
 	'```' 'define( "X", true ); // <tag>' '```' '' \
 	'Put `[my_code]` or [plain] on a page.' '' \
-	'```' '[my_code id="1"]' '```'
+	'```' '[my_code id="1"]' '```' '' \
+	'See [the list](https://example.com/?q=[my_link]) first.'
 source_file "$D" faq q1 faq-q1 10 cat-b 'An answer.'
 manifest "$D"
 
@@ -92,6 +93,8 @@ file_has "a shortcode in inline code is not run by the site" "$W/kb.html" '<code
 file_has "a shortcode in the text is not run by the site" "$W/kb.html" ' or &#91;plain] on a page.'
 file_has "a shortcode in a code block is not run by the site" "$W/kb.html" '<code>&#91;my_code id="1"]</code></pre>'
 file_hasnt "no raw opening bracket of a shortcode" "$W/kb.html" '[my_code'
+file_has "a shortcode in a link URL is not run by the site" "$W/kb.html" '<a href="https://example.com/?q=&#91;my_link]">the list</a>'
+file_hasnt "no raw opening bracket in a link URL" "$W/kb.html" '[my_link'
 
 # Problems ----------------------------------------------------------------------------------
 
@@ -271,13 +274,16 @@ status "a future base does not matter without FAQs" 0
 
 I="$W/images"
 source_file "$I" kb 01-img kb-img 10 cat-a \
-	'## Heading' '' 'Text before.' '![The "COD" panel & more](https://example.com/wp-content/uploads/a.png)' 'Text after.'
+	'## Heading' '' 'Text before.' '![The "COD" panel & more](https://example.com/wp-content/uploads/a.png)' 'Text after.' '' \
+	'![Shot](https://example.com/wp-content/uploads/[my_img].png)'
 manifest "$I"
 run build "$I" "$W/images.json"
 status "an image line builds" 0
 file_has "an image becomes an image block without the theme duotone" "$W/images.json" 'wp:image {\"sizeSlug\":\"full\",\"linkDestination\":\"none\",\"style\":{\"color\":{\"duotone\":\"unset\"}}}'
 file_has "the alt text is escaped" "$W/images.json" 'alt=\"The &quot;COD&quot; panel &amp; more\"'
 file_has "the text after an image is its own paragraph" "$W/images.json" '<p>Text after.</p>'
+file_has "a shortcode in an image URL is not run by the site" "$W/images.json" 'src=\"https://example.com/wp-content/uploads/&#91;my_img].png\"'
+file_hasnt "no raw opening bracket in an image URL" "$W/images.json" '[my_img'
 source_file "$I" kb 02-noalt kb-noalt 20 cat-a '## Heading' '' '![](https://example.com/a.png)'
 source_file "$I" kb 03-local kb-local 30 cat-a '## Heading' '' '![Alt](images/a.png)'
 source_file "$I" kb 04-inline kb-inline 40 cat-a '## Heading' '' 'See ![Alt](https://example.com/a.png) here.'
