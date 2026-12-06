@@ -188,8 +188,10 @@ restore() {
 # The copy goes only once the file is back. Deleting it unconditionally threw
 # away the way back the failure message pointed to: with --allow-dirty git
 # could not bring the file back either, and the uncommitted changes were lost
-# (issue #29). The message comes from here alone, as one line naming the copy
-# (mutate-batch.py reports the last "mutate-check.sh: " line). Once only: after
+# (issue #29). The message comes from here alone, as one line naming the copy.
+# mutate-batch.py prints it when the file is left changed, after trying to write
+# the file back itself, and stops; when only `git diff --quiet` failed (the bytes are back),
+# it reads it as the entry's ERROR reason and goes on. Once only: after
 # the INT / TERM trap runs this and exits, the EXIT trap calls it again.
 # Signals are ignored from here on, and by the cp it starts: a second Ctrl-C
 # during the restore ran the trap again, which returned at once and exited
