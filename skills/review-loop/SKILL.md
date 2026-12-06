@@ -298,7 +298,7 @@ null の参照や型エラーは、ガードを外して正当に起きるので
 - **復元を検証する**（実行前に取った控えと 1 バイトも違わないこと、既定ではさらに `git diff` が空であることを確認し、
   違えば exit 2 で大きく報告）。そのため既定では開始時にそのファイルが clean であることも要求する。
   復元できなかったときは控えを消さずに残し、RESTORE FAILED の行にその場所を出す（手で書き戻す。以前は終了時に控えごと
-  作業ディレクトリを消していて、`--allow-dirty` では未コミットの内容を戻せなかった。issue #29）。
+  作業ディレクトリを消していて、`--allow-dirty` では未コミットの内容を戻せなかった。issue #29）。後始末の間は INT・TERM を無視する（2 回目の Ctrl-C で、控えの場所を出す前に終わらないように）。
   未コミットの修正を試す時は `--allow-dirty` を付ける: 検証は控えとの比較だけになり、未コミットの変更はそのまま残る。
   強制終了（SIGKILL）されると `git checkout` では戻せないので、控えの場所を最初に stderr へ出す
   （実績: omotegae-project PR #81 の確認ゲート前に、この手順を手書きして控えの置き場所を取り違え、復元に一度失敗した）
@@ -308,7 +308,7 @@ null の参照や型エラーは、ガードを外して正当に起きるので
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）
 
-`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（107件）が走る
+`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（109件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
 
 ### 何個もまとめて試す（`scripts/mutate-batch.py`）
