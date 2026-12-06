@@ -57,7 +57,8 @@
 #   0  the mutation was caught (the guard is genuinely covered)
 #   1  the mutation was NOT caught (tests passed, the wrong test failed, the
 #      mutation broke the code, or --only saw other tests fail)
-#   2  setup error — nothing was concluded (and the file is restored)
+#   2  RESTORE FAILED (the copy taken before the run is kept, and its path
+#      printed), or setup error — nothing was concluded (the file is restored)
 
 set -uo pipefail
 
@@ -169,7 +170,23 @@ restore() {
 	RESTORED=1
 	cp -- "$BACKUP" "$FILE"
 }
-cleanup() { restore; rm -rf "$WORK_DIR"; }
+# The copy goes only once the file is back. Deleting it unconditionally threw
+# away the way back the failure message pointed to: with --allow-dirty git
+# could not bring the file back either, and the uncommitted changes were lost
+# (issue #29). The message comes from here alone, as one line naming the copy
+# (mutate-batch.py reports the last "mutate-check.sh: " line). Once only: after
+# the INT / TERM trap runs this and exits, the EXIT trap calls it again.
+CLEANED=0
+cleanup() {
+	[ "$CLEANED" -eq 0 ] || return 0
+	CLEANED=1
+	restore
+	if is_restored; then
+		rm -rf "$WORK_DIR"
+	else
+		printf '%s: RESTORE FAILED — %s still differs from its state before the run; the copy taken before it is kept at %s: copy it back by hand.\n' "$PROG" "$FILE" "$BACKUP" >&2
+	fi
+}
 # Byte-for-byte against the pre-run copy — valid with or without uncommitted
 # changes. A clean file must also still match git.
 is_restored() {
@@ -250,7 +267,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
 	say "--- mutation (not run, will be restored) ---"
 	show_diff
 	restore
-	is_restored || die "RESTORE FAILED — $FILE still differs; recover it by hand"
+	is_restored || exit 2   # cleanup reports it and keeps the copy
 	say "restored."
 	exit 0
 fi
@@ -263,10 +280,7 @@ bash -c "$TEST_CMD" >"$OUT_FILE" 2>&1
 TEST_STATUS=$?
 
 restore
-if ! is_restored; then
-	printf '%s: RESTORE FAILED — %s still differs from its state before the run. Recover it by hand.\n' "$PROG" "$FILE" >&2
-	exit 2
-fi
+is_restored || exit 2   # cleanup reports it and keeps the copy
 if [ "$ALLOW_DIRTY" -eq 1 ]; then
 	say "--- restored, $FILE is byte-identical to its state before the run (uncommitted changes kept) ---"
 else
