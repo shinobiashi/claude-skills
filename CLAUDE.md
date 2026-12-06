@@ -7,6 +7,7 @@
 - `shellcheck -x skills/<name>/scripts/*.sh`。dev-cycle・wc-am-internal-license などは変更前から指摘が残っているので、旧版（`git archive`）と今の版の `shellcheck -f gcc` の出力を、行番号を除いて並べ替えて比べ、増えていないことを確かめる
 - Python は `python3 -c 'import ast; ast.parse(open("x.py").read())'` で構文だけ確かめる（`py_compile` は `__pycache__` を残す）
 - テストを足したら、修正前のスクリプトで落ちることも確かめる。テストの多くは対象スクリプトのパスを引数に取る（`bash test-x.sh <旧版のパス>`）。旧版はスキルのディレクトリごと取り出す（`git archive <commit> skills/<name> | tar -x -C <一時ディレクトリ>`）。`git show` で 1 ファイルだけ書き出すと実行ビットが落ち、`generate.py` が読む `../templates` のような隣のディレクトリも無いので、旧版が落ちても、テストが捕まえたのか環境の欠けなのか見分けられない
+- 旧版に新しいテストを当てるときは、場面ごとにフィクスチャを元に戻す（`git checkout -q -- <file>`）。旧版はファイルを壊したまま次の場面へ進むので、戻さないと後の場面が偶然通り、どの件が捕まえたかを読み違える。偽のコマンドは `PATH` の先頭に置き、場所を確かめたいディレクトリは偽の `mktemp` で固定する（macOS の `mktemp -d` は `TMPDIR` を見ないので、`TMPDIR` で調べた確認は空振りしていた。PR #28）
 - ミューテーション検証（review-loop の `mutate-check.sh`）は `--failure-line '^  FAIL - '` を付ける（`test-*.sh` は失敗を `  FAIL - <名前>` で出す）。何個もまとめて試す `mutate-batch.py` では、JSON のトップに `"failure_line": "^  FAIL - "` を書けば全件に効く
 - WordPress に依存する PHP（`wp eval-file` で動かすもの）は `php -l` で済ませず、偽の `$wpdb` と WP / WP-CLI のスタブで実際に動かすテストを書く（見本: `wc-studio-prod-copy/scripts/test-anonymize.sh`・`test-inventory.sh`。PR #5 では洗い出しの追加分が 1 ラウンドの間、一度も実行されていなかった）
 - ブラウザーで動くもの（録音用ページ、`javascript_tool` に貼るスニペット）は、Playwright（`~/Dev/Japanized-for-WooCommerce/node_modules/playwright`）の Chromium で動かす。マイクは `--use-fake-device-for-media-stream`、管理画面は `~/Studio/*/wp-content/plugins/woocommerce/` の実際のテンプレートのマークアップで作り、REST は `page.route` の偽物にする。スクリプトは scratchpad に置く（PR #16・#18）
