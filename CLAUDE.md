@@ -5,10 +5,11 @@
 ## 品質チェック（CI は無い）
 - 変更したスキルの `scripts/test-*.sh`（偽の `gh` やスタブのツールで動くシナリオテスト。ネットワーク不要）
 - `shellcheck -x skills/<name>/scripts/*.sh`。dev-cycle・wc-am-internal-license などは変更前から指摘が残っているので、旧版（`git archive`）と今の版の `shellcheck -f gcc` の出力を、行番号を除いて並べ替えて比べ、増えていないことを確かめる
-- Python は `python3 -c 'import ast; ast.parse(open("x.py").read())'` で構文だけ確かめる（`py_compile` は `__pycache__` を残す）
+- Python は `python3 -c 'import ast; ast.parse(open("x.py").read())'` で構文だけ確かめる（`py_compile` は `__pycache__` を残す）。Python のスクリプトのテストは `/usr/bin/python3`（3.9）でも流す（PATH の `python3` は 3.14 で、例えば `Path.is_file` が `PermissionError` を出さないので、古い版向けの `except` を通らない。PR #34）
 - テストを足したら、修正前のスクリプトで落ちることも確かめる。テストの多くは対象スクリプトのパスを引数に取る（`bash test-x.sh <旧版のパス>`）。旧版はスキルのディレクトリごと取り出す（`git archive <commit> skills/<name> | tar -x -C <一時ディレクトリ>`）。`git show` で 1 ファイルだけ書き出すと実行ビットが落ち、`generate.py` が読む `../templates` のような隣のディレクトリも無いので、旧版が落ちても、テストが捕まえたのか環境の欠けなのか見分けられない
 - 旧版に新しいテストを当てるときは、場面ごとにフィクスチャを元に戻す（`git checkout -q -- <file>`）。旧版はファイルを壊したまま次の場面へ進むので、戻さないと後の場面が偶然通り、どの件が捕まえたかを読み違える。偽のコマンドは `PATH` の先頭に置き、場所を確かめたいディレクトリは偽の `mktemp` で固定する（macOS の `mktemp -d` は `TMPDIR` を見ないので、`TMPDIR` で調べた確認は空振りしていた。PR #28）
 - ミューテーション検証（review-loop の `mutate-check.sh`）は `--failure-line '^  FAIL - '` を付ける（`test-*.sh` は失敗を `  FAIL - <名前>` で出す）。何個もまとめて試す `mutate-batch.py` では、JSON のトップに `"failure_line": "^  FAIL - "` を書けば全件に効く
+- review-loop 自身のスクリプト（`mutate-check.sh`・`mutate-batch.py`）に変異を当てるときは、2 本を scratchpad に写してそこから動かす（作業ツリーの版で動かすと、変異した自分自身で走る）。レビューの修正の後は、変異の一覧を最終の HEAD で流し直す（修正で書き換わった行の OLD は古くなる。PR #34 の B7 は R1 の修正の後、一度も流していなかった）
 - review-loop の独立サブエージェントが PR の worktree でテストを流している間に自分で変異を当てるときは、`git worktree add --detach` の別の worktree で行う（同じ作業ツリーだと、変異したファイルをサブエージェントのテストが読む）。サブエージェントに RESTORE FAILED を再現させるときは、偽の `mktemp` で作業ディレクトリを scratchpad に固定するよう指示する（PR #32 では `$TMPDIR` に控えが 3 つ残り、サブエージェントは消せなかった）
 - trap・シグナルを扱うスクリプトのテストは、PATH の bash（Homebrew 5.x）で流す。`/bin/bash` 3.2 は trap の中で届いたシグナルの trap を後回しにするので、bash 5 でだけ起きる不具合をテストが捕まえない（PR #30 の 2 回目の Ctrl-C）。3.2 でも通ることは別に確かめる
 - Edit の置き換えで、新しい文字列の末尾の空白が落ちることがある（PR #30 で `--only` の桁と `sed '…'` の空白が消えた）。コミットの前に、`git diff <base> -w --stat` と `git diff <base> --stat` が同じこと（空白だけの変更が無いこと）を確かめる
