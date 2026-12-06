@@ -471,7 +471,9 @@ def main(argv=None):
                     if held == 'same':
                         advice = f'it is not needed: delete its temporary directory {copy.parent.parent} (all of it, not only pre-run/)'
                     elif held == 'other':
-                        advice = 'it holds other bytes (the file changed as the entry started?): compare the two before deleting that copy'
+                        # Its restore copied it over the file, so something
+                        # changed one of the two since: not to be deleted.
+                        advice = 'it holds other bytes than the file: compare the two before deleting that copy'
                     else:
                         advice = 'it could not be read: check it before deleting it'
                     say(line, sys.stderr)

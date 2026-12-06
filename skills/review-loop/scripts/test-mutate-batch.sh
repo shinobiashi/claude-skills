@@ -876,7 +876,7 @@ check "killed after its restore, clean file: the clean pre-run line, the copy no
 reset26
 reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
 OUT="$(KILLCP_TOUCH=1 PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" late-kill.json 2>&1)"; STATUS=$?
-check "killed after its restore, the copy changed: says it holds other bytes, not that it is not needed" "$( [ "$STATUS" -eq 2 ] && cmp -s guard.php "$W/before26" && names_prerun && as_before capability 'it holds other bytes (the file changed as the entry started?): compare the two before deleting that copy' && ! has 'not needed' && echo 0 || echo 1 )"
+check "killed after its restore, the copy changed: says it holds other bytes, not that it is not needed" "$( [ "$STATUS" -eq 2 ] && cmp -s guard.php "$W/before26" && names_prerun && as_before capability 'it holds other bytes than the file: compare the two before deleting that copy' && ! has 'not needed' && echo 0 || echo 1 )"
 reset26
 reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
 OUT="$(PATH="$W/killcp:$PATH" python3 -B readbytes-raises.py "$SCRIPT" late-kill.json 2>&1)"; STATUS=$?
