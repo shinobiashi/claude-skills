@@ -67,7 +67,8 @@ One line per entry as it finishes:
   NOT CAUGHT   they did not (with mutate-check.sh's verdict: NOT CAUGHT,
                NOT CAUGHT BY THE NAMED TEST, NOT CAUGHT CLEANLY or BROKEN)
   ERROR        nothing was concluded (with the reason)
-  STOPPED      a signal interrupted it (the file is as before)
+  STOPPED      a signal interrupted it (the file is as before; when only
+               git still sees a change, with mutate-check.sh's RESTORE FAILED line)
 then the counts and the names of the entries that were not caught. A guard
 that another one already covers shows up there too: whether that is a gap is
 the reader's call. What the terminal cannot encode (a Japanese name on an
@@ -483,7 +484,13 @@ def main(argv=None):
             if signals.received is not None and code not in (0, 1):
                 # Only mutate-check.sh's trap (exit 2) or a signal ends it so; a
                 # 0 or 1 is a finished verdict, kept before the batch stops.
-                say(f'{"STOPPED":<11} {entry["name"]}: interrupted (the file is as before)')
+                # The bytes are as before (else the file was written back
+                # above), but when only git still sees a change (a test changed
+                # its mode, or staged it), mutate-check.sh's RESTORE FAILED line
+                # says so: "the file is as before" alone hid it (issue #35).
+                failed = [line for line in output.splitlines() if line.startswith('mutate-check.sh: RESTORE FAILED')]
+                why = f'interrupted; {failed[-1]}' if failed else 'interrupted (the file is as before)'
+                say(f'{"STOPPED":<11} {entry["name"]}: {why}')
                 break
             state, why = verdict(code, output)
             if dry_run and state == 'CAUGHT':

@@ -889,6 +889,38 @@ OUT="$(PATH="$W/mk26:$PATH" python3 -B readbytes-raises.py "$SCRIPT" killed.json
 check "killed, written back, the copy unreadable: says it could not be read, not that it holds other bytes" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && cmp -s guard.php "$W/before26" && names_prerun && has 'guard.php was not as before "capability" after it ran; wrote back the copy taken before it, but could not read the pre-run copy mutate-check.sh left (named above) to compare it with what was written back: check it before deleting it. Stopping.' && ! has 'holds other bytes' && echo 0 || echo 1 )"
 reset26
 
+# ---- 30. a Ctrl-C to the process group while the test has changed the file's
+#      mode: mutate-check.sh puts the bytes back, but git still sees the mode,
+#      and its RESTORE FAILED line says so. The batch said only "interrupted
+#      (the file is as before)" (issue #35).
+reset; cp guard.php "$W/before30"
+cat > slow-mode.sh <<'EOF'
+#!/usr/bin/env bash
+chmod +x guard.php
+echo started >> started.txt
+i=0
+while [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+exit 0
+EOF
+chmod +x slow-mode.sh
+printf '{"file": "guard.php", "test_cmd": "./slow-mode.sh", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > slow-mode.json
+python3 -c 'import os, sys; os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' \
+	python3 -B "$SCRIPT" slow-mode.json > ctrlc-mode.out 2>&1 &
+PID=$!
+for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
+if [ -f started.txt ]; then
+	kill -INT -- "-$PID" 2>/dev/null
+	wait "$PID"; STATUS=$?
+	OUT="$(cat ctrlc-mode.out)"
+	check "ctrl-c, mode changed: exits 130, the bytes are as before" "$( [ "$STATUS" -eq 130 ] && cmp -s guard.php "$W/before30" && echo 0 || echo 1 )"
+	check "ctrl-c, mode changed: STOPPED with the RESTORE FAILED line, not \"the file is as before\"" "$(has 'STOPPED     capability: interrupted; mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' && ! has '(the file is as before)' && echo 0 || echo 1)"
+	check "ctrl-c, mode changed: the next entry does not start" "$( [ "$(grep -c . started.txt)" -eq 1 ] && echo 0 || echo 1 )"
+else
+	kill -KILL -- "-$PID" 2>/dev/null
+	bad "ctrl-c, mode changed: the slow entry did not start"
+fi
+chmod 644 guard.php
+
 echo
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]
