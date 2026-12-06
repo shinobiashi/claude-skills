@@ -661,6 +661,14 @@ STATUS=$?
 check "pre-run line, a file git does not track: the only way back, not that git has it" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" loose.php && ! grep -q 'git has it too' <<<"$OUT" && echo 0 || echo 1 )"
 rm -f loose.php
 reset19
+# The name is read literally: as a pathspec, "[gu]uard.php" matches the
+# tracked guard.php, and the untracked file got the clean wording.
+printf 'keep current_user_can\n' > '[gu]uard.php'
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file '[gu]uard.php' --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "pre-run line, an untracked name that globs a tracked file: the only way back" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" '[gu]uard.php' && ! grep -q 'git has it too' <<<"$OUT" && echo 0 || echo 1 )"
+rm -f '[gu]uard.php'
+reset19
 
 echo ""
 echo "passed: $PASS  failed: $FAIL"

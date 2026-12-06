@@ -183,12 +183,13 @@ fi
 # file back, but only this line names the directory left behind (issue #35).
 # A file git does not track passes the clean check above (git diff does not
 # see it), but git has no version of it: the copy is the only way back, and
-# "git has it too" would invite deleting it.
+# "git has it too" would invite deleting it. The name is read literally: as a
+# pathspec, an untracked "[ab].php" matched a tracked "a.php".
 # Neither form names a git command: `git checkout` would bring back a mutation
 # the test staged. mutate-batch.py matches both forms as written, to name the
 # copy a hard kill leaves, and so the RESTORE FAILED line in cleanup below,
 # to name the copy a failed restore keeps: keep them in step.
-if [ "$ALLOW_DIRTY" -eq 1 ] || ! git ls-files --error-unmatch -- "$FILE" >/dev/null 2>&1; then
+if [ "$ALLOW_DIRTY" -eq 1 ] || ! GIT_LITERAL_PATHSPECS=1 git ls-files --error-unmatch -- "$FILE" >/dev/null 2>&1; then
 	printf '%s: the pre-run copy of %s is %s (the only way back if this run is killed hard)\n' "$PROG" "$FILE" "$BACKUP" >&2
 elif [ "$QUIET" -eq 0 ]; then
 	printf '%s: the pre-run copy of %s is %s (a way back if this run is killed hard; the file was clean, so git has it too)\n' "$PROG" "$FILE" "$BACKUP" >&2
