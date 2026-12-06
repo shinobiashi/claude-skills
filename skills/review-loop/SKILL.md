@@ -307,7 +307,7 @@ null の参照や型エラーは、ガードを外して正当に起きるので
   （実績: omotegae-project PR #81 の確認ゲート前に、この手順を手書きして控えの置き場所を取り違え、復元に一度失敗した）。
   clean なファイルでも控えの場所を出す（`a way back …; the file was clean, so git has it too` と、git にも元の版があると書く。`--quiet` では出さない）。
   強制終了で作業ディレクトリが残ったときに、それを名指すのはこの行だけなので（issue #35）。git が追跡していないファイル（名前は glob ではなく文字どおりに照らす）は clean の確認を通るが git に版が無いので、
-  `--allow-dirty` と同じく「the only way back」と書き、`--quiet` でも出す。どちらの文言にも `git checkout` は書かない
+  `--allow-dirty` と同じく「the only way back」と書き、`--quiet` でも出す。どちらの文言にも `git checkout` は書かない。
 - **no-op の変異を拒否する**。マッチしなかった変異はファイルを変えないままテストを通し、
   「ガードは覆われている」と誤読させる。実績: `perm => 'editable'` を足しただけの修正が
   `post_status => 'any'` のせいで実際には無効だった件は、この種の取り違えと紙一重だった
