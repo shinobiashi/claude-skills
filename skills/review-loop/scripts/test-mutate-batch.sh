@@ -354,6 +354,7 @@ reset; write leak.json "$COVERED" "$BLOCK"
 OUT="$(MUTATE_BATCH_CHECK="$PWD/leaky-check.sh" python3 -B "$SCRIPT" leak.json 2>&1)"; STATUS=$?
 check "leak: exits 2" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
 check "leak: says it wrote the file back" "$(has 'wrote back the copy taken before it. Stopping.' && echo 0 || echo 1)"
+check "leak: no copy kept by mutate-check.sh, none mentioned" "$(has 'RESTORE FAILED' || has 'mutate-check.sh kept' && echo 1 || echo 0)"
 check "leak: the file is as before" "$(clean_tree && echo 0 || echo 1)"
 check "leak: no entry after it runs" "$( [ "$(grep -c . leaks.txt)" -eq 1 ] && echo 0 || echo 1 )"
 
@@ -558,6 +559,68 @@ OUT="$(batch badre.json)"; STATUS=$?
 check "invalid expect: exits 2, an ERROR naming the pattern" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       bad pattern: mutate-check.sh: --expect is not a valid extended regular expression: hides (' && echo 0 || echo 1)"
 check "invalid expect: its tests never ran, the next entry's did" "$( [ "$(runs)" -eq 1 ] && has 'CAUGHT      capability' && has '2 of 2 entries: 1 CAUGHT, 1 ERROR' && echo 0 || echo 1)"
 check "invalid expect: the file is restored" "$(clean_tree && echo 0 || echo 1)"
+
+# ---- 26. mutate-check.sh cannot restore the file and keeps its pre-run copy:
+#      the batch prints the RESTORE FAILED line naming it, without --verbose.
+#      Unshown, a file the batch could not write back either had no way back
+#      named (with allow_dirty the uncommitted content was only in that copy),
+#      and a written-back one left the copy behind unannounced (issue #31).
+#      A cp that hands its first call (the pre-run copy) to the real cp and fails
+#      from the second (the restore) leaves the file to the batch; a test that
+#      makes the file read-only stops the batch's write too. The first mktemp
+#      makes a known directory, to show what is left behind.
+REAL_CP="$(command -v cp)"
+REAL_MKTEMP="$(command -v mktemp)"
+mkdir -p "$W/badcp26" "$W/mk26"
+cat > "$W/badcp26/cp" <<EOF
+#!/bin/sh
+n=\$(cat "$W/cp-calls" 2>/dev/null || echo 0)
+n=\$((n + 1))
+echo "\$n" > "$W/cp-calls"
+[ "\$n" -eq 1 ] && exec "$REAL_CP" "\$@"
+echo "cp: stand-in failure" >&2
+exit 1
+EOF
+cat > "$W/mk26/mktemp" <<EOF
+#!/bin/sh
+[ -e "$W/work26" ] && exec "$REAL_MKTEMP" "\$@"
+mkdir "$W/work26" && echo "$W/work26"
+EOF
+cp "$W/mk26/mktemp" "$W/badcp26/mktemp"
+chmod +x "$W/badcp26/cp" "$W/badcp26/mktemp" "$W/mk26/mktemp"
+KEPT="$W/work26/pre-run/guard.php"
+reset26() { chmod 644 guard.php; rm -rf "$W/work26" "$W/cp-calls"; git checkout -q -- guard.php; }
+names_kept() { grep -F -e 'mutate-check.sh: RESTORE FAILED' <<<"$OUT" | grep -qF -e "kept at $KEPT"; }
+kept_line_first() { # the line comes before the batch's own, which says "(named above)"
+	awk '/mutate-check\.sh: RESTORE FAILED/ && !r { r = NR } /was not as before/ && !w { w = NR } END { exit !(r && w && r < w) }' <<<"$OUT"
+}
+reset; cp guard.php "$W/before26"
+write kept.json "$COVERED" "$BLOCK"
+OUT="$(PATH="$W/badcp26:$PATH" python3 -B "$SCRIPT" kept.json 2>&1)"; STATUS=$?
+check "kept copy, written back: exits 2, mutate-check.sh kept its copy" "$( [ "$STATUS" -eq 2 ] && cmp -s "$W/before26" "$KEPT" && echo 0 || echo 1 )"
+check "kept copy, written back: prints the RESTORE FAILED line naming the copy, before its own" "$(names_kept && kept_line_first && echo 0 || echo 1)"
+check "kept copy, written back: says the copy is not needed" "$(has 'guard.php was not as before "capability" after it ran; wrote back the copy taken before it, so the pre-run copy mutate-check.sh kept (named above) is not needed: delete it with its temporary directory. Stopping.' && echo 0 || echo 1)"
+check "kept copy, written back: the file is as before, no entry after it runs" "$(clean_tree && [ "$(runs)" -eq 1 ] && echo 0 || echo 1)"
+reset26
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+printf '{"file": "guard.php", "test_cmd": "chmod 444 guard.php; exit 1", "allow_dirty": true, "mutations": [%s]}\n' "$COVERED" > kept-stuck.json
+OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" kept-stuck.json 2>&1)"; STATUS=$?
+check "kept copy, not written back: exits 2, the file is still mutated" "$( [ "$STATUS" -eq 2 ] && ! cmp -s guard.php "$W/before26" && echo 0 || echo 1 )"
+check "kept copy, not written back: prints the RESTORE FAILED line naming the copy, before its own" "$(names_kept && kept_line_first && echo 0 || echo 1)"
+check "kept copy, not written back: says to copy it back from there" "$(has 'guard.php was not as before "capability" after it ran; COULD NOT WRITE IT BACK: copy it back by hand from the pre-run copy mutate-check.sh kept (named above). Stopping.' && echo 0 || echo 1)"
+check "kept copy, not written back: the copy holds the uncommitted content byte for byte" "$(cmp -s "$W/before26" "$KEPT" && echo 0 || echo 1)"
+reset26
+# The bytes are back and only `git diff --quiet` fails (the test set the exec
+# bit): the batch has nothing to write back, reads the line as the ERROR reason
+# and goes on (the next entry allows the mode change as uncommitted).
+reset
+printf '{"file": "guard.php", "test_cmd": "./runner.sh", "mutations": [%s, %s]}\n' \
+	'{"name": "mode only", "replace": ["current_user_can", "x"], "test_cmd": "chmod +x guard.php; exit 1"}' \
+	'{"name": "after it", "replace": ["current_user_can", "x"], "expect": "test_hides_invisible_items", "allow_dirty": true}' > kept-mode.json
+OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" kept-mode.json 2>&1)"; STATUS=$?
+check "only git diff fails: an ERROR whose reason is the RESTORE FAILED line" "$(has "ERROR       mode only: mutate-check.sh: RESTORE FAILED — guard.php still differs from its state before the run; the copy taken before it is kept at $KEPT" && echo 0 || echo 1)"
+check "only git diff fails: nothing written back, the next entry runs" "$( [ "$STATUS" -eq 2 ] && ! has 'was not as before' && has 'CAUGHT      after it' && echo 0 || echo 1)"
+reset26
 
 echo
 echo "passed: $PASS, failed: $FAIL"

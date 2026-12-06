@@ -18,8 +18,11 @@ wrong:
     read as \\n), so an OLD written with \\n is found in a CRLF file.
   - After every entry the file is compared with its bytes before the entry.
     When it differs (mutate-check.sh was killed hard, ...), it is written back
-    from that copy and the batch stops. An entry this script itself fails on
-    is an ERROR, and the comparison still runs.
+    from that copy and the batch stops. When mutate-check.sh could not restore
+    it either and kept its own pre-run copy, its RESTORE FAILED line naming
+    that copy is printed too (the way back if this write fails, otherwise
+    something to delete). An entry this script itself fails on is an ERROR,
+    and the comparison still runs.
   - Ctrl-C reaches mutate-check.sh from the terminal, and its trap restores the
     file: this script only waits for it, then stops (subprocess.run would kill
     it on KeyboardInterrupt and leave the file mutated). A Ctrl-C or SIGTERM
@@ -331,6 +334,9 @@ def main(argv=None):
                 say(f'{"ERROR":<11} {entry["name"]}: {results[-1][2]}')
                 continue
             reason = None
+            # Per entry: unset when the precheck refuses or run() raises, and
+            # never a previous entry's lines.
+            output = ''
             try:
                 reason = precheck(entry, before.decode('utf-8', errors='replace'), dry_run)
                 if reason is None:
@@ -350,11 +356,23 @@ def main(argv=None):
                 except OSError:
                     pass
                 put_back = unchanged(path, before)
-                say(
-                    f'{PROG}: {entry["file"]} was not as before "{entry["name"]}" after it ran; '
-                    + ('wrote back the copy taken before it. Stopping.' if put_back else 'COULD NOT WRITE IT BACK: recover it by hand. Stopping.'),
-                    sys.stderr,
-                )
+                # When mutate-check.sh could not restore it either, it kept its
+                # pre-run copy and named it in one line. Shown only with
+                # --verbose, that copy went unmentioned: the way back when this
+                # write fails too (with allow_dirty the uncommitted content is
+                # only there), and left behind for nothing when it works (issue #31).
+                kept = [line for line in output.splitlines() if line.startswith('mutate-check.sh: RESTORE FAILED')]
+                for line in kept:
+                    say(line, sys.stderr)
+                if put_back:
+                    outcome = 'wrote back the copy taken before it' + (
+                        ', so the pre-run copy mutate-check.sh kept (named above) is not needed: delete it with its temporary directory'
+                        if kept else '')
+                else:
+                    outcome = 'COULD NOT WRITE IT BACK: ' + (
+                        'copy it back by hand from the pre-run copy mutate-check.sh kept (named above)'
+                        if kept else 'recover it by hand')
+                say(f'{PROG}: {entry["file"]} was not as before "{entry["name"]}" after it ran; {outcome}. Stopping.', sys.stderr)
                 return 2
             if reason is not None:
                 results.append((entry['name'], 'ERROR', reason))
