@@ -299,6 +299,9 @@ null の参照や型エラーは、ガードを外して正当に起きるので
   違えば exit 2 で大きく報告）。そのため既定では開始時にそのファイルが clean であることも要求する。
   復元できなかったときは控えを消さずに残し、RESTORE FAILED の行にその場所を出す（手で書き戻す。以前は終了時に控えごと
   作業ディレクトリを消していて、`--allow-dirty` では未コミットの内容を戻せなかった。issue #29）。後始末の間は INT・TERM を無視する（2 回目の Ctrl-C で、控えの場所を出す前に終わらないように）。
+  バイト列は戻っていて `git diff` だけが差を報告するとき（テストが mode を変えた・変異したファイルを `git add` した）は、控えはファイルと同じ中身なので消し、
+  RESTORE FAILED の行でバイト列は戻っていると伝える（exit 2 のまま。以前は「copy it back by hand」と出して作業ディレクトリを残していた。issue #33）。
+  `git checkout` は勧めない（ステージされた変異を戻してしまう）
   未コミットの修正を試す時は `--allow-dirty` を付ける: 検証は控えとの比較だけになり、未コミットの変更はそのまま残る。
   強制終了（SIGKILL）されると `git checkout` では戻せないので、控えの場所を最初に stderr へ出す
   （実績: omotegae-project PR #81 の確認ゲート前に、この手順を手書きして控えの置き場所を取り違え、復元に一度失敗した）
@@ -308,7 +311,7 @@ null の参照や型エラーは、ガードを外して正当に起きるので
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）
 
-`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（110件）が走る
+`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（112件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
 
 ### 何個もまとめて試す（`scripts/mutate-batch.py`）
@@ -343,9 +346,14 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
   ERROR にして、残りの件は続ける。手書きのループは `assert` で止まり、後ろの件が走らないまま終わっていた。
   数えるときは `mutate-check.sh` と同じく改行を `\n` にそろえるので、`\n` で書いた複数行の OLD は CRLF のファイルにも当たる
 - 1 件ごとに、ファイルが件の前と 1 バイトも違わないかを自分の控えで比べる。違えば（強制終了など）控えから書き戻して止まる。
-  `mutate-check.sh` も復元に失敗して控えを残したときは、その RESTORE FAILED の行（控えの場所）も `--verbose` なしで出す。
-  こちらも書き戻せなければ、その控えから手で戻す（`allow_dirty` の件では未コミットの内容がそこにしか無い）。書き戻せたら、控えは一時ディレクトリごと消してよい（issue #31）。
-  バイト列は戻っていて `git diff --quiet` だけが失敗したとき（テストが実行ビットを変えたなど）は、書き戻すものが無いので、その行を理由にその件を ERROR にして続ける。
+  `mutate-check.sh` の控えが残っていれば、その場所を出す行も `--verbose` なしで stderr に出す。復元に失敗したときは RESTORE FAILED の行、
+  `allow_dirty` の件で強制終了（SIGKILL）されたときは、走らせる前に出した `the pre-run copy of … is …` の行（issue #31・#33）。
+  どちらも `mutate-check.sh` が書く形のまま照合し、名指しした控えが `pre-run/` の中に実在するときだけ出す。
+  こちらも書き戻せなければ、その控えから手で戻す（`allow_dirty` の件では未コミットの内容がそこにしか無い）。
+  書き戻せたら控えは要らないので、案内に出る一時ディレクトリ（`pre-run/` の 1 つ上。`out.txt` も入っている）ごと消してよい。
+  ただし控えの中身が書き戻した内容と違うとき（件の始まりにファイルが書き換わった。エディターの保存など）は、その書き換えは控えにしか無いので、消す案内はせず、比べるよう伝える。
+  `--verbose` のときはこの行が 2 回出る（`--verbose` の出力は stdout へ、この行は stderr へ出るので、stdout をファイルに流しても控えの場所が画面に残る）。
+  バイト列は戻っていて `git diff --quiet` だけが失敗したとき（テストが実行ビットを変えたなど）は、書き戻すものが無いので、その行を理由にその件を ERROR にして続ける（`mutate-check.sh` は控えを残さない）。
   このスクリプト自身が 1 件の途中で失敗したときも、その件を ERROR にして（比べるのは省かない）残りの件を続ける
 - Ctrl-C は端末から `mutate-check.sh` にも届き、その trap が戻す。こちらは待つだけで、走っている件が戻してから止まる
   （`subprocess.run` だと KeyboardInterrupt で子を殺し、変異が残る）。Ctrl-C・SIGTERM がこちらにだけ届いたときは、走っている件を最後まで待ち、
@@ -355,7 +363,7 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
 - 終了コード: `0` 全件 CAUGHT（`--dry-run` は全件 APPLIES）/ `1` 捕まらない件あり / `2` ERROR の件・書き戻し・JSON の誤り
   （ERROR は何も判定していないので 1 より優先）/ `130` Ctrl-C / `143` SIGTERM。`--verbose` で各件の `mutate-check.sh` の出力も出す
 
-`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（119件）が走る。
+`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（141件）が走る。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 

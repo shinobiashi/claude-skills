@@ -458,6 +458,20 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `review-loop`: `mutate-batch.py` の控えの案内の残り（issue #33。PR #32 の review-loop R1 の 11 件）。
+  `allow_dirty` の件で `mutate-check.sh` が強制終了（SIGKILL）されると、控えの場所は走らせる前に出す `the pre-run copy of … is …` の行にしか無く、batch はそれを `--verbose` のときしか出さなかった
+  （#31 と同じ症状。書き戻せないと `recover it by hand` とだけ出て、未コミットの内容がその控えにしか無いことが分からず、書き戻せたときは作業ディレクトリが案内なしに残った）。
+  RESTORE FAILED の行が無いときはこの行を出すようにした。どちらの行も `mutate-check.sh` が書く形のまま照合し、名指しした控えが `pre-run/` の中に実在するときだけ出す（ほかの `mutate-check.sh: ` の行は出さない）。
+  書き戻せたときは、消してよい一時ディレクトリ（`pre-run/` の 1 つ上）のパスも出す。控えの中身が書き戻した内容と違うとき（件の始まりにファイルが書き換わった）は、
+  その書き換えが控えにしか無いので、消してよいとは言わずに比べるよう伝える。
+  `mutate-check.sh` は、バイト列は戻っていて `git diff --quiet` だけが失敗するとき（テストが mode を変えた・変異したファイルを `git add` した）も「copy it back by hand」と出し、作業ディレクトリを残していた。
+  控えはファイルと同じ中身なので消し、バイト列は戻っていると出すようにした（exit 2 のまま。`git checkout` は、ステージされた変異を戻してしまうので勧めない）。
+  Ctrl-C の後の `stopping after the running entry has restored its file` は、復元に失敗したときも出ていたので `interrupted; no further entry starts.` にした。
+  `--verbose` のときに控えの行が 2 回出る件は直していない（stdout をファイルに流しても控えの場所が画面に残るように。理由をコメントに書いた）。
+  シナリオテスト: `test-mutate-batch.sh` に 22 件（強制終了で書き戻せる場合・書き戻せない場合・サブディレクトリのファイル・控えを取る直前にファイルが変わった場合、
+  実在しない控え・`pre-run/` の外のファイル・別のファイル名や別の末尾の行・無関係な行を出さないこと、控えを調べられないときもトレースバックで落ちないこと、前の件の行を引き継がないこと、行が stderr に出ること）、
+  `test-mutate-check.sh` に 2 件（mode だけが変わる場合）。テストで読み取り専用にしていたファイルはディレクトリに替えた（root では書き込めてしまうため）。
+  旧版で 13 件落ちる（batch 11 件〔うち 4 件は文言を変えた既存の確認〕と check 2 件）。新しいガード 14 か所は、外すと落ちることを `mutate-batch.py` で確かめた
 - `review-loop`: `mutate-batch.py` を通すと、`mutate-check.sh` が復元に失敗して残した控えの場所（RESTORE FAILED の行）が、`--verbose` を付けたときしか出なかった（issue #31。PR #30 の review-loop R1-X1）。
   件の後にファイルが元と違ったときの分岐は自分の控えで書き戻すことだけを扱い、`mutate-check.sh` の出力を見ていなかった。batch も書き戻せないと `recover it by hand` と出るだけで、
   `allow_dirty` の件では未コミットの内容が `mutate-check.sh` の控えにしか無いのに、その場所が出なかった。書き戻せたときは、控えの一時ディレクトリが案内なしに残った。
