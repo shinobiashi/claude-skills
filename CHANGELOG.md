@@ -469,7 +469,7 @@
   Ctrl-C の後の `stopping after the running entry has restored its file` は、復元に失敗したときも出ていたので `interrupted; no further entry starts.` にした。
   `--verbose` のときに控えの行が 2 回出る件は直していない（stdout をファイルに流しても控えの場所が画面に残るように。理由をコメントに書いた）。
   シナリオテスト: `test-mutate-batch.sh` に 22 件（強制終了で書き戻せる場合・書き戻せない場合・サブディレクトリのファイル・控えを取る直前にファイルが変わった場合、
-  実在しない控え・`pre-run/` の外のファイル・別のファイル名や別の末尾の行・無関係な行を出さないこと、控えを調べられないときも止まらないこと、前の件の行を引き継がないこと、行が stderr に出ること）、
+  実在しない控え・`pre-run/` の外のファイル・別のファイル名や別の末尾の行・無関係な行を出さないこと、控えを調べられないときもトレースバックで落ちないこと、前の件の行を引き継がないこと、行が stderr に出ること）、
   `test-mutate-check.sh` に 2 件（mode だけが変わる場合）。テストで読み取り専用にしていたファイルはディレクトリに替えた（root では書き込めてしまうため）。
   旧版で 13 件落ちる（batch 11 件〔うち 4 件は文言を変えた既存の確認〕と check 2 件）。新しいガード 14 か所は、外すと落ちることを `mutate-batch.py` で確かめた
 - `review-loop`: `mutate-batch.py` を通すと、`mutate-check.sh` が復元に失敗して残した控えの場所（RESTORE FAILED の行）が、`--verbose` を付けたときしか出なかった（issue #31。PR #30 の review-loop R1-X1）。
