@@ -20,12 +20,15 @@ wrong:
     When it differs (mutate-check.sh was killed hard, ...), it is written back
     from that copy and the batch stops. When mutate-check.sh left its own
     pre-run copy behind (its restore failed: the RESTORE FAILED line; it was
-    killed hard with allow_dirty: the line naming the pre-run copy), that line
+    killed hard: the line naming the pre-run copy), that line
     is printed too: the way back if this write fails; otherwise, when the copy
     holds what was written back, a temporary directory to delete, named (when
     it holds other bytes, the file changed as the entry started: the two are
-    to be compared). An entry this script itself fails on is an ERROR, and the
-    comparison still runs.
+    to be compared; when it cannot be read, it is to be checked). When the
+    file is as before but mutate-check.sh ended without a verdict and left its
+    copy (killed hard after its restore), the line and what to do with the
+    copy are printed too, and the batch goes on. An entry this script itself
+    fails on is an ERROR, and the comparison still runs.
   - Ctrl-C reaches mutate-check.sh from the terminal, and its trap restores the
     file: this script only waits for it, then stops (subprocess.run would kill
     it on KeyboardInterrupt and leave the file mutated). A Ctrl-C or SIGTERM
@@ -64,7 +67,8 @@ One line per entry as it finishes:
   NOT CAUGHT   they did not (with mutate-check.sh's verdict: NOT CAUGHT,
                NOT CAUGHT BY THE NAMED TEST, NOT CAUGHT CLEANLY or BROKEN)
   ERROR        nothing was concluded (with the reason)
-  STOPPED      a signal interrupted it (the file is as before)
+  STOPPED      a signal interrupted it (the file is as before; when only
+               git still sees a change, with mutate-check.sh's RESTORE FAILED line)
 then the counts and the names of the entries that were not caught. A guard
 that another one already covers shows up there too: whether that is a gap is
 the reader's call. What the terminal cannot encode (a Japanese name on an
@@ -96,6 +100,8 @@ CHECK = os.environ.get('MUTATE_BATCH_CHECK') or str(Path(__file__).resolve().par
 PROG = 'mutate-batch.py'
 ENTRY_KEYS = {'name', 'file', 'test_cmd', 'expect', 'only', 'allow_errors', 'failure_line', 'allow_dirty', 'replace', 'delete_matching'}
 TOP_KEYS = {'file', 'test_cmd', 'failure_line', 'allow_dirty', 'mutations'}
+# How mutate-check.sh starts the line naming its pre-run copy (both forms).
+PRE_RUN = 'mutate-check.sh: the pre-run copy of '
 
 
 class Wrong(Exception):
@@ -270,15 +276,29 @@ def precheck(entry, body, dry_run):
 
 
 def verdict(code, output):
-    """The state of an entry from mutate-check.sh, and the line telling why."""
-    lines = [line for line in output.splitlines() if line.strip()]
+    """The state of an entry from mutate-check.sh, and the line telling why.
+
+    Never the line naming the pre-run copy: mutate-check.sh prints it before
+    anything runs, so it tells where the copy was, not why the entry ended. A
+    run that said nothing after it (killed, or stopped by TERM with the file
+    restored) gave that line as its reason once it was printed for every file
+    (issue #35). A run killed by a signal says so."""
+    lines = [line for line in output.splitlines() if line.strip() and not line.startswith(PRE_RUN)]
     if code == 0:
         return 'CAUGHT', ''
     if code == 1:
         reasons = [line for line in lines if line.startswith(('NOT CAUGHT', 'BROKEN'))]
         return 'NOT CAUGHT', reasons[0] if reasons else (lines[-1] if lines else '(no output)')
     reasons = [line for line in lines if line.startswith('mutate-check.sh: ')]
-    return 'ERROR', (reasons[-1] if reasons else (lines[-1] if lines else f'exit {code}'))
+    if reasons:
+        return 'ERROR', reasons[-1]
+    if code < 0:
+        try:
+            name = f' ({signal.Signals(-code).name})'
+        except ValueError:
+            name = ''
+        return 'ERROR', f'mutate-check.sh was killed by signal {-code}{name}'
+    return 'ERROR', lines[-1] if lines else f'exit {code}'
 
 
 def left_copy(output, file):
@@ -287,16 +307,19 @@ def left_copy(output, file):
     else (None, None).
 
     Two lines name it, matched as mutate-check.sh writes them for this file:
-    RESTORE FAILED (its restore failed and it kept the copy), and with
-    allow_dirty the line it prints before anything runs (all a hard kill
-    leaves, issue #33). RESTORE FAILED wins when both are there. A line counts
-    only when the copy it names is a file in a pre-run/ directory: a copy that
-    is gone is no way back, and a path read wrong is no directory to delete."""
+    RESTORE FAILED (its restore failed and it kept the copy), and the line it
+    prints before anything runs (all a hard kill leaves, issue #33), in its
+    allow_dirty form or its clean-file form (issue #35). RESTORE FAILED wins
+    when both are there. A line counts only when the copy it names is a file
+    in a pre-run/ directory: a copy that is gone is no way back, and a path
+    read wrong is no directory to delete."""
     forms = (
         (f'mutate-check.sh: RESTORE FAILED — {file} still differs from its state before the run; the copy taken before it is kept at ',
          ': copy it back by hand.'),
-        (f'mutate-check.sh: the pre-run copy of {file} is ',
+        (f'{PRE_RUN}{file} is ',
          ' (the only way back if this run is killed hard)'),
+        (f'{PRE_RUN}{file} is ',
+         ' (a way back if this run is killed hard; the file was clean, so git has it too)'),
     )
     lines = output.splitlines()
     for prefix, suffix in forms:
@@ -319,6 +342,16 @@ def unchanged(path, before):
         return path.read_bytes() == before
     except OSError:
         return False
+
+
+def copy_holds(copy, before):
+    """What mutate-check.sh's pre-run copy holds next to the file's bytes
+    before the entry: 'same', 'other' or 'unreadable'. A copy that could not
+    be read used to read as 'other' bytes (issue #35)."""
+    try:
+        return 'same' if copy.read_bytes() == before else 'other'
+    except OSError:
+        return 'unreadable'
 
 
 def run(args):
@@ -372,8 +405,8 @@ def main(argv=None):
                 continue
             reason = None
             # Per entry: unset when the precheck refuses or run() raises, and
-            # never a previous entry's lines.
-            output = ''
+            # never a previous entry's lines or exit status.
+            output, code = '', None
             try:
                 reason = precheck(entry, before.decode('utf-8', errors='replace'), dry_run)
                 if reason is None:
@@ -404,23 +437,48 @@ def main(argv=None):
                 line, copy = left_copy(output, entry['file'])
                 if line is not None:
                     say(line, sys.stderr)
+                held = copy_holds(copy, before) if line is not None else None
                 if put_back and line is None:
                     outcome = 'wrote back the copy taken before it'
-                elif put_back and unchanged(copy, before):
+                elif put_back and held == 'same':
                     outcome = ('wrote back the copy taken before it, so the pre-run copy mutate-check.sh left (named above) is not needed: '
                                f'delete its temporary directory {copy.parent.parent} (all of it, not only pre-run/)')
-                elif put_back:
+                elif put_back and held == 'other':
                     # The file changed between this script's read and
                     # mutate-check.sh's copy (an editor saved it): what was
                     # saved is in that copy only, so it is not to be deleted.
                     outcome = ('wrote back the copy taken before it, but the pre-run copy mutate-check.sh left (named above) holds other bytes '
                                '(the file changed as the entry started?): compare the two before deleting that copy')
+                elif put_back:
+                    outcome = ('wrote back the copy taken before it, but could not read the pre-run copy mutate-check.sh left (named above) '
+                               'to compare it with what was written back: check it before deleting it')
                 else:
                     outcome = 'COULD NOT WRITE IT BACK: ' + (
                         'copy it back by hand from the pre-run copy mutate-check.sh left (named above)'
                         if line is not None else 'recover it by hand')
                 say(f'{PROG}: {entry["file"]} was not as before "{entry["name"]}" after it ran; {outcome}. Stopping.', sys.stderr)
                 return 2
+            if code is not None and code not in (0, 1):
+                # The file is as before, yet mutate-check.sh ended without a
+                # verdict and may have left its copy: killed hard after its
+                # restore and before its cleanup, the copy stays behind with
+                # nothing to write back. Unnamed, the batch said nothing of it
+                # (issue #35). A run with a verdict removed its copy, and the
+                # copy a line of it names is no copy of this entry's.
+                line, copy = left_copy(output, entry['file'])
+                if line is not None:
+                    held = copy_holds(copy, before)
+                    if held == 'same':
+                        advice = f'it is not needed: delete its temporary directory {copy.parent.parent} (all of it, not only pre-run/)'
+                    elif held == 'other':
+                        # Its restore copied it over the file, so something
+                        # changed one of the two since: not to be deleted.
+                        advice = 'it holds other bytes than the file: compare the two before deleting that copy'
+                    else:
+                        advice = 'it could not be read: check it before deleting it'
+                    say(line, sys.stderr)
+                    say(f'{PROG}: {entry["file"]} is as before "{entry["name"]}", but mutate-check.sh ended without removing '
+                        f'its pre-run copy (named above); {advice}.', sys.stderr)
             if reason is not None:
                 results.append((entry['name'], 'ERROR', reason))
                 say(f'{"ERROR":<11} {entry["name"]}: {reason}')
@@ -428,7 +486,13 @@ def main(argv=None):
             if signals.received is not None and code not in (0, 1):
                 # Only mutate-check.sh's trap (exit 2) or a signal ends it so; a
                 # 0 or 1 is a finished verdict, kept before the batch stops.
-                say(f'{"STOPPED":<11} {entry["name"]}: interrupted (the file is as before)')
+                # The bytes are as before (else the file was written back
+                # above), but when only git still sees a change (a test changed
+                # its mode, or staged it), mutate-check.sh's RESTORE FAILED line
+                # says so: "the file is as before" alone hid it (issue #35).
+                failed = [line for line in output.splitlines() if line.startswith('mutate-check.sh: RESTORE FAILED')]
+                why = f'interrupted; {failed[-1]}' if failed else 'interrupted (the file is as before)'
+                say(f'{"STOPPED":<11} {entry["name"]}: {why}')
                 break
             state, why = verdict(code, output)
             if dry_run and state == 'CAUGHT':

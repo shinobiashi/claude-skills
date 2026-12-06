@@ -63,7 +63,7 @@ OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh \
 	--delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "caught: exits 0 when the mutation breaks a test" "$( [ "$STATUS" -eq 0 ] && echo 0 || echo 1 )"
-check "caught: says CAUGHT" "$(echo "$OUT" | grep -q 'CAUGHT' && echo 0 || echo 1)"
+check "caught: says CAUGHT" "$(grep -q 'CAUGHT' <<<"$OUT" && echo 0 || echo 1)"
 check "caught: restores the file" "$(clean_tree && echo 0 || echo 1)"
 check "caught: content is byte-identical" "$( [ "$(cat guard.php)" = "$ORIGINAL" ] && echo 0 || echo 1 )"
 
@@ -72,7 +72,7 @@ OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./blind.sh \
 	--delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "uncovered: exits 1 when the tests pass anyway" "$( [ "$STATUS" -eq 1 ] && echo 0 || echo 1 )"
-check "uncovered: says NOT CAUGHT" "$(echo "$OUT" | grep -q 'NOT CAUGHT' && echo 0 || echo 1)"
+check "uncovered: says NOT CAUGHT" "$(grep -q 'NOT CAUGHT' <<<"$OUT" && echo 0 || echo 1)"
 check "uncovered: restores the file" "$(clean_tree && echo 0 || echo 1)"
 
 # ---- 3. a no-op mutation is refused (would otherwise read as "covered")
@@ -80,7 +80,7 @@ OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh \
 	--delete-matching 'this_pattern_matches_nothing' 2>&1)"
 STATUS=$?
 check "no-op: exits 2" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
-check "no-op: explains that nothing changed" "$(echo "$OUT" | grep -q 'changed nothing' && echo 0 || echo 1)"
+check "no-op: explains that nothing changed" "$(grep -q 'changed nothing' <<<"$OUT" && echo 0 || echo 1)"
 check "no-op: leaves the file alone" "$(clean_tree && echo 0 || echo 1)"
 
 # ---- 4. --expect matches the failing test name
@@ -94,7 +94,7 @@ OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh \
 	--expect 'test_some_other_thing' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "expect: exits 1 when a different test failed" "$( [ "$STATUS" -eq 1 ] && echo 0 || echo 1 )"
-check "expect: says which expectation missed" "$(echo "$OUT" | grep -q 'NOT CAUGHT BY THE NAMED TEST' && echo 0 || echo 1)"
+check "expect: says which expectation missed" "$(grep -q 'NOT CAUGHT BY THE NAMED TEST' <<<"$OUT" && echo 0 || echo 1)"
 
 # ---- 6. a dirty file is refused (restore could not be verified)
 echo "// scratch" >> guard.php
@@ -102,8 +102,8 @@ OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh \
 	--delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "dirty: exits 2" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
-check "dirty: mentions uncommitted changes" "$(echo "$OUT" | grep -q 'uncommitted changes' && echo 0 || echo 1)"
-check "dirty: points at --allow-dirty" "$(echo "$OUT" | grep -q -- '--allow-dirty' && echo 0 || echo 1)"
+check "dirty: mentions uncommitted changes" "$(grep -q 'uncommitted changes' <<<"$OUT" && echo 0 || echo 1)"
+check "dirty: points at --allow-dirty" "$(grep -q -- '--allow-dirty' <<<"$OUT" && echo 0 || echo 1)"
 
 # ---- 6b. --allow-dirty: a fix that is not committed yet (waiting at a
 #      confirmation gate) can be checked; the uncommitted change survives
@@ -113,10 +113,10 @@ OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --allow-dirty \
 	--expect 'test_hides_invisible_items' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "allow-dirty: exits 0 when caught" "$( [ "$STATUS" -eq 0 ] && echo 0 || echo 1 )"
-check "allow-dirty: says CAUGHT" "$(echo "$OUT" | grep -q 'CAUGHT' && echo 0 || echo 1)"
+check "allow-dirty: says CAUGHT" "$(grep -q 'CAUGHT' <<<"$OUT" && echo 0 || echo 1)"
 check "allow-dirty: restores the uncommitted content byte-for-byte" "$(same_as_dirty && echo 0 || echo 1)"
 check "allow-dirty: the uncommitted change is still uncommitted" "$(clean_tree && echo 1 || echo 0)"
-check "allow-dirty: prints where the pre-run copy is" "$(echo "$OUT" | grep -q 'pre-run copy' && echo 0 || echo 1)"
+check "allow-dirty: prints where the pre-run copy is, as the only way back" "$(grep -qF -e 'pre-run copy of guard.php is ' <<<"$OUT" && grep -qF -e '(the only way back if this run is killed hard)' <<<"$OUT" && echo 0 || echo 1)"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./blind.sh --allow-dirty \
 	--delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
@@ -125,12 +125,12 @@ check "allow-dirty: restored after a miss too" "$(same_as_dirty && echo 0 || ech
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --allow-dirty \
 	--delete-matching 'this_pattern_matches_nothing' 2>&1)"
 STATUS=$?
-check "allow-dirty: a no-op mutation is still refused" "$( [ "$STATUS" -eq 2 ] && echo "$OUT" | grep -q 'changed nothing' && echo 0 || echo 1)"
+check "allow-dirty: a no-op mutation is still refused" "$( [ "$STATUS" -eq 2 ] && grep -q 'changed nothing' <<<"$OUT" && echo 0 || echo 1)"
 OUT="$(bash "$SCRIPT" --file guard.php --dry-run --allow-dirty \
 	--replace "'current_user_can'" "'__return_true'" 2>&1)"
 STATUS=$?
-check "allow-dirty dry-run: shows the mutation" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^+.*__return_true' && echo 0 || echo 1)"
-check "allow-dirty dry-run: does not show the uncommitted change as part of it" "$(echo "$OUT" | grep -qE '^[-+]// scratch' && echo 1 || echo 0)"
+check "allow-dirty dry-run: shows the mutation" "$( [ "$STATUS" -eq 0 ] && grep -q '^+.*__return_true' <<<"$OUT" && echo 0 || echo 1)"
+check "allow-dirty dry-run: does not show the uncommitted change as part of it" "$(grep -qE '^[-+]// scratch' <<<"$OUT" && echo 1 || echo 0)"
 check "allow-dirty dry-run: restores" "$(same_as_dirty && echo 0 || echo 1)"
 printf '#!/usr/bin/env bash\nexit 143\n' > killed.sh && chmod +x killed.sh
 bash "$SCRIPT" --file guard.php --test-cmd ./killed.sh --allow-dirty --quiet \
@@ -147,7 +147,7 @@ OUT="$(bash "$SCRIPT" --file guard.php --dry-run \
 	--replace "'current_user_can'" "'__return_true'" 2>&1)"
 STATUS=$?
 check "dry-run: exits 0" "$( [ "$STATUS" -eq 0 ] && echo 0 || echo 1 )"
-check "dry-run: shows the diff" "$(echo "$OUT" | grep -q '__return_true' && echo 0 || echo 1)"
+check "dry-run: shows the diff" "$(grep -q '__return_true' <<<"$OUT" && echo 0 || echo 1)"
 check "dry-run: restores without running tests" "$(clean_tree && echo 0 || echo 1)"
 
 # ---- 8. --replace-file for a multi-line body
@@ -246,15 +246,15 @@ chmod +x jest-real.sh vitest-wide.sh
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./jest-real.sh --only \
 	--expect 'hides invisible items' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "jest FAIL line: --only is CAUGHT when only the named test failed" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT' && echo 0 || echo 1 )"
-check "jest FAIL line: not listed as a failing test" "$(echo "$OUT" | grep -q '^FAIL src/Guard.test.ts' && echo 1 || echo 0)"
+check "jest FAIL line: --only is CAUGHT when only the named test failed" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT' <<<"$OUT" && echo 0 || echo 1 )"
+check "jest FAIL line: not listed as a failing test" "$(grep -q '^FAIL src/Guard.test.ts' <<<"$OUT" && echo 1 || echo 0)"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./jest-real.sh \
 	--expect 'hides invisible items' --delete-matching 'current_user_can' 2>&1)"
-check "jest FAIL line: no WARNING about other failing tests" "$(echo "$OUT" | grep -q 'WARNING' && echo 1 || echo 0)"
+check "jest FAIL line: no WARNING about other failing tests" "$(grep -q 'WARNING' <<<"$OUT" && echo 1 || echo 0)"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./vitest-wide.sh --only \
 	--expect 'hides invisible items' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "vitest FAIL > name: another failing test still makes --only fail" "$( [ "$STATUS" -eq 1 ] && echo "$OUT" | grep -q 'NOT CAUGHT CLEANLY' && echo 0 || echo 1 )"
+check "vitest FAIL > name: another failing test still makes --only fail" "$( [ "$STATUS" -eq 1 ] && grep -q 'NOT CAUGHT CLEANLY' <<<"$OUT" && echo 0 || echo 1 )"
 check "jest/vitest FAIL lines: file restored" "$(clean_tree && echo 0 || echo 1)"
 
 # ---- 12. a mutation that breaks the code (fatal / parse error) is BROKEN,
@@ -277,7 +277,7 @@ OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./fatal.sh \
 	--expect 'test_hides_invisible_items' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "broken: exits 1 when the code itself broke" "$( [ "$STATUS" -eq 1 ] && echo 0 || echo 1 )"
-check "broken: says BROKEN and quotes the error" "$(echo "$OUT" | grep -q 'BROKEN' && echo "$OUT" | grep -q 'not found' && echo 0 || echo 1)"
+check "broken: says BROKEN and quotes the error" "$(grep -q 'BROKEN' <<<"$OUT" && grep -q 'not found' <<<"$OUT" && echo 0 || echo 1)"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./fatal.sh --allow-errors \
 	--expect 'test_hides_invisible_items' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
@@ -300,12 +300,12 @@ OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./wide.sh \
 	--expect 'test_hides_invisible_items' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "others: still caught by default" "$( [ "$STATUS" -eq 0 ] && echo 0 || echo 1 )"
-check "others: warns about the other failure" "$(echo "$OUT" | grep -q 'WARNING: 1 other failing test' && echo 0 || echo 1)"
+check "others: warns about the other failure" "$(grep -q 'WARNING: 1 other failing test' <<<"$OUT" && echo 0 || echo 1)"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./wide.sh --only \
 	--expect 'test_hides_invisible_items' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "--only: exits 1 when other tests failed" "$( [ "$STATUS" -eq 1 ] && echo 0 || echo 1 )"
-check "--only: says NOT CAUGHT CLEANLY" "$(echo "$OUT" | grep -q 'NOT CAUGHT CLEANLY' && echo 0 || echo 1)"
+check "--only: says NOT CAUGHT CLEANLY" "$(grep -q 'NOT CAUGHT CLEANLY' <<<"$OUT" && echo 0 || echo 1)"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./wide.sh --only \
 	--expect 'test_hides_invisible_items|test_counts_items' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
@@ -316,15 +316,15 @@ STATUS=$?
 check "--only: without --expect is a setup error" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh \
 	--expect 'test_hides_invisible_items' --delete-matching 'current_user_can' 2>&1)"
-check "clean catch: no warning" "$(echo "$OUT" | grep -q 'WARNING' && echo 1 || echo 0)"
+check "clean catch: no warning" "$(grep -q 'WARNING' <<<"$OUT" && echo 1 || echo 0)"
 check "broken/others: file restored" "$(clean_tree && echo 0 || echo 1)"
 
 # ---- 14. --help prints the whole leading comment block
 OUT="$(bash "$SCRIPT" --help 2>&1)"
 STATUS=$?
 check "help: exits 0" "$( [ "$STATUS" -eq 0 ] && echo 0 || echo 1 )"
-check "help: lists --allow-dirty" "$(echo "$OUT" | grep -q -- '--allow-dirty' && echo 0 || echo 1)"
-check "help: ends with the exit codes, not the code" "$(echo "$OUT" | tail -1 | grep -q 'setup error' && ! echo "$OUT" | grep -q 'pipefail' && echo 0 || echo 1)"
+check "help: lists --allow-dirty" "$(grep -q -- '--allow-dirty' <<<"$OUT" && echo 0 || echo 1)"
+check "help: ends with the exit codes, not the code" "$(grep -q 'setup error' <<<"$(tail -1 <<<"$OUT")" && ! grep -q 'pipefail' <<<"$OUT" && echo 0 || echo 1)"
 
 # ---- 15. --expect and --failure-line that start with "-" are patterns, not
 #      grep options. Unguarded, grep failed (exit 2) and the failure read as
@@ -362,22 +362,22 @@ no_grep_error() { ! grep -q '^grep:' <<<"$OUT"; }
 DASH=(--file guard.php --test-cmd ./dash.sh --failure-line '^  FAIL - ' --delete-matching 'current_user_can')
 OUT="$(bash "$SCRIPT" "${DASH[@]}" --expect '-- hides invisible items' 2>&1)"
 STATUS=$?
-check "dash expect: the named test is CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT: a failing test matches' && echo 0 || echo 1 )"
-check "dash expect: warns about the other failing test" "$(echo "$OUT" | grep -q 'WARNING: 1 other failing test' && echo 0 || echo 1)"
+check "dash expect: the named test is CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && echo 0 || echo 1 )"
+check "dash expect: warns about the other failing test" "$(grep -q 'WARNING: 1 other failing test' <<<"$OUT" && echo 0 || echo 1)"
 check "dash expect: grep says nothing about options" "$(no_grep_error && echo 0 || echo 1)"
 OUT="$(bash "$SCRIPT" "${DASH[@]}" --only --expect '-- hides invisible items' 2>&1)"
 STATUS=$?
-check "dash expect with --only: the other failure makes it NOT CAUGHT CLEANLY" "$( [ "$STATUS" -eq 1 ] && echo "$OUT" | grep -q '^NOT CAUGHT CLEANLY' && echo 0 || echo 1 )"
+check "dash expect with --only: the other failure makes it NOT CAUGHT CLEANLY" "$( [ "$STATUS" -eq 1 ] && grep -q '^NOT CAUGHT CLEANLY' <<<"$OUT" && echo 0 || echo 1 )"
 OUT="$(bash "$SCRIPT" "${DASH[@]}" --only --expect '-- hides invisible items|--only: counts items' 2>&1)"
 STATUS=$?
-check "dash expect with --only: CAUGHT when both failures are named" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT' && no_grep_error && echo 0 || echo 1 )"
+check "dash expect with --only: CAUGHT when both failures are named" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT' <<<"$OUT" && no_grep_error && echo 0 || echo 1 )"
 GO=(--file guard.php --test-cmd ./gotest.sh --failure-line '--- FAIL: ' --delete-matching 'current_user_can')
 OUT="$(bash "$SCRIPT" "${GO[@]}" --expect 'TestHidesInvisibleItems' 2>&1)"
 STATUS=$?
-check "dash failure-line: the Go failure is collected and CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT' && echo "$OUT" | grep -qF -e '--- FAIL: TestHidesInvisibleItems' && echo 0 || echo 1 )"
+check "dash failure-line: the Go failure is collected and CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT' <<<"$OUT" && grep -qF -e '--- FAIL: TestHidesInvisibleItems' <<<"$OUT" && echo 0 || echo 1 )"
 OUT="$(bash "$SCRIPT" "${GO[@]}" --expect 'TestShowsVisibleItems' 2>&1)"
 STATUS=$?
-check "dash failure-line: a test that passed is not a failure" "$( [ "$STATUS" -eq 1 ] && echo "$OUT" | grep -q '^NOT CAUGHT BY THE NAMED TEST' && no_grep_error && echo 0 || echo 1 )"
+check "dash failure-line: a test that passed is not a failure" "$( [ "$STATUS" -eq 1 ] && grep -q '^NOT CAUGHT BY THE NAMED TEST' <<<"$OUT" && no_grep_error && echo 0 || echo 1 )"
 check "dash patterns: file restored" "$(clean_tree && echo 0 || echo 1)"
 
 # ---- 16. a --file that starts with "-" is a file, not an option. Unguarded,
@@ -402,7 +402,7 @@ no_option_error() { ! grep -qE 'illegal option|invalid option|unrecognized optio
 OUT="$(bash "$SCRIPT" --file -guard.php --test-cmd ./dashfile.sh \
 	--expect 'test_hides_invisible_items' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "dash file: the named test is CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT: a failing test matches' && echo 0 || echo 1 )"
+check "dash file: the named test is CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && echo 0 || echo 1 )"
 check "dash file: restored" "$(dash_clean && echo 0 || echo 1)"
 check "dash file: no command read it as an option" "$(no_option_error && echo 0 || echo 1)"
 # --allow-dirty compares with the copy through diff, the one command left that
@@ -415,14 +415,14 @@ dash_as_dirty() { cmp -s "$W/dash-dirty" ./-guard.php; }
 OUT="$(bash "$SCRIPT" --file -guard.php --test-cmd ./dashfile.sh --allow-dirty \
 	--expect 'test_hides_invisible_items' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "dash file allow-dirty: CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT' && echo 0 || echo 1 )"
+check "dash file allow-dirty: CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT' <<<"$OUT" && echo 0 || echo 1 )"
 check "dash file allow-dirty: the uncommitted content is kept byte-for-byte" "$(dash_as_dirty && echo 0 || echo 1)"
-check "dash file allow-dirty: the summary counts the changed line" "$(echo "$OUT" | grep -qF -e ' -guard.php | 1 lines changed' && echo 0 || echo 1)"
+check "dash file allow-dirty: the summary counts the changed line" "$(grep -qF -e ' -guard.php | 1 lines changed' <<<"$OUT" && echo 0 || echo 1)"
 check "dash file allow-dirty: no command read it as an option" "$(no_option_error && echo 0 || echo 1)"
 OUT="$(bash "$SCRIPT" --file -guard.php --dry-run --allow-dirty \
 	--replace "'current_user_can'" "'__return_true'" 2>&1)"
 STATUS=$?
-check "dash file allow-dirty dry-run: shows both sides of the mutation" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q "^-.*'current_user_can'" && echo "$OUT" | grep -q '^+.*__return_true' && echo 0 || echo 1 )"
+check "dash file allow-dirty dry-run: shows both sides of the mutation" "$( [ "$STATUS" -eq 0 ] && grep -q "^-.*'current_user_can'" <<<"$OUT" && grep -q '^+.*__return_true' <<<"$OUT" && echo 0 || echo 1 )"
 check "dash file allow-dirty dry-run: restored" "$(dash_as_dirty && echo 0 || echo 1)"
 git checkout -q -- ./-guard.php
 
@@ -443,7 +443,7 @@ OUT="$(PATH="$W/nocp:$PATH" bash "$SCRIPT" --file guard.php \
 	--test-cmd "echo run >> '$W/runs17.txt'; ./runner.sh" --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "no copy: exits 2" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
-check "no copy: says nothing was changed" "$(echo "$OUT" | grep -q 'nothing was changed' && echo 0 || echo 1)"
+check "no copy: says nothing was changed" "$(grep -q 'nothing was changed' <<<"$OUT" && echo 0 || echo 1)"
 check "no copy: the file is untouched" "$(clean_tree && [ "$(cat guard.php)" = "$ORIGINAL" ] && echo 0 || echo 1)"
 check "no copy: the tests never ran" "$( [ ! -e "$W/runs17.txt" ] && echo 0 || echo 1 )"
 check "no copy: leaves no work directory behind" "$( [ ! -e "$W/work17" ] && echo 0 || echo 1 )"
@@ -456,7 +456,7 @@ chmod +x "$W/fakecp/cp"
 OUT="$(PATH="$W/fakecp:$PATH" bash "$SCRIPT" --file guard.php \
 	--test-cmd "echo run >> '$W/runs17b.txt'; ./runner.sh" --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "copy that does not match: exits 2 saying nothing was changed" "$( [ "$STATUS" -eq 2 ] && echo "$OUT" | grep -q 'nothing was changed' && echo 0 || echo 1 )"
+check "copy that does not match: exits 2 saying nothing was changed" "$( [ "$STATUS" -eq 2 ] && grep -q 'nothing was changed' <<<"$OUT" && echo 0 || echo 1 )"
 check "copy that does not match: the file is untouched and the tests never ran" "$(clean_tree && [ ! -e "$W/runs17b.txt" ] && echo 0 || echo 1)"
 git checkout -q -- guard.php
 
@@ -470,14 +470,14 @@ git add -- out.txt && git commit -q -m out-file
 OUT_CMD='echo "1) Test_Out::test_keeps"; exit 1'
 OUT="$(bash "$SCRIPT" --file out.txt --test-cmd "$OUT_CMD" --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "out.txt: CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT' && echo 0 || echo 1 )"
+check "out.txt: CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT' <<<"$OUT" && echo 0 || echo 1 )"
 check "out.txt: restored" "$(git diff --quiet -- out.txt && echo 0 || echo 1)"
 git checkout -q -- out.txt
 echo "// uncommitted" >> out.txt
 cp out.txt "$W/out-dirty"
 OUT="$(bash "$SCRIPT" --file out.txt --allow-dirty --test-cmd "$OUT_CMD" --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "out.txt allow-dirty: CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | grep -q '^CAUGHT' && echo 0 || echo 1 )"
+check "out.txt allow-dirty: CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT' <<<"$OUT" && echo 0 || echo 1 )"
 check "out.txt allow-dirty: the uncommitted content is kept byte-for-byte" "$(cmp -s "$W/out-dirty" out.txt && echo 0 || echo 1)"
 git checkout -q -- out.txt
 
@@ -590,6 +590,19 @@ check "mode only: exits 2, says once that the bytes are back" "$( [ "$STATUS" -e
 check "mode only: the bytes are as before, the work directory removed" "$(cmp -s "$W/before19" guard.php && [ ! -e "$W/work19" ] && echo 0 || echo 1)"
 chmod 644 guard.php
 reset19
+# A test that stages the mutated file: the bytes are back, but the index holds
+# the mutation, so `git diff --quiet` fails the same way. The line says the
+# bytes are back and names no git command (`git checkout` would bring the
+# staged mutation back). The index is reset before the next scenario.
+cp guard.php "$W/before19"
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'git add guard.php; exit 1' \
+	--delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "staged only: exits 2, says once that the bytes are back" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && grep -qF -e 'RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' <<<"$OUT" && echo 0 || echo 1 )"
+check "staged only: the bytes are as before, the mutation staged, the work directory removed" "$(cmp -s "$W/before19" guard.php && ! git diff --cached --quiet -- guard.php && [ ! -e "$W/work19" ] && echo 0 || echo 1)"
+git reset -q -- guard.php
+reset19
+check "staged only: unstaged again, the file as committed" "$(clean_tree && git diff --cached --quiet -- guard.php && [ "$(cat guard.php)" = "$ORIGINAL" ] && echo 0 || echo 1)"
 
 # ---- 20. an --expect or --failure-line that grep cannot compile is a setup
 #      error, found before anything runs. Unguarded, grep failed (exit 2) on
@@ -608,6 +621,54 @@ for bad in "--expect|hides (" "--failure-line|^  FAIL - ("; do
 	check "invalid $opt: the file is untouched" "$(clean_tree && echo 0 || echo 1)"
 	git checkout -q -- guard.php
 done
+
+# ---- 21. the line naming the pre-run copy is printed for a clean file too
+#      (issue #35): a hard kill leaves the work directory there as well, and
+#      only this line names it. It says git has the file too, and names no git
+#      command. --quiet drops it for a clean file, not with --allow-dirty (where
+#      the copy is the only way back). mk19 makes the work directory known.
+prerun_line() { # ENDING [FILE]: the pre-run line for FILE (guard.php), once, ending so
+	local lines file="${2:-guard.php}"
+	lines="$(grep -F -e 'mutate-check.sh: the pre-run copy of' <<<"$OUT")"
+	[ "$lines" = "mutate-check.sh: the pre-run copy of $file is $W/work19/pre-run/$file $1" ]
+}
+CLEAN_END='(a way back if this run is killed hard; the file was clean, so git has it too)'
+DIRTY_END='(the only way back if this run is killed hard)'
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "pre-run line, clean file: printed once, saying git has the file too" "$( [ "$STATUS" -eq 0 ] && prerun_line "$CLEAN_END" && ! grep -q 'git checkout' <<<"$OUT" && echo 0 || echo 1 )"
+reset19
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --quiet --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "pre-run line, clean file, --quiet: not printed" "$( [ "$STATUS" -eq 0 ] && ! grep -q 'pre-run copy' <<<"$OUT" && grep -q '^CAUGHT' <<<"$OUT" && echo 0 || echo 1 )"
+reset19
+echo "// uncommitted" >> guard.php
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --quiet --allow-dirty --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "pre-run line, --allow-dirty --quiet: still printed, as the only way back" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" && echo 0 || echo 1 )"
+reset19
+# A file git does not track passes the clean check (git diff does not see it),
+# but git has no version of it: the copy is the only way back, even with
+# --quiet. Saying "git has it too" invited deleting the only copy.
+printf 'keep current_user_can\n' > loose.php
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file loose.php --quiet --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "pre-run line, a file git does not track: the only way back, even with --quiet" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" loose.php && echo 0 || echo 1 )"
+reset19
+# Without --quiet too: there the clean wording would be printed instead.
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file loose.php --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "pre-run line, a file git does not track: the only way back, not that git has it" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" loose.php && ! grep -q 'git has it too' <<<"$OUT" && echo 0 || echo 1 )"
+rm -f loose.php
+reset19
+# The name is read literally: as a pathspec, "[gu]uard.php" matches the
+# tracked guard.php, and the untracked file got the clean wording.
+printf 'keep current_user_can\n' > '[gu]uard.php'
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file '[gu]uard.php' --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "pre-run line, an untracked name that globs a tracked file: the only way back" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" '[gu]uard.php' && ! grep -q 'git has it too' <<<"$OUT" && echo 0 || echo 1 )"
+rm -f '[gu]uard.php'
+reset19
 
 echo ""
 echo "passed: $PASS  failed: $FAIL"
