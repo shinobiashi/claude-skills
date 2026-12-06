@@ -76,7 +76,11 @@ EOF
 # It also prints lines that look like mutate-check.sh's but name no copy the
 # batch may point to: a pre-run copy that is not there, an existing file that
 # is not in a pre-run/ directory (its parent is no temporary directory to
-# delete), and a line of another kind.
+# delete), and a line of another kind. The last two name a pre-run copy that
+# is there (leakcopy/pre-run/), but are not what mutate-check.sh writes for
+# this file: another file's name of the same length, and another ending of the
+# same length. Read at the offsets of the real line, both give that copy's
+# path: only matching the whole line keeps them out.
 cat > leaky-check.sh <<'EOF'
 #!/usr/bin/env bash
 while [ $# -gt 0 ]; do
@@ -90,6 +94,9 @@ echo "// mutated" >> "$file"
 echo "mutate-check.sh: the pre-run copy of $file is /nonexistent-mutate-batch-test/pre-run/$file (the only way back if this run is killed hard)"
 echo "mutate-check.sh: the pre-run copy of $file is $PWD/victim.php (the only way back if this run is killed hard)"
 echo "mutate-check.sh: an unrelated line"
+mkdir -p leakcopy/pre-run && cp "$file" "leakcopy/pre-run/$file"
+echo "mutate-check.sh: the pre-run copy of ${file%?}q is $PWD/leakcopy/pre-run/$file (the only way back if this run is killed hard)"
+echo "mutate-check.sh: the pre-run copy of $file is $PWD/leakcopy/pre-run/$file (the only way back if this run is killed HARD)"
 echo "CAUGHT: the tests failed with the guard broken."
 exit 0
 EOF
@@ -264,13 +271,36 @@ finally:
     sys.stdout.flush()
 sys.exit(code)
 EOF
+# Runs the batch (argv: the script, then its arguments) with Path.is_file
+# raising for any path in a pre-run/ directory, as Python before 3.14 does when
+# a directory on the way cannot be searched (PermissionError).
+cat > isfile-raises.py <<'EOF'
+import importlib.util
+import pathlib
+import sys
+
+spec = importlib.util.spec_from_file_location('mutate_batch', sys.argv[1])
+batch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(batch)
+real_is_file = pathlib.Path.is_file
+
+
+def is_file(self, *args, **kwargs):
+    if 'pre-run' in self.parts:
+        raise PermissionError(13, 'Permission denied', str(self))
+    return real_is_file(self, *args, **kwargs)
+
+
+pathlib.Path.is_file = is_file
+sys.exit(batch.main(sys.argv[2:]))
+EOF
 chmod +x runner.sh runner-two.sh slow.sh leaky-check.sh stale-check.sh late-signal-check.sh argv-check.sh vanish-check.sh runner-crlf.sh runner-dash.sh
-printf '%s\n' runs.txt started.txt leaks.txt late.txt argv.txt vanish.txt raised.txt stale-calls.txt stale/ crlf.orig '*.json' > .gitignore
+printf '%s\n' runs.txt started.txt leaks.txt late.txt argv.txt vanish.txt raised.txt stale-calls.txt stale/ leakcopy/ crlf.orig '*.json' > .gitignore
 git add . && git commit -q -m init
 
 clean_tree() { git diff --quiet -- guard.php; }
 runs() { if [ -f runs.txt ]; then grep -c . runs.txt; else echo 0; fi; }
-reset() { rm -rf runs.txt started.txt leaks.txt late.txt argv.txt vanish.txt raised.txt stale-calls.txt stale; }
+reset() { rm -rf runs.txt started.txt leaks.txt late.txt argv.txt vanish.txt raised.txt stale-calls.txt stale leakcopy; }
 call() { awk -v n="$1" '/^====$/ { c++; next } c + 1 == n' argv.txt; } # call N: the arguments of the Nth run
 
 COVERED='{"name": "capability", "replace": ["current_user_can", "__return_true"], "expect": "test_hides_invisible_items"}'
@@ -394,6 +424,8 @@ check "leak: no copy kept by mutate-check.sh, none mentioned" "$(has 'RESTORE FA
 check "leak: a pre-run line naming no copy that is there is not printed" "$(has '/nonexistent-mutate-batch-test/' && echo 1 || echo 0)"
 check "leak: a pre-run line naming a file outside pre-run/ is not printed" "$(has "$PWD/victim.php" && echo 1 || echo 0)"
 check "leak: another mutate-check.sh line is not printed" "$(has 'an unrelated line' && echo 1 || echo 0)"
+check "leak: a pre-run line for another file is not printed" "$(has 'pre-run copy of guard.phq' && echo 1 || echo 0)"
+check "leak: a pre-run line with another ending is not printed" "$(has 'killed HARD' && echo 1 || echo 0)"
 check "leak: the file is as before" "$(clean_tree && echo 0 || echo 1)"
 check "leak: no entry after it runs" "$( [ "$(grep -c . leaks.txt)" -eq 1 ] && echo 0 || echo 1 )"
 
@@ -627,7 +659,16 @@ cat > "$W/mk26/mktemp" <<EOF
 mkdir "$W/work26" && echo "$W/work26"
 EOF
 cp "$W/mk26/mktemp" "$W/badcp26/mktemp"
-chmod +x "$W/badcp26/cp" "$W/badcp26/mktemp" "$W/mk26/mktemp"
+# Like mk26, but an editor saves the file just before mutate-check.sh copies it
+# (mktemp comes right before the copy): the copy holds bytes the batch never read.
+mkdir -p "$W/mkrace26"
+cat > "$W/mkrace26/mktemp" <<EOF
+#!/bin/sh
+[ -e "$W/work26" ] && exec "$REAL_MKTEMP" "\$@"
+echo "// saved meanwhile" >> guard.php
+mkdir "$W/work26" && echo "$W/work26"
+EOF
+chmod +x "$W/badcp26/cp" "$W/badcp26/mktemp" "$W/mk26/mktemp" "$W/mkrace26/mktemp"
 KEPT="$W/work26/pre-run/guard.php"
 reset26() {
 	rm -rf "$W/work26" "$W/cp-calls"
@@ -641,16 +682,16 @@ names_kept() {
 	lines="$(grep -F -e 'mutate-check.sh: RESTORE FAILED' <<<"$OUT")"
 	grep -qF -e "kept at $KEPT" <<<"$lines"
 }
-names_prerun() { # the pre-run line, once, naming the copy
+names_prerun() { # [FILE]: the pre-run line, once, naming the copy
 	local lines
 	lines="$(grep -F -e 'mutate-check.sh: the pre-run copy of' <<<"$OUT")"
-	[ "$lines" = "mutate-check.sh: the pre-run copy of guard.php is $KEPT (the only way back if this run is killed hard)" ]
+	[ "$lines" = "mutate-check.sh: the pre-run copy of ${1:-guard.php} is $KEPT (the only way back if this run is killed hard)" ]
 }
 kept_line_first() { # the line comes before the batch's own, which says "(named above)"
 	awk '/^mutate-check\.sh: (RESTORE FAILED|the pre-run copy of)/ && !r { r = NR } /was not as before/ && !w { w = NR } END { exit !(r && w && r < w) }' <<<"$OUT"
 }
-not_needed() { # NAME: the batch wrote the file back and names the directory to delete
-	has "guard.php was not as before \"$1\" after it ran; wrote back the copy taken before it, so the pre-run copy mutate-check.sh left (named above) is not needed: delete its temporary directory $W/work26 (all of it, not only pre-run/). Stopping."
+not_needed() { # NAME [FILE]: the batch wrote the file back and names the directory to delete
+	has "${2:-guard.php} was not as before \"$1\" after it ran; wrote back the copy taken before it, so the pre-run copy mutate-check.sh left (named above) is not needed: delete its temporary directory $W/work26 (all of it, not only pre-run/). Stopping."
 }
 copy_back() { # NAME: the batch could not write the file back and points to the copy
 	has "guard.php was not as before \"$1\" after it ran; COULD NOT WRITE IT BACK: copy it back by hand from the pre-run copy mutate-check.sh left (named above). Stopping."
@@ -710,6 +751,35 @@ check "killed, not written back: exits 2, the file is not back" "$( [ "$STATUS" 
 check "killed, not written back: prints the pre-run line naming the copy, before its own" "$(names_prerun && kept_line_first && echo 0 || echo 1)"
 check "killed, not written back: says to copy it back from there" "$(copy_back capability && echo 0 || echo 1)"
 check "killed, not written back: the copy holds the uncommitted content byte for byte" "$(cmp -s "$W/before26" "$KEPT" && echo 0 || echo 1)"
+reset26
+# The file changed between the batch's read and mutate-check.sh's copy: the
+# batch writes back what it read, and what was saved meanwhile is in the copy
+# only. It says the copy holds other bytes, not that it is not needed.
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+OUT="$(PATH="$W/mkrace26:$PATH" python3 -B "$SCRIPT" killed.json 2>&1)"; STATUS=$?
+check "changed meanwhile: written back, the copy holds what was saved meanwhile" "$( [ "$STATUS" -eq 2 ] && cmp -s guard.php "$W/before26" && grep -qF -e '// saved meanwhile' "$KEPT" && echo 0 || echo 1 )"
+check "changed meanwhile: says the copy holds other bytes, not that it is not needed" "$(names_prerun && has 'guard.php was not as before "capability" after it ran; wrote back the copy taken before it, but the pre-run copy mutate-check.sh left (named above) holds other bytes (the file changed as the entry started?): compare the two before deleting that copy. Stopping.' && ! has 'is not needed' && echo 0 || echo 1)"
+reset26
+# A file in a subdirectory: mutate-check.sh names it by its path, the copy by
+# its base name. Every other scenario uses a file at the top, where the two are
+# the same.
+reset
+mkdir -p sub && cp guard.php sub/guard.php
+git add -- sub/guard.php && git commit -q -m sub-file
+echo "// uncommitted" >> sub/guard.php; cp sub/guard.php "$W/before26"
+printf '{"file": "sub/guard.php", "test_cmd": "kill -KILL $PPID", "allow_dirty": true, "mutations": [%s]}\n' "$COVERED" > killed-sub.json
+OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" killed-sub.json 2>&1)"; STATUS=$?
+check "killed, in a subdirectory: written back with its uncommitted content" "$( [ "$STATUS" -eq 2 ] && cmp -s sub/guard.php "$W/before26" && echo 0 || echo 1 )"
+check "killed, in a subdirectory: prints the pre-run line, says the copy is not needed" "$(names_prerun sub/guard.php && not_needed capability sub/guard.php && echo 0 || echo 1)"
+git checkout -q -- sub/guard.php
+reset26
+# The copy cannot be looked at (isfile-raises.py makes Path.is_file raise, as
+# Python before 3.14 does for a directory that cannot be searched): the line is
+# not printed, and the batch still says what it did, without a traceback.
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+OUT="$(PATH="$W/mk26:$PATH" python3 -B isfile-raises.py "$SCRIPT" killed.json 2>&1)"; STATUS=$?
+check "copy not checkable: exits 2 without a traceback, the file written back" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && cmp -s guard.php "$W/before26" && echo 0 || echo 1 )"
+check "copy not checkable: no line about the copy, the plain message" "$(! has 'mutate-check.sh: the pre-run copy of' && has 'guard.php was not as before "capability" after it ran; wrote back the copy taken before it. Stopping.' && echo 0 || echo 1)"
 reset26
 
 # ---- 27. an entry's comparison reads its own output only: when run() raises

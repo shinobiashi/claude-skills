@@ -21,9 +21,11 @@ wrong:
     from that copy and the batch stops. When mutate-check.sh left its own
     pre-run copy behind (its restore failed: the RESTORE FAILED line; it was
     killed hard with allow_dirty: the line naming the pre-run copy), that line
-    is printed too: the way back if this write fails, otherwise a temporary
-    directory to delete, named. An entry this script itself fails on is an
-    ERROR, and the comparison still runs.
+    is printed too: the way back if this write fails; otherwise, when the copy
+    holds what was written back, a temporary directory to delete, named (when
+    it holds other bytes, the file changed as the entry started: the two are
+    to be compared). An entry this script itself fails on is an ERROR, and the
+    comparison still runs.
   - Ctrl-C reaches mutate-check.sh from the terminal, and its trap restores the
     file: this script only waits for it, then stops (subprocess.run would kill
     it on KeyboardInterrupt and leave the file mutated). A Ctrl-C or SIGTERM
@@ -281,7 +283,8 @@ def verdict(code, output):
 
 def left_copy(output, file):
     """The line of mutate-check.sh's output naming the pre-run copy it left
-    behind, and the temporary directory holding that copy; else (None, None).
+    behind, and that copy (in a pre-run/ directory of its temporary directory);
+    else (None, None).
 
     Two lines name it, matched as mutate-check.sh writes them for this file:
     RESTORE FAILED (its restore failed and it kept the copy), and with
@@ -306,7 +309,7 @@ def left_copy(output, file):
             except (OSError, ValueError):
                 there = False
             if there:
-                return line, copy.parent.parent
+                return line, copy
     return None, None
 
 
@@ -398,13 +401,20 @@ def main(argv=None):
                 # nothing when it works (issues #31, #33). With --verbose the
                 # line is printed twice, on purpose: that copy went to stdout,
                 # which may be a log file, and this one stays on the terminal.
-                line, directory = left_copy(output, entry['file'])
+                line, copy = left_copy(output, entry['file'])
                 if line is not None:
                     say(line, sys.stderr)
-                if put_back:
-                    outcome = 'wrote back the copy taken before it' + (
-                        f', so the pre-run copy mutate-check.sh left (named above) is not needed: delete its temporary directory {directory} (all of it, not only pre-run/)'
-                        if line is not None else '')
+                if put_back and line is None:
+                    outcome = 'wrote back the copy taken before it'
+                elif put_back and unchanged(copy, before):
+                    outcome = ('wrote back the copy taken before it, so the pre-run copy mutate-check.sh left (named above) is not needed: '
+                               f'delete its temporary directory {copy.parent.parent} (all of it, not only pre-run/)')
+                elif put_back:
+                    # The file changed between this script's read and
+                    # mutate-check.sh's copy (an editor saved it): what was
+                    # saved is in that copy only, so it is not to be deleted.
+                    outcome = ('wrote back the copy taken before it, but the pre-run copy mutate-check.sh left (named above) holds other bytes '
+                               '(the file changed as the entry started?): compare the two before deleting that copy')
                 else:
                     outcome = 'COULD NOT WRITE IT BACK: ' + (
                         'copy it back by hand from the pre-run copy mutate-check.sh left (named above)'
