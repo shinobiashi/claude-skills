@@ -458,9 +458,15 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `review-loop`: `mutate-batch.py` を通すと、`mutate-check.sh` が復元に失敗して残した控えの場所（RESTORE FAILED の行）が、`--verbose` を付けたときしか出なかった（issue #31。PR #30 の review-loop R1-X1）。
+  件の後にファイルが元と違ったときの分岐は自分の控えで書き戻すことだけを扱い、`mutate-check.sh` の出力を見ていなかった。batch も書き戻せないと `recover it by hand` と出るだけで、
+  `allow_dirty` の件では未コミットの内容が `mutate-check.sh` の控えにしか無いのに、その場所が出なかった。書き戻せたときは、控えの一時ディレクトリが案内なしに残った。
+  その分岐で RESTORE FAILED の行を stderr に出し、書き戻せなければその控えから戻すよう、書き戻せたら控えは消してよいと続けるようにした（行が無いときの文言は変えていない）。
+  シナリオテスト: `test-mutate-batch.sh` に 11 件（2 回目の `cp` から失敗する偽の `cp` で書き戻せる場合、テストがファイルを読み取り専用にして書き戻せない場合〔`allow_dirty` の控えが未コミットの内容まで一致すること〕、
+  バイト列は戻って `git diff --quiet` だけが失敗する場合、控えが無いときに案内しないこと。旧版で 4 件落ちる）
 - `review-loop`: `mutate-check.sh` で復元に失敗すると（RESTORE FAILED、exit 2）、EXIT の trap が控えごと作業ディレクトリを消していた（issue #29。PR #28 の review-loop R1-X1）。
   メッセージは手で戻すよう言い、`--allow-dirty` では控えの場所を「the only way back」と出していたのに、終わった時点で控えはもう無く、未コミットの内容を失った。INT・TERM で止めたときも同じだった。
-  作業ディレクトリは復元を確かめられたときだけ消し、確かめられなければ残して、RESTORE FAILED の 1 行に控えの場所を出すようにした（`mutate-batch.py` が ERROR の理由に読む行）。
+  作業ディレクトリは復元を確かめられたときだけ消し、確かめられなければ残して、RESTORE FAILED の 1 行に控えの場所を出すようにした（`mutate-batch.py` がこの行を ERROR の理由に読むのは、バイト列は戻って `git diff --quiet` だけが失敗したとき。ファイルが戻っていないときは、上の issue #31 の修正から、止まる前にこの行を出す）。
   INT・TERM の trap の後に EXIT の trap がもう一度呼ぶので、後始末は 1 回だけにし、後始末の間は INT・TERM を無視するようにした（bash 5 では、復元の最中に届いた 2 回目のシグナルで、控えの場所を出す前に終わっていた）。
   シナリオテスト: `test-mutate-check.sh` に 16 件（2 回目の `cp` から失敗する偽の `cp` で、clean なファイル・`--allow-dirty`・dry-run・TERM で止めたとき・復元の最中の 2 回目の TERM と INT。復元できたときと TERM で止めたときに、ファイルが戻り作業ディレクトリが消えること。旧版で 10 件落ちる）
 - `review-loop`: `mutate-check.sh` が、`grep -E` で読めない `--expect`・`--failure-line`（`'hides ('` など）を「一致なし」と読んでいた（issue #27。PR #23 の review-loop R1-X1）。
