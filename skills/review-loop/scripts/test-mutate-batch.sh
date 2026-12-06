@@ -816,6 +816,79 @@ ERRORS28="$(grep '^ERROR ' <<<"$OUT")"
 check "TERM to mutate-check.sh alone: an ERROR for each, the file restored" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       term clean: ' && has 'ERROR       term dirty: ' && clean_tree && echo 0 || echo 1 )"
 check "TERM to mutate-check.sh alone: the pre-run line is not the reason" "$( [ -n "$ERRORS28" ] && ! grep -q 'pre-run copy' <<<"$ERRORS28" && echo 0 || echo 1 )"
 
+# ---- 29. killed hard after its restore and before its cleanup: the file is as
+#      before, so the batch had nothing to write back, and it said nothing of
+#      the copy left behind (issue #35). killcp's cp hands every call but the
+#      second to the real cp; the second (the restore) copies, then kills
+#      mutate-check.sh (with KILLCP_TOUCH, after changing the copy). The batch
+#      names the copy, says what to do with it, and goes on.
+#      readbytes-raises.py runs the batch with Path.read_bytes raising for any
+#      path in a pre-run/ directory: a copy that cannot be read.
+mkdir -p "$W/killcp"
+cat > "$W/killcp/cp" <<EOF
+#!/bin/sh
+n=\$(cat "$W/cp-calls" 2>/dev/null || echo 0)
+n=\$((n + 1))
+echo "\$n" > "$W/cp-calls"
+[ "\$n" -eq 2 ] || exec "$REAL_CP" "\$@"
+"$REAL_CP" "\$@" || exit 1
+[ -z "\${KILLCP_TOUCH:-}" ] || echo "// touched" >> "\$2"
+kill -KILL \$PPID
+EOF
+cp "$W/mk26/mktemp" "$W/killcp/mktemp"
+chmod +x "$W/killcp/cp" "$W/killcp/mktemp"
+cat > readbytes-raises.py <<'EOF'
+import importlib.util
+import pathlib
+import sys
+
+spec = importlib.util.spec_from_file_location('mutate_batch', sys.argv[1])
+batch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(batch)
+real_read_bytes = pathlib.Path.read_bytes
+
+
+def read_bytes(self):
+    if 'pre-run' in self.parts:
+        raise PermissionError(13, 'Permission denied', str(self))
+    return real_read_bytes(self)
+
+
+pathlib.Path.read_bytes = read_bytes
+sys.exit(batch.main(sys.argv[2:]))
+EOF
+as_before() { # NAME TAIL: the batch's line about a copy left with the file as before
+	has "guard.php is as before \"$1\", but mutate-check.sh ended without removing its pre-run copy (named above); $2."
+}
+LATE_KILLED='ERROR       capability: mutate-check.sh was killed by signal 9 (SIGKILL)'
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+printf '{"file": "guard.php", "test_cmd": "./runner.sh", "allow_dirty": true, "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > late-kill.json
+OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" late-kill.json 2>"$W/err29")"; STATUS=$?
+STDOUT29="$OUT"; OUT="$(cat "$W/err29")"
+check "killed after its restore: the file is as before, the copy left in place" "$( [ "$STATUS" -eq 2 ] && cmp -s guard.php "$W/before26" && cmp -s "$KEPT" "$W/before26" && echo 0 || echo 1 )"
+check "killed after its restore: prints the pre-run line on stderr, then says the copy is not needed, naming its directory" "$(names_prerun && as_before capability "it is not needed: delete its temporary directory $W/work26 (all of it, not only pre-run/)" && awk '/^mutate-check\.sh: the pre-run copy of/ && !r { r = NR } /is as before/ && !w { w = NR } END { exit !(r && w && r < w) }' <<<"$OUT" && echo 0 || echo 1 )"
+check "killed after its restore: an ERROR naming the signal, the next entry runs" "$(grep -qxF -e "$LATE_KILLED" <<<"$STDOUT29" && grep -q '^CAUGHT      empty block' <<<"$STDOUT29" && grep -qF -e '2 of 2 entries: 1 CAUGHT, 1 ERROR' <<<"$STDOUT29" && echo 0 || echo 1 )"
+reset26
+reset; cp guard.php "$W/before26"
+printf '{"file": "guard.php", "test_cmd": "./runner.sh", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > late-kill-clean.json
+OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" late-kill-clean.json 2>&1)"; STATUS=$?
+check "killed after its restore, clean file: the clean pre-run line, the copy not needed, the next entry runs" "$( [ "$STATUS" -eq 2 ] && clean_tree && names_prerun guard.php "$CLEAN_END" && as_before capability "it is not needed: delete its temporary directory $W/work26 (all of it, not only pre-run/)" && has "$LATE_KILLED" && has 'CAUGHT      empty block' && echo 0 || echo 1 )"
+reset26
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+OUT="$(KILLCP_TOUCH=1 PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" late-kill.json 2>&1)"; STATUS=$?
+check "killed after its restore, the copy changed: says it holds other bytes, not that it is not needed" "$( [ "$STATUS" -eq 2 ] && cmp -s guard.php "$W/before26" && names_prerun && as_before capability 'it holds other bytes (the file changed as the entry started?): compare the two before deleting that copy' && ! has 'not needed' && echo 0 || echo 1 )"
+reset26
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+OUT="$(PATH="$W/killcp:$PATH" python3 -B readbytes-raises.py "$SCRIPT" late-kill.json 2>&1)"; STATUS=$?
+check "killed after its restore, the copy unreadable: says it could not be read, not that it holds other bytes" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && names_prerun && as_before capability 'it could not be read: check it before deleting it' && ! has 'holds other bytes' && echo 0 || echo 1 )"
+reset26
+# The same unreadable copy when the batch writes the file back (killed during
+# the test): it used to say the copy holds other bytes.
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+OUT="$(PATH="$W/mk26:$PATH" python3 -B readbytes-raises.py "$SCRIPT" killed.json 2>&1)"; STATUS=$?
+check "killed, written back, the copy unreadable: says it could not be read, not that it holds other bytes" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && cmp -s guard.php "$W/before26" && names_prerun && has 'guard.php was not as before "capability" after it ran; wrote back the copy taken before it, but could not read the pre-run copy mutate-check.sh left (named above) to compare it with what was written back: check it before deleting it. Stopping.' && ! has 'holds other bytes' && echo 0 || echo 1 )"
+reset26
+
 echo
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

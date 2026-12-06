@@ -24,8 +24,11 @@ wrong:
     is printed too: the way back if this write fails; otherwise, when the copy
     holds what was written back, a temporary directory to delete, named (when
     it holds other bytes, the file changed as the entry started: the two are
-    to be compared). An entry this script itself fails on is an ERROR, and the
-    comparison still runs.
+    to be compared; when it cannot be read, it is to be checked). When the
+    file is as before but mutate-check.sh ended without a verdict and left its
+    copy (killed hard after its restore), the line and what to do with the
+    copy are printed too, and the batch goes on. An entry this script itself
+    fails on is an ERROR, and the comparison still runs.
   - Ctrl-C reaches mutate-check.sh from the terminal, and its trap restores the
     file: this script only waits for it, then stops (subprocess.run would kill
     it on KeyboardInterrupt and leave the file mutated). A Ctrl-C or SIGTERM
@@ -340,6 +343,16 @@ def unchanged(path, before):
         return False
 
 
+def copy_holds(copy, before):
+    """What mutate-check.sh's pre-run copy holds next to the file's bytes
+    before the entry: 'same', 'other' or 'unreadable'. A copy that could not
+    be read used to read as 'other' bytes (issue #35)."""
+    try:
+        return 'same' if copy.read_bytes() == before else 'other'
+    except OSError:
+        return 'unreadable'
+
+
 def run(args):
     """Run mutate-check.sh, waiting for it however long it takes (a Ctrl-C
     reaches it from the terminal and its trap restores the file)."""
@@ -391,8 +404,8 @@ def main(argv=None):
                 continue
             reason = None
             # Per entry: unset when the precheck refuses or run() raises, and
-            # never a previous entry's lines.
-            output = ''
+            # never a previous entry's lines or exit status.
+            output, code = '', None
             try:
                 reason = precheck(entry, before.decode('utf-8', errors='replace'), dry_run)
                 if reason is None:
@@ -423,23 +436,46 @@ def main(argv=None):
                 line, copy = left_copy(output, entry['file'])
                 if line is not None:
                     say(line, sys.stderr)
+                held = copy_holds(copy, before) if line is not None else None
                 if put_back and line is None:
                     outcome = 'wrote back the copy taken before it'
-                elif put_back and unchanged(copy, before):
+                elif put_back and held == 'same':
                     outcome = ('wrote back the copy taken before it, so the pre-run copy mutate-check.sh left (named above) is not needed: '
                                f'delete its temporary directory {copy.parent.parent} (all of it, not only pre-run/)')
-                elif put_back:
+                elif put_back and held == 'other':
                     # The file changed between this script's read and
                     # mutate-check.sh's copy (an editor saved it): what was
                     # saved is in that copy only, so it is not to be deleted.
                     outcome = ('wrote back the copy taken before it, but the pre-run copy mutate-check.sh left (named above) holds other bytes '
                                '(the file changed as the entry started?): compare the two before deleting that copy')
+                elif put_back:
+                    outcome = ('wrote back the copy taken before it, but could not read the pre-run copy mutate-check.sh left (named above) '
+                               'to compare it with what was written back: check it before deleting it')
                 else:
                     outcome = 'COULD NOT WRITE IT BACK: ' + (
                         'copy it back by hand from the pre-run copy mutate-check.sh left (named above)'
                         if line is not None else 'recover it by hand')
                 say(f'{PROG}: {entry["file"]} was not as before "{entry["name"]}" after it ran; {outcome}. Stopping.', sys.stderr)
                 return 2
+            if code is not None and code not in (0, 1):
+                # The file is as before, yet mutate-check.sh ended without a
+                # verdict and may have left its copy: killed hard after its
+                # restore and before its cleanup, the copy stays behind with
+                # nothing to write back. Unnamed, the batch said nothing of it
+                # (issue #35). A run with a verdict removed its copy, and the
+                # copy a line of it names is no copy of this entry's.
+                line, copy = left_copy(output, entry['file'])
+                if line is not None:
+                    held = copy_holds(copy, before)
+                    if held == 'same':
+                        advice = f'it is not needed: delete its temporary directory {copy.parent.parent} (all of it, not only pre-run/)'
+                    elif held == 'other':
+                        advice = 'it holds other bytes (the file changed as the entry started?): compare the two before deleting that copy'
+                    else:
+                        advice = 'it could not be read: check it before deleting it'
+                    say(line, sys.stderr)
+                    say(f'{PROG}: {entry["file"]} is as before "{entry["name"]}", but mutate-check.sh ended without removing '
+                        f'its pre-run copy (named above); {advice}.', sys.stderr)
             if reason is not None:
                 results.append((entry['name'], 'ERROR', reason))
                 say(f'{"ERROR":<11} {entry["name"]}: {reason}')
