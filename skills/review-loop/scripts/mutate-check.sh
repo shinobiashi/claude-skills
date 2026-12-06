@@ -31,7 +31,7 @@
 #                         (default: any of the above, see FAILURE_LINE)
 #                      Both are checked before anything runs: one that grep -E
 #                      cannot compile is a setup error
-#   --only            with --expect: every failing test must match it, or the
+#   --only             with --expect: every failing test must match it, or the
 #                      verdict is NOT CAUGHT CLEANLY (the mutation broke more
 #                      than the guard). Without it, other failures only warn
 #   --allow-errors     accept a run whose output shows the code itself broke
@@ -191,10 +191,14 @@ restore() {
 # (issue #29). The message comes from here alone, as one line naming the copy
 # (mutate-batch.py reports the last "mutate-check.sh: " line). Once only: after
 # the INT / TERM trap runs this and exits, the EXIT trap calls it again.
+# Signals are ignored from here on, and by the cp it starts: a second Ctrl-C
+# during the restore ran the trap again, which returned at once and exited
+# before the first call had said where the copy is.
 CLEANED=0
 cleanup() {
 	[ "$CLEANED" -eq 0 ] || return 0
 	CLEANED=1
+	trap '' INT TERM
 	restore
 	if is_restored; then
 		rm -rf "$WORK_DIR"
