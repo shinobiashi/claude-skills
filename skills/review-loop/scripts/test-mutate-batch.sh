@@ -550,6 +550,15 @@ check "dash file: CAUGHT, exit 0" "$( [ "$STATUS" -eq 0 ] && has 'CAUGHT      ca
 check "dash file: the batch did not have to write it back" "$(has 'was not as before' && echo 1 || echo 0)"
 check "dash file: the file is restored" "$(git diff --quiet -- ./-guard.php && echo 0 || echo 1)"
 
+# ---- 25. an "expect" that grep cannot compile is an ERROR, found before the
+#      entry's tests run (issue #27: mutate-check.sh ran them, read grep's
+#      failure as "no match", and the entry counted as NOT CAUGHT)
+reset; write badre.json '{"name": "bad pattern", "replace": ["current_user_can", "x"], "expect": "hides ("}' "$COVERED"
+OUT="$(batch badre.json)"; STATUS=$?
+check "invalid expect: exits 2, an ERROR naming the pattern" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       bad pattern: mutate-check.sh: --expect is not a valid extended regular expression: hides (' && echo 0 || echo 1)"
+check "invalid expect: its tests never ran, the next entry's did" "$( [ "$(runs)" -eq 1 ] && has 'CAUGHT      capability' && has '2 of 2 entries: 1 CAUGHT, 1 ERROR' && echo 0 || echo 1)"
+check "invalid expect: the file is restored" "$(clean_tree && echo 0 || echo 1)"
+
 echo
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

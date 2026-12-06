@@ -551,6 +551,24 @@ STATUS=$?
 check "refused after the copy: exits 2, the work directory removed" "$( [ "$STATUS" -eq 2 ] && clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
 reset19
 
+# ---- 20. an --expect or --failure-line that grep cannot compile is a setup
+#      error, found before anything runs. Unguarded, grep failed (exit 2) on
+#      each check of the output and that read as "no match": the tests ran to
+#      the end and the verdict was NOT CAUGHT BY THE NAMED TEST (issue #27).
+#      runs20.txt counts the runs; dash.sh fails the way scenario 15 shows.
+RUNS20="$W/runs20.txt"
+for bad in "--expect|hides (" "--failure-line|^  FAIL - ("; do
+	opt="${bad%%|*}" pat="${bad#*|}"
+	rm -f "$RUNS20"
+	OUT="$(bash "$SCRIPT" --file guard.php --test-cmd "echo run >> '$RUNS20'; ./dash.sh" \
+		--failure-line '^  FAIL - ' "$opt" "$pat" --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "invalid $opt: exits 2 naming it" "$( [ "$STATUS" -eq 2 ] && grep -qF -e "$opt is not a valid extended regular expression: $pat" <<<"$OUT" && echo 0 || echo 1 )"
+	check "invalid $opt: the tests never ran, no verdict" "$( [ ! -e "$RUNS20" ] && ! grep -q 'CAUGHT' <<<"$OUT" && echo 0 || echo 1 )"
+	check "invalid $opt: the file is untouched" "$(clean_tree && echo 0 || echo 1)"
+	git checkout -q -- guard.php
+done
+
 echo ""
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

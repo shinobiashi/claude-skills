@@ -29,7 +29,9 @@
 #                      --failure-line)
 #   --failure-line <ERE>  what a failure header looks like
 #                         (default: any of the above, see FAILURE_LINE)
-#   --only             with --expect: every failing test must match it, or the
+#                      Both are checked before anything runs: one that grep -E
+#                      cannot compile is a setup error
+#   --only            with --expect: every failing test must match it, or the
 #                      verdict is NOT CAUGHT CLEANLY (the mutation broke more
 #                      than the guard). Without it, other failures only warn
 #   --allow-errors     accept a run whose output shows the code itself broke
@@ -125,6 +127,19 @@ done
 if [ "$DRY_RUN" -eq 0 ]; then
 	[ -n "$TEST_CMD" ] || die "--test-cmd is required (or set MUTATE_CHECK_TEST_CMD)"
 fi
+
+# A pattern grep cannot compile made every check of the output fail with exit 2,
+# read as "no match": the tests ran to the end and the verdict was NOT CAUGHT BY
+# THE NAMED TEST, and a bad --failure-line collected no failure at all, so --only
+# and the WARNING went blind too (issue #27). Checked here, before anything is
+# copied or run, with the same grep and the same -e as the checks below.
+check_ere() {
+	local err
+	err="$(grep -E -e "$2" 2>&1 >/dev/null </dev/null)"
+	[ $? -ne 2 ] || die "$1 is not a valid extended regular expression: $2 (${err%%$'\n'*})"
+}
+[ -z "$EXPECT" ] || check_ere --expect "$EXPECT"
+check_ere --failure-line "$FAILURE_LINE"
 
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not inside a git work tree"
