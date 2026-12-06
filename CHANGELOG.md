@@ -458,6 +458,19 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `review-loop`: `mutate-batch.py`・`mutate-check.sh` の残り（issue #35。PR #34 のレビューの Low 8 件）。
+  `mutate-check.sh` は控えの場所を出す行（`the pre-run copy of … is …`）を `--allow-dirty` のときしか出さず、clean なファイルで強制終了（SIGKILL）されると、
+  batch は書き戻したと言うだけで作業ディレクトリを案内なしに残していた。clean なファイルでも出すようにした（`--quiet` では出さない。git にも元の版があると書き、`git checkout` は書かない）。
+  この行は走らせる前に出すので、batch は ERROR の理由にしない（TERM で止まって復元できた件などで、理由が控えのパスになっていた）。シグナルで死んだ件の理由は `killed by signal 9 (SIGKILL)` と出す。
+  復元の後・後始末の前に強制終了されると、ファイルは元のままで控えだけが残り、batch は何も言わなかった。判定を出さずに終わった件では、ファイルが元のままでも控えの行と、
+  控えをどうするか（消してよい・比べる・確かめる）を出して続ける。読めない控えを「holds other bytes」と出していたのは「読めない」と分けた。
+  Ctrl-C で止めた件は、テストが mode を変えていても「the file is as before」とだけ出していたので、`mutate-check.sh` の RESTORE FAILED の行を理由に添える。
+  テストの `cmd | grep -q`（pipefail の下では一致を不一致と読みうる）を here-string に替えた（今の版と 4d0f9d5 で、`ok`・`FAIL` の一覧が前後で同じことを確かめた）。
+  SKILL.md の句点と、`mutate-check.sh` のコメント（2 つの行をまとめて「強制終了のとき」と書いていた）も直した。
+  シナリオテスト: `test-mutate-batch.sh` に 16 件（clean なファイルの強制終了、TERM の理由、復元の後の強制終了〔`allow_dirty`・clean・控えが変わった・読めない〕、
+  書き戻した後の読めない控え、mode を変えたテストへの Ctrl-C、`--verbose` で控えの行が stdout と stderr に 1 回ずつ出ること）、
+  `test-mutate-check.sh` に 6 件（clean なファイルの控えの行、`--quiet` のとき、stage した場合）。旧版（main）で 10 件落ちる（batch 9 件・check 1 件）。
+  旧版で落ちない確認（`--verbose` の 2 回、stage した場合、件ごとに戻す終了コード、判定を出した件を見ないこと）は、外すと落ちることを `mutate-batch.py` で確かめた
 - `review-loop`: `mutate-batch.py` の控えの案内の残り（issue #33。PR #32 の review-loop R1 の 11 件）。
   `allow_dirty` の件で `mutate-check.sh` が強制終了（SIGKILL）されると、控えの場所は走らせる前に出す `the pre-run copy of … is …` の行にしか無く、batch はそれを `--verbose` のときしか出さなかった
   （#31 と同じ症状。書き戻せないと `recover it by hand` とだけ出て、未コミットの内容がその控えにしか無いことが分からず、書き戻せたときは作業ディレクトリが案内なしに残った）。
