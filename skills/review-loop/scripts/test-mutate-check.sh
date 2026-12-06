@@ -540,20 +540,20 @@ STATUS=$?
 check "restore failed on TERM: exits 2, says it once, naming the kept copy" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && names_copy && echo 0 || echo 1 )"
 check "restore failed on TERM: the copy is kept" "$(kept_as_before && echo 0 || echo 1)"
 reset19
-# A second TERM while the restore runs (Ctrl-C pressed twice): the restoring cp
-# sends it and fails. Unguarded, bash 5 ran the trap again, which returned at
-# once and exited before the first cleanup had said where the copy is.
-mkdir -p "$W/termcp"
-# shellcheck disable=SC2016  # $PPID is for the stand-in cp
-sed 's/^echo "cp: stand-in failure"/kill -TERM $PPID; &/' "$W/badcp/cp" > "$W/termcp/cp"
-cp "$W/mk19/mktemp" "$W/termcp/mktemp"
-chmod +x "$W/termcp/cp" "$W/termcp/mktemp"
-# shellcheck disable=SC2016  # $PPID is for the runner's shell
-OUT="$(PATH="$W/termcp:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'kill -TERM $PPID; exit 1' \
-	--delete-matching 'current_user_can' 2>&1)"
-STATUS=$?
-check "second TERM during the restore: exits 2, says it once, naming the kept copy" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && names_copy && kept_as_before && echo 0 || echo 1 )"
-reset19
+# A second signal while the restore runs (Ctrl-C pressed twice is INT): the
+# restoring cp sends it and fails. Unguarded, bash 5 ran the trap again, which
+# returned at once and exited before the first cleanup had said where the copy is.
+for sig in TERM INT; do
+	mkdir -p "$W/sigcp-$sig"
+	sed "s/^echo \"cp: stand-in failure\"/kill -$sig \$PPID; &/" "$W/badcp/cp" > "$W/sigcp-$sig/cp"
+	cp "$W/mk19/mktemp" "$W/sigcp-$sig/mktemp"
+	chmod +x "$W/sigcp-$sig/cp" "$W/sigcp-$sig/mktemp"
+	OUT="$(PATH="$W/sigcp-$sig:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "kill -$sig \$PPID; exit 1" \
+		--delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "second $sig during the restore: exits 2, says it once, naming the kept copy" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && names_copy && kept_as_before && echo 0 || echo 1 )"
+	reset19
+done
 # A restore that works still leaves nothing behind, after a verdict or a refusal.
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
@@ -567,7 +567,7 @@ OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'kill -TE
 	--delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "TERM: exits 2 with the file restored and the work directory removed" "$( [ "$STATUS" -eq 2 ] && clean_tree && [ ! -e "$W/work19" ] && ! grep -q 'RESTORE FAILED' <<<"$OUT" && echo 0 || echo 1 )"
-rm -rf "$W/work19"
+reset19
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'this_pattern_matches_nothing' 2>&1)"
 STATUS=$?
 check "refused after the copy: exits 2, the work directory removed" "$( [ "$STATUS" -eq 2 ] && clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"

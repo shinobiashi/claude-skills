@@ -462,7 +462,7 @@
   メッセージは手で戻すよう言い、`--allow-dirty` では控えの場所を「the only way back」と出していたのに、終わった時点で控えはもう無く、未コミットの内容を失った。INT・TERM で止めたときも同じだった。
   作業ディレクトリは復元を確かめられたときだけ消し、確かめられなければ残して、RESTORE FAILED の 1 行に控えの場所を出すようにした（`mutate-batch.py` が ERROR の理由に読む行）。
   INT・TERM の trap の後に EXIT の trap がもう一度呼ぶので、後始末は 1 回だけにし、後始末の間は INT・TERM を無視するようにした（bash 5 では、復元の最中に届いた 2 回目のシグナルで、控えの場所を出す前に終わっていた）。
-  シナリオテスト: `test-mutate-check.sh` に 15 件（2 回目の `cp` から失敗する偽の `cp` で、clean なファイル・`--allow-dirty`・dry-run・TERM で止めたとき・復元の最中の 2 回目の TERM。復元できたときと TERM で止めたときに、ファイルが戻り作業ディレクトリが消えること。旧版で 9 件落ちる）
+  シナリオテスト: `test-mutate-check.sh` に 16 件（2 回目の `cp` から失敗する偽の `cp` で、clean なファイル・`--allow-dirty`・dry-run・TERM で止めたとき・復元の最中の 2 回目の TERM と INT。復元できたときと TERM で止めたときに、ファイルが戻り作業ディレクトリが消えること。旧版で 10 件落ちる）
 - `review-loop`: `mutate-check.sh` が、`grep -E` で読めない `--expect`・`--failure-line`（`'hides ('` など）を「一致なし」と読んでいた（issue #27。PR #23 の review-loop R1-X1）。
   テストを最後まで走らせてから、狙いのテストが落ちていても NOT CAUGHT BY THE NAMED TEST（exit 1）と出し、`--failure-line` が読めないときは失敗の行を 1 つも拾えなかった。
   `mutate-batch.py` を通すと、その件は NOT CAUGHT と数えられた。2 つのパターンを、判定と同じ `grep -E -e` で控えを取る前に確かめ、読めなければ exit 2 で止まるようにした（`mutate-batch.py` では ERROR になる）。

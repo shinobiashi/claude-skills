@@ -196,9 +196,9 @@ restore() {
 # before the first call had said where the copy is.
 CLEANED=0
 cleanup() {
+	trap '' INT TERM
 	[ "$CLEANED" -eq 0 ] || return 0
 	CLEANED=1
-	trap '' INT TERM
 	restore
 	if is_restored; then
 		rm -rf "$WORK_DIR"
