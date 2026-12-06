@@ -469,7 +469,7 @@
   SKILL.md の句点と、`mutate-check.sh` のコメント（2 つの行をまとめて「強制終了のとき」と書いていた）も直した。
   シナリオテスト: `test-mutate-batch.sh` に 16 件（clean なファイルの強制終了、TERM の理由、復元の後の強制終了〔`allow_dirty`・clean・控えが変わった・読めない〕、
   書き戻した後の読めない控え、mode を変えたテストへの Ctrl-C、`--verbose` で控えの行が stdout と stderr に 1 回ずつ出ること）、
-  `test-mutate-check.sh` に 7 件（clean なファイルの控えの行、`--quiet` のとき、git が追跡していないファイル、stage した場合）。旧版（main）で 11 件落ちる（batch 9 件・check 2 件）。
+  `test-mutate-check.sh` に 8 件（clean なファイルの控えの行、`--quiet` のとき、git が追跡していないファイル〔`--quiet` のときとそうでないとき〕、stage した場合）。旧版（main）で 12 件落ちる（batch 9 件・check 3 件）。
   旧版で落ちない確認（`--verbose` の 2 回、stage した場合、件ごとに戻す終了コード、判定を出した件を見ないこと）は、外すと落ちることを `mutate-batch.py` で確かめた
 - `review-loop`: `mutate-batch.py` の控えの案内の残り（issue #33。PR #32 の review-loop R1 の 11 件）。
   `allow_dirty` の件で `mutate-check.sh` が強制終了（SIGKILL）されると、控えの場所は走らせる前に出す `the pre-run copy of … is …` の行にしか無く、batch はそれを `--verbose` のときしか出さなかった

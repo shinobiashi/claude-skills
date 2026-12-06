@@ -653,7 +653,12 @@ reset19
 printf 'keep current_user_can\n' > loose.php
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file loose.php --quiet --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "pre-run line, a file git does not track: the only way back, even with --quiet" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" loose.php && ! grep -q 'git has it too' <<<"$OUT" && echo 0 || echo 1 )"
+check "pre-run line, a file git does not track: the only way back, even with --quiet" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" loose.php && echo 0 || echo 1 )"
+reset19
+# Without --quiet too: there the clean wording would be printed instead.
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file loose.php --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "pre-run line, a file git does not track: the only way back, not that git has it" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" loose.php && ! grep -q 'git has it too' <<<"$OUT" && echo 0 || echo 1 )"
 rm -f loose.php
 reset19
 
