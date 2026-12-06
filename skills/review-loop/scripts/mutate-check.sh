@@ -59,8 +59,11 @@
 #   0  the mutation was caught (the guard is genuinely covered)
 #   1  the mutation was NOT caught (tests passed, the wrong test failed, the
 #      mutation broke the code, or --only saw other tests fail)
-#   2  RESTORE FAILED (the copy taken before the run is kept, and its path
-#      printed), or setup error — nothing was concluded (the file is restored)
+#   2  RESTORE FAILED, or setup error — nothing was concluded. After
+#      RESTORE FAILED the copy taken before the run is kept and its path
+#      printed; when the bytes are back and only git still reports a change
+#      (a mode change, a staged file), the line says so and no copy is kept
+#      (it held the same bytes). After a setup error the file is as before
 
 set -uo pipefail
 
@@ -172,6 +175,8 @@ if ! mkdir -- "$WORK_DIR/pre-run" || ! cp -- "$FILE" "$BACKUP" || ! cmp -s -- "$
 	rm -rf "$WORK_DIR"
 	die "could not copy $FILE before mutating it; nothing was changed"
 fi
+# mutate-batch.py matches this line as written (and the RESTORE FAILED line in
+# cleanup below), to name the copy when a run is killed hard: keep them in step.
 if [ "$ALLOW_DIRTY" -eq 1 ]; then
 	printf '%s: the pre-run copy of %s is %s (the only way back if this run is killed hard)\n' "$PROG" "$FILE" "$BACKUP" >&2
 fi
@@ -189,13 +194,18 @@ restore() {
 # away the way back the failure message pointed to: with --allow-dirty git
 # could not bring the file back either, and the uncommitted changes were lost
 # (issue #29). The message comes from here alone, as one line naming the copy.
-# mutate-batch.py prints it when the file is left changed, after trying to write
-# the file back itself, and stops; when only `git diff --quiet` failed (the bytes are back),
-# it reads it as the entry's ERROR reason and goes on. Once only: after
-# the INT / TERM trap runs this and exits, the EXIT trap calls it again.
-# Signals are ignored from here on, and by the cp it starts: a second Ctrl-C
-# during the restore ran the trap again, which returned at once and exited
-# before the first call had said where the copy is.
+# mutate-batch.py prints it when the file is left changed, after trying to
+# write the file back itself, and stops.
+# When the bytes are back and only `git diff --quiet` fails (a test changed the
+# mode, or staged the mutated file), the copy holds nothing the file does not:
+# it goes too, and the line says the bytes are back. It used to say "copy it
+# back by hand" and leave the directory behind (issue #33). mutate-batch.py
+# reads that line as the entry's ERROR reason and goes on. It names no git
+# command: `git checkout` would bring a staged mutation back.
+# Once only: after the INT / TERM trap runs this and exits, the EXIT trap calls
+# it again. Signals are ignored from here on, and by the cp it starts: a second
+# Ctrl-C during the restore ran the trap again, which returned at once and
+# exited before the first call had said where the copy is.
 CLEANED=0
 cleanup() {
 	trap '' INT TERM
@@ -204,6 +214,9 @@ cleanup() {
 	restore
 	if is_restored; then
 		rm -rf "$WORK_DIR"
+	elif cmp -s -- "$BACKUP" "$FILE"; then
+		rm -rf "$WORK_DIR"
+		printf '%s: RESTORE FAILED — the bytes of %s are back, but git diff still reports it changed (its mode? the index?): see git status -- %s. The pre-run copy held the same bytes and was removed.\n' "$PROG" "$FILE" "$FILE" >&2
 	else
 		printf '%s: RESTORE FAILED — %s still differs from its state before the run; the copy taken before it is kept at %s: copy it back by hand.\n' "$PROG" "$FILE" "$BACKUP" >&2
 	fi
@@ -288,7 +301,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
 	say "--- mutation (not run, will be restored) ---"
 	show_diff
 	restore
-	is_restored || exit 2   # cleanup reports it and keeps the copy
+	is_restored || exit 2   # cleanup reports it (and keeps the copy unless the bytes are back)
 	say "restored."
 	exit 0
 fi
@@ -301,7 +314,7 @@ bash -c "$TEST_CMD" >"$OUT_FILE" 2>&1
 TEST_STATUS=$?
 
 restore
-is_restored || exit 2   # cleanup reports it and keeps the copy
+is_restored || exit 2   # cleanup reports it (and keeps the copy unless the bytes are back)
 if [ "$ALLOW_DIRTY" -eq 1 ]; then
 	say "--- restored, $FILE is byte-identical to its state before the run (uncommitted changes kept) ---"
 else

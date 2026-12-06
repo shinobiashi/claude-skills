@@ -18,11 +18,12 @@ wrong:
     read as \\n), so an OLD written with \\n is found in a CRLF file.
   - After every entry the file is compared with its bytes before the entry.
     When it differs (mutate-check.sh was killed hard, ...), it is written back
-    from that copy and the batch stops. When mutate-check.sh could not restore
-    it either and kept its own pre-run copy, its RESTORE FAILED line naming
-    that copy is printed too (the way back if this write fails, otherwise
-    something to delete). An entry this script itself fails on is an ERROR,
-    and the comparison still runs.
+    from that copy and the batch stops. When mutate-check.sh left its own
+    pre-run copy behind (its restore failed: the RESTORE FAILED line; it was
+    killed hard with allow_dirty: the line naming the pre-run copy), that line
+    is printed too: the way back if this write fails, otherwise a temporary
+    directory to delete, named. An entry this script itself fails on is an
+    ERROR, and the comparison still runs.
   - Ctrl-C reaches mutate-check.sh from the terminal, and its trap restores the
     file: this script only waits for it, then stops (subprocess.run would kill
     it on KeyboardInterrupt and leave the file mutated). A Ctrl-C or SIGTERM
@@ -132,7 +133,9 @@ class Signals:
         """Once a signal has come, say (once) that the batch stops."""
         if self.received is not None and not self.announced:
             self.announced = True
-            say(f'\n{PROG}: stopping after the running entry has restored its file ...', sys.stderr)
+            # Not "after it has restored its file": when mutate-check.sh could
+            # not, its RESTORE FAILED line follows this one (issue #33).
+            say(f'\n{PROG}: interrupted; no further entry starts.', sys.stderr)
 
     def __enter__(self):
         for signum in (signal.SIGINT, signal.SIGTERM):
@@ -276,6 +279,37 @@ def verdict(code, output):
     return 'ERROR', (reasons[-1] if reasons else (lines[-1] if lines else f'exit {code}'))
 
 
+def left_copy(output, file):
+    """The line of mutate-check.sh's output naming the pre-run copy it left
+    behind, and the temporary directory holding that copy; else (None, None).
+
+    Two lines name it, matched as mutate-check.sh writes them for this file:
+    RESTORE FAILED (its restore failed and it kept the copy), and with
+    allow_dirty the line it prints before anything runs (all a hard kill
+    leaves, issue #33). RESTORE FAILED wins when both are there. A line counts
+    only when the copy it names is a file in a pre-run/ directory: a copy that
+    is gone is no way back, and a path read wrong is no directory to delete."""
+    forms = (
+        (f'mutate-check.sh: RESTORE FAILED — {file} still differs from its state before the run; the copy taken before it is kept at ',
+         ': copy it back by hand.'),
+        (f'mutate-check.sh: the pre-run copy of {file} is ',
+         ' (the only way back if this run is killed hard)'),
+    )
+    lines = output.splitlines()
+    for prefix, suffix in forms:
+        for line in lines:
+            if not (line.startswith(prefix) and line.endswith(suffix)):
+                continue
+            copy = Path(line[len(prefix):len(line) - len(suffix)])
+            try:
+                there = copy.parent.name == 'pre-run' and copy.is_file()
+            except (OSError, ValueError):
+                there = False
+            if there:
+                return line, copy.parent.parent
+    return None, None
+
+
 def unchanged(path, before):
     """Whether the file still holds exactly these bytes (unreadable: no)."""
     try:
@@ -356,22 +390,25 @@ def main(argv=None):
                 except OSError:
                     pass
                 put_back = unchanged(path, before)
-                # When mutate-check.sh could not restore it either, it kept its
-                # pre-run copy and named it in one line. Shown only with
-                # --verbose, that copy went unmentioned: the way back when this
-                # write fails too (with allow_dirty the uncommitted content is
-                # only there), and left behind for nothing when it works (issue #31).
-                kept = [line for line in output.splitlines() if line.startswith('mutate-check.sh: RESTORE FAILED')]
-                for line in kept:
+                # When mutate-check.sh could not restore it either, or was
+                # killed hard, its pre-run copy is left and one line names it.
+                # Shown only with --verbose, that copy went unmentioned: the way
+                # back when this write fails too (with allow_dirty the
+                # uncommitted content is only there), and left behind for
+                # nothing when it works (issues #31, #33). With --verbose the
+                # line is printed twice, on purpose: that copy went to stdout,
+                # which may be a log file, and this one stays on the terminal.
+                line, directory = left_copy(output, entry['file'])
+                if line is not None:
                     say(line, sys.stderr)
                 if put_back:
                     outcome = 'wrote back the copy taken before it' + (
-                        ', so the pre-run copy mutate-check.sh kept (named above) is not needed: delete it with its temporary directory'
-                        if kept else '')
+                        f', so the pre-run copy mutate-check.sh left (named above) is not needed: delete its temporary directory {directory} (all of it, not only pre-run/)'
+                        if line is not None else '')
                 else:
                     outcome = 'COULD NOT WRITE IT BACK: ' + (
-                        'copy it back by hand from the pre-run copy mutate-check.sh kept (named above)'
-                        if kept else 'recover it by hand')
+                        'copy it back by hand from the pre-run copy mutate-check.sh left (named above)'
+                        if line is not None else 'recover it by hand')
                 say(f'{PROG}: {entry["file"]} was not as before "{entry["name"]}" after it ran; {outcome}. Stopping.', sys.stderr)
                 return 2
             if reason is not None:

@@ -509,7 +509,13 @@ KEPT="$W/work19/pre-run/guard.php"
 reset19() { rm -rf "$W/work19" "$W/cp-calls"; git checkout -q -- guard.php; }
 failing_cp() { PATH="$W/badcp:$PATH" bash "$SCRIPT" "$@" 2>&1; }
 restore_failed_once() { [ "$(grep -c 'RESTORE FAILED' <<<"$OUT")" -eq 1 ]; }
-names_copy() { grep -F -e 'RESTORE FAILED' <<<"$OUT" | grep -qF -e "kept at $KEPT"; }
+# Collected first, then matched: under pipefail, `grep | grep -q` can read a
+# match as a miss (grep -q closes the pipe on its first match).
+names_copy() {
+	local lines
+	lines="$(grep -F -e 'RESTORE FAILED' <<<"$OUT")"
+	grep -qF -e "kept at $KEPT" <<<"$lines"
+}
 kept_as_before() { cmp -s "$W/before19" "$KEPT"; }
 cp guard.php "$W/before19"
 OUT="$(failing_cp --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can')"
@@ -571,6 +577,18 @@ reset19
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'this_pattern_matches_nothing' 2>&1)"
 STATUS=$?
 check "refused after the copy: exits 2, the work directory removed" "$( [ "$STATUS" -eq 2 ] && clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
+reset19
+# The bytes are back and only `git diff --quiet` fails (the test set the exec
+# bit): the copy holds nothing the file does not, so it goes, and the line says
+# the bytes are back. It used to say "copy it back by hand" and leave the work
+# directory behind (issue #33).
+cp guard.php "$W/before19"
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'chmod +x guard.php; exit 1' \
+	--delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "mode only: exits 2, says once that the bytes are back" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && grep -qF -e 'RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' <<<"$OUT" && echo 0 || echo 1 )"
+check "mode only: the bytes are as before, the work directory removed" "$(cmp -s "$W/before19" guard.php && [ ! -e "$W/work19" ] && echo 0 || echo 1)"
+chmod 644 guard.php
 reset19
 
 # ---- 20. an --expect or --failure-line that grep cannot compile is a setup
