@@ -338,7 +338,7 @@ OUT="$(batch miss.json)"; STATUS=$?
 check "miss: exits 1" "$( [ "$STATUS" -eq 1 ] && echo 0 || echo 1 )"
 check "miss: NOT CAUGHT with mutate-check.sh's verdict" "$(has 'NOT CAUGHT  secret: NOT CAUGHT: the tests passed' && echo 0 || echo 1)"
 check "miss: the next entry still runs" "$(has 'CAUGHT      capability' && echo 0 || echo 1)"
-check "miss: listed under not caught" "$(grep -A1 '^not caught' <<<"$OUT" | grep -q '^  secret$' && echo 0 || echo 1)"
+check "miss: listed under not caught" "$(grep -q '^  secret$' <<<"$(grep -A1 '^not caught' <<<"$OUT")" && echo 0 || echo 1)"
 check "miss: the file is restored" "$(clean_tree && echo 0 || echo 1)"
 
 # ---- 3. a stale and an ambiguous OLD: ERROR, the others still run, 2 wins over 1
@@ -463,7 +463,7 @@ reset; write term.json "$UNCOVERED" "$COVERED"
 OUT="$(LATE_SIGNAL=TERM LATE_EXIT=1 MUTATE_BATCH_CHECK="$PWD/late-signal-check.sh" python3 -B "$SCRIPT" term.json 2>&1)"; STATUS=$?
 check "sigterm: exits 143" "$( [ "$STATUS" -eq 143 ] && echo 0 || echo 1 )"
 check "sigterm: a finished NOT CAUGHT keeps its verdict" "$(has 'NOT CAUGHT  secret: NOT CAUGHT: the tests passed' && ! has 'STOPPED' && echo 0 || echo 1)"
-check "sigterm: it is in the summary and the not-caught list" "$(has '1 of 2 entries: 1 NOT CAUGHT' && grep -A1 '^not caught' <<<"$OUT" | grep -q '^  secret$' && echo 0 || echo 1)"
+check "sigterm: it is in the summary and the not-caught list" "$(has '1 of 2 entries: 1 NOT CAUGHT' && grep -q '^  secret$' <<<"$(grep -A1 '^not caught' <<<"$OUT")" && echo 0 || echo 1)"
 check "sigterm: the next entry does not start" "$( [ "$(grep -c . late.txt)" -eq 1 ] && echo 0 || echo 1 )"
 
 # ---- 12. settings reach mutate-check.sh; an entry's own value beats the top's
@@ -473,12 +473,12 @@ printf '{"file": "guard.php", "test_cmd": "./runner.sh", "failure_line": "^TOP",
 	'{"name": "own", "replace": ["current_user_can", "x"], "test_cmd": "./runner-two.sh", "failure_line": "^OWN", "allow_dirty": false}' > argv.json
 OUT="$(MUTATE_BATCH_CHECK="$PWD/argv-check.sh" python3 -B "$SCRIPT" argv.json 2>&1)"; STATUS=$?
 check "settings: both entries ran" "$( [ "$STATUS" -eq 0 ] && [ "$(grep -c '^====$' argv.txt)" -eq 2 ] && echo 0 || echo 1 )"
-check "settings: failure_line from the top is passed" "$(call 1 | grep -A1 -xF -- '--failure-line' | grep -qxF -- '^TOP' && echo 0 || echo 1)"
-check "settings: allow_dirty from the top is passed" "$(call 1 | grep -qxF -- '--allow-dirty' && echo 0 || echo 1)"
-check "settings: allow_errors is passed" "$(call 1 | grep -qxF -- '--allow-errors' && ! call 2 | grep -qxF -- '--allow-errors' && echo 0 || echo 1)"
-check "settings: the entry's failure_line wins" "$(call 2 | grep -A1 -xF -- '--failure-line' | grep -qxF -- '^OWN' && ! call 2 | grep -qxF -- '^TOP' && echo 0 || echo 1)"
-check "settings: the entry's allow_dirty false wins" "$(! call 2 | grep -qxF -- '--allow-dirty' && echo 0 || echo 1)"
-check "settings: the entry's test_cmd wins" "$(call 2 | grep -A1 -xF -- '--test-cmd' | grep -qxF -- './runner-two.sh' && echo 0 || echo 1)"
+check "settings: failure_line from the top is passed" "$(grep -qxF -- '^TOP' <<<"$(call 1 | grep -A1 -xF -- '--failure-line')" && echo 0 || echo 1)"
+check "settings: allow_dirty from the top is passed" "$(grep -qxF -- '--allow-dirty' <<<"$(call 1)" && echo 0 || echo 1)"
+check "settings: allow_errors is passed" "$(grep -qxF -- '--allow-errors' <<<"$(call 1)" && ! grep -qxF -- '--allow-errors' <<<"$(call 2)" && echo 0 || echo 1)"
+check "settings: the entry's failure_line wins" "$(grep -qxF -- '^OWN' <<<"$(call 2 | grep -A1 -xF -- '--failure-line')" && ! grep -qxF -- '^TOP' <<<"$(call 2)" && echo 0 || echo 1)"
+check "settings: the entry's allow_dirty false wins" "$(! grep -qxF -- '--allow-dirty' <<<"$(call 2)" && echo 0 || echo 1)"
+check "settings: the entry's test_cmd wins" "$(grep -qxF -- './runner-two.sh' <<<"$(call 2 | grep -A1 -xF -- '--test-cmd')" && echo 0 || echo 1)"
 
 # ---- 13. mutate-check.sh refuses (exit 2: here a no-op): ERROR, the rest runs
 reset; write noop.json '{"name": "no-op", "delete_matching": "no_such_line"}' "$COVERED"
