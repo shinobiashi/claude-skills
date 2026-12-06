@@ -338,7 +338,7 @@ OUT="$(batch miss.json)"; STATUS=$?
 check "miss: exits 1" "$( [ "$STATUS" -eq 1 ] && echo 0 || echo 1 )"
 check "miss: NOT CAUGHT with mutate-check.sh's verdict" "$(has 'NOT CAUGHT  secret: NOT CAUGHT: the tests passed' && echo 0 || echo 1)"
 check "miss: the next entry still runs" "$(has 'CAUGHT      capability' && echo 0 || echo 1)"
-check "miss: listed under not caught" "$(grep -A1 '^not caught' <<<"$OUT" | grep -q '^  secret$' && echo 0 || echo 1)"
+check "miss: listed under not caught" "$(grep -q '^  secret$' <<<"$(grep -A1 '^not caught' <<<"$OUT")" && echo 0 || echo 1)"
 check "miss: the file is restored" "$(clean_tree && echo 0 || echo 1)"
 
 # ---- 3. a stale and an ambiguous OLD: ERROR, the others still run, 2 wins over 1
@@ -463,7 +463,7 @@ reset; write term.json "$UNCOVERED" "$COVERED"
 OUT="$(LATE_SIGNAL=TERM LATE_EXIT=1 MUTATE_BATCH_CHECK="$PWD/late-signal-check.sh" python3 -B "$SCRIPT" term.json 2>&1)"; STATUS=$?
 check "sigterm: exits 143" "$( [ "$STATUS" -eq 143 ] && echo 0 || echo 1 )"
 check "sigterm: a finished NOT CAUGHT keeps its verdict" "$(has 'NOT CAUGHT  secret: NOT CAUGHT: the tests passed' && ! has 'STOPPED' && echo 0 || echo 1)"
-check "sigterm: it is in the summary and the not-caught list" "$(has '1 of 2 entries: 1 NOT CAUGHT' && grep -A1 '^not caught' <<<"$OUT" | grep -q '^  secret$' && echo 0 || echo 1)"
+check "sigterm: it is in the summary and the not-caught list" "$(has '1 of 2 entries: 1 NOT CAUGHT' && grep -q '^  secret$' <<<"$(grep -A1 '^not caught' <<<"$OUT")" && echo 0 || echo 1)"
 check "sigterm: the next entry does not start" "$( [ "$(grep -c . late.txt)" -eq 1 ] && echo 0 || echo 1 )"
 
 # ---- 12. settings reach mutate-check.sh; an entry's own value beats the top's
@@ -473,12 +473,12 @@ printf '{"file": "guard.php", "test_cmd": "./runner.sh", "failure_line": "^TOP",
 	'{"name": "own", "replace": ["current_user_can", "x"], "test_cmd": "./runner-two.sh", "failure_line": "^OWN", "allow_dirty": false}' > argv.json
 OUT="$(MUTATE_BATCH_CHECK="$PWD/argv-check.sh" python3 -B "$SCRIPT" argv.json 2>&1)"; STATUS=$?
 check "settings: both entries ran" "$( [ "$STATUS" -eq 0 ] && [ "$(grep -c '^====$' argv.txt)" -eq 2 ] && echo 0 || echo 1 )"
-check "settings: failure_line from the top is passed" "$(call 1 | grep -A1 -xF -- '--failure-line' | grep -qxF -- '^TOP' && echo 0 || echo 1)"
-check "settings: allow_dirty from the top is passed" "$(call 1 | grep -qxF -- '--allow-dirty' && echo 0 || echo 1)"
-check "settings: allow_errors is passed" "$(call 1 | grep -qxF -- '--allow-errors' && ! call 2 | grep -qxF -- '--allow-errors' && echo 0 || echo 1)"
-check "settings: the entry's failure_line wins" "$(call 2 | grep -A1 -xF -- '--failure-line' | grep -qxF -- '^OWN' && ! call 2 | grep -qxF -- '^TOP' && echo 0 || echo 1)"
-check "settings: the entry's allow_dirty false wins" "$(! call 2 | grep -qxF -- '--allow-dirty' && echo 0 || echo 1)"
-check "settings: the entry's test_cmd wins" "$(call 2 | grep -A1 -xF -- '--test-cmd' | grep -qxF -- './runner-two.sh' && echo 0 || echo 1)"
+check "settings: failure_line from the top is passed" "$(grep -qxF -- '^TOP' <<<"$(call 1 | grep -A1 -xF -- '--failure-line')" && echo 0 || echo 1)"
+check "settings: allow_dirty from the top is passed" "$(grep -qxF -- '--allow-dirty' <<<"$(call 1)" && echo 0 || echo 1)"
+check "settings: allow_errors is passed" "$(grep -qxF -- '--allow-errors' <<<"$(call 1)" && ! grep -qxF -- '--allow-errors' <<<"$(call 2)" && echo 0 || echo 1)"
+check "settings: the entry's failure_line wins" "$(grep -qxF -- '^OWN' <<<"$(call 2 | grep -A1 -xF -- '--failure-line')" && ! grep -qxF -- '^TOP' <<<"$(call 2)" && echo 0 || echo 1)"
+check "settings: the entry's allow_dirty false wins" "$(! grep -qxF -- '--allow-dirty' <<<"$(call 2)" && echo 0 || echo 1)"
+check "settings: the entry's test_cmd wins" "$(grep -qxF -- './runner-two.sh' <<<"$(call 2 | grep -A1 -xF -- '--test-cmd')" && echo 0 || echo 1)"
 
 # ---- 13. mutate-check.sh refuses (exit 2: here a no-op): ERROR, the rest runs
 reset; write noop.json '{"name": "no-op", "delete_matching": "no_such_line"}' "$COVERED"
@@ -682,10 +682,12 @@ names_kept() {
 	lines="$(grep -F -e 'mutate-check.sh: RESTORE FAILED' <<<"$OUT")"
 	grep -qF -e "kept at $KEPT" <<<"$lines"
 }
-names_prerun() { # [FILE]: the pre-run line, once, naming the copy
+DIRTY_END='(the only way back if this run is killed hard)'
+CLEAN_END='(a way back if this run is killed hard; the file was clean, so git has it too)'
+names_prerun() { # [FILE] [ENDING]: the pre-run line, once, naming the copy (allow_dirty's ending by default)
 	local lines
 	lines="$(grep -F -e 'mutate-check.sh: the pre-run copy of' <<<"$OUT")"
-	[ "$lines" = "mutate-check.sh: the pre-run copy of ${1:-guard.php} is $KEPT (the only way back if this run is killed hard)" ]
+	[ "$lines" = "mutate-check.sh: the pre-run copy of ${1:-guard.php} is $KEPT ${2:-$DIRTY_END}" ]
 }
 kept_line_first() { # the line comes before the batch's own, which says "(named above)"
 	awk '/^mutate-check\.sh: (RESTORE FAILED|the pre-run copy of)/ && !r { r = NR } /was not as before/ && !w { w = NR } END { exit !(r && w && r < w) }' <<<"$OUT"
@@ -791,6 +793,144 @@ reset; write stale.json "$COVERED" "$BLOCK"
 OUT="$(RAISE_FROM=2 MUTATE_BATCH_CHECK="$PWD/stale-check.sh" python3 -B raise-after-run.py "$SCRIPT" stale.json 2>&1)"; STATUS=$?
 check "earlier line: the first entry finished, the second raised" "$(has 'CAUGHT      capability' && [ "$(grep -c . raised.txt 2>/dev/null)" = 1 ] && [ -f stale/pre-run/guard.php ] && echo 0 || echo 1)"
 check "earlier line: not printed for the second entry, which is written back plainly" "$( [ "$STATUS" -eq 2 ] && ! has 'stale/pre-run' && has 'guard.php was not as before "empty block" after it ran; wrote back the copy taken before it. Stopping.' && clean_tree && echo 0 || echo 1)"
+
+# ---- 28. a clean file (no allow_dirty): mutate-check.sh names its pre-run copy
+#      too, in a form of its own (issue #35). Killed hard, the copy's directory
+#      was left unannounced: only the allow_dirty form was printed and matched.
+reset; cp guard.php "$W/before26"
+printf '{"file": "guard.php", "test_cmd": "kill -KILL $PPID", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > killed-clean.json
+OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" killed-clean.json 2>&1)"; STATUS=$?
+check "killed, clean file: exits 2, the file written back, the batch stopped" "$( [ "$STATUS" -eq 2 ] && clean_tree && ! has ' entries: ' && echo 0 || echo 1 )"
+check "killed, clean file: prints the clean form of the pre-run line, says the copy is not needed" "$(names_prerun guard.php "$CLEAN_END" && kept_line_first && not_needed capability && echo 0 || echo 1)"
+reset26
+# The line naming the copy is no reason: mutate-check.sh prints it before
+# anything runs. Stopped by TERM with the file restored, it says nothing after
+# it, and the line became the ERROR reason (for allow_dirty, and for every file
+# once it was printed for clean ones too).
+reset
+printf '{"file": "guard.php", "test_cmd": "kill -TERM $PPID; exit 1", "mutations": [%s, %s]}\n' \
+	'{"name": "term clean", "replace": ["current_user_can", "x"]}' \
+	'{"name": "term dirty", "replace": ["current_user_can", "x"], "allow_dirty": true}' > term-alone.json
+OUT="$(batch term-alone.json)"; STATUS=$?
+ERRORS28="$(grep '^ERROR ' <<<"$OUT")"
+check "TERM to mutate-check.sh alone: an ERROR for each, the file restored" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       term clean: ' && has 'ERROR       term dirty: ' && clean_tree && echo 0 || echo 1 )"
+check "TERM to mutate-check.sh alone: the pre-run line is not the reason" "$( [ -n "$ERRORS28" ] && ! grep -q 'pre-run copy' <<<"$ERRORS28" && echo 0 || echo 1 )"
+
+# ---- 29. killed hard after its restore and before its cleanup: the file is as
+#      before, so the batch had nothing to write back, and it said nothing of
+#      the copy left behind (issue #35). killcp's cp hands every call but the
+#      second to the real cp; the second (the restore) copies, then kills
+#      mutate-check.sh (with KILLCP_TOUCH, after changing the copy). The batch
+#      names the copy, says what to do with it, and goes on.
+#      readbytes-raises.py runs the batch with Path.read_bytes raising for any
+#      path in a pre-run/ directory: a copy that cannot be read.
+mkdir -p "$W/killcp"
+cat > "$W/killcp/cp" <<EOF
+#!/bin/sh
+n=\$(cat "$W/cp-calls" 2>/dev/null || echo 0)
+n=\$((n + 1))
+echo "\$n" > "$W/cp-calls"
+[ "\$n" -eq 2 ] || exec "$REAL_CP" "\$@"
+"$REAL_CP" "\$@" || exit 1
+[ -z "\${KILLCP_TOUCH:-}" ] || echo "// touched" >> "\$2"
+kill -KILL \$PPID
+EOF
+cp "$W/mk26/mktemp" "$W/killcp/mktemp"
+chmod +x "$W/killcp/cp" "$W/killcp/mktemp"
+cat > readbytes-raises.py <<'EOF'
+import importlib.util
+import pathlib
+import sys
+
+spec = importlib.util.spec_from_file_location('mutate_batch', sys.argv[1])
+batch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(batch)
+real_read_bytes = pathlib.Path.read_bytes
+
+
+def read_bytes(self):
+    if 'pre-run' in self.parts:
+        raise PermissionError(13, 'Permission denied', str(self))
+    return real_read_bytes(self)
+
+
+pathlib.Path.read_bytes = read_bytes
+sys.exit(batch.main(sys.argv[2:]))
+EOF
+as_before() { # NAME TAIL: the batch's line about a copy left with the file as before
+	has "guard.php is as before \"$1\", but mutate-check.sh ended without removing its pre-run copy (named above); $2."
+}
+LATE_KILLED='ERROR       capability: mutate-check.sh was killed by signal 9 (SIGKILL)'
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+printf '{"file": "guard.php", "test_cmd": "./runner.sh", "allow_dirty": true, "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > late-kill.json
+OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" late-kill.json 2>"$W/err29")"; STATUS=$?
+STDOUT29="$OUT"; OUT="$(cat "$W/err29")"
+check "killed after its restore: the file is as before, the copy left in place" "$( [ "$STATUS" -eq 2 ] && cmp -s guard.php "$W/before26" && cmp -s "$KEPT" "$W/before26" && echo 0 || echo 1 )"
+check "killed after its restore: prints the pre-run line on stderr, then says the copy is not needed, naming its directory" "$(names_prerun && as_before capability "it is not needed: delete its temporary directory $W/work26 (all of it, not only pre-run/)" && awk '/^mutate-check\.sh: the pre-run copy of/ && !r { r = NR } /is as before/ && !w { w = NR } END { exit !(r && w && r < w) }' <<<"$OUT" && echo 0 || echo 1 )"
+check "killed after its restore: an ERROR naming the signal, the next entry runs" "$(grep -qxF -e "$LATE_KILLED" <<<"$STDOUT29" && grep -q '^CAUGHT      empty block' <<<"$STDOUT29" && grep -qF -e '2 of 2 entries: 1 CAUGHT, 1 ERROR' <<<"$STDOUT29" && echo 0 || echo 1 )"
+reset26
+reset; cp guard.php "$W/before26"
+printf '{"file": "guard.php", "test_cmd": "./runner.sh", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > late-kill-clean.json
+OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" late-kill-clean.json 2>&1)"; STATUS=$?
+check "killed after its restore, clean file: the clean pre-run line, the copy not needed, the next entry runs" "$( [ "$STATUS" -eq 2 ] && clean_tree && names_prerun guard.php "$CLEAN_END" && as_before capability "it is not needed: delete its temporary directory $W/work26 (all of it, not only pre-run/)" && has "$LATE_KILLED" && has 'CAUGHT      empty block' && echo 0 || echo 1 )"
+reset26
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+OUT="$(KILLCP_TOUCH=1 PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" late-kill.json 2>&1)"; STATUS=$?
+check "killed after its restore, the copy changed: says it holds other bytes, not that it is not needed" "$( [ "$STATUS" -eq 2 ] && cmp -s guard.php "$W/before26" && names_prerun && as_before capability 'it holds other bytes than the file: compare the two before deleting that copy' && ! has 'not needed' && echo 0 || echo 1 )"
+reset26
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+OUT="$(PATH="$W/killcp:$PATH" python3 -B readbytes-raises.py "$SCRIPT" late-kill.json 2>&1)"; STATUS=$?
+check "killed after its restore, the copy unreadable: says it could not be read, not that it holds other bytes" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && names_prerun && as_before capability 'it could not be read: check it before deleting it' && ! has 'holds other bytes' && echo 0 || echo 1 )"
+reset26
+# The same unreadable copy when the batch writes the file back (killed during
+# the test): it used to say the copy holds other bytes.
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+OUT="$(PATH="$W/mk26:$PATH" python3 -B readbytes-raises.py "$SCRIPT" killed.json 2>&1)"; STATUS=$?
+check "killed, written back, the copy unreadable: says it could not be read, not that it holds other bytes" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && cmp -s guard.php "$W/before26" && names_prerun && has 'guard.php was not as before "capability" after it ran; wrote back the copy taken before it, but could not read the pre-run copy mutate-check.sh left (named above) to compare it with what was written back: check it before deleting it. Stopping.' && ! has 'holds other bytes' && echo 0 || echo 1 )"
+reset26
+
+# ---- 30. a Ctrl-C to the process group while the test has changed the file's
+#      mode: mutate-check.sh puts the bytes back, but git still sees the mode,
+#      and its RESTORE FAILED line says so. The batch said only "interrupted
+#      (the file is as before)" (issue #35).
+reset; cp guard.php "$W/before30"
+cat > slow-mode.sh <<'EOF'
+#!/usr/bin/env bash
+chmod +x guard.php
+echo started >> started.txt
+i=0
+while [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+exit 0
+EOF
+chmod +x slow-mode.sh
+printf '{"file": "guard.php", "test_cmd": "./slow-mode.sh", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > slow-mode.json
+python3 -c 'import os, sys; os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' \
+	python3 -B "$SCRIPT" slow-mode.json > ctrlc-mode.out 2>&1 &
+PID=$!
+for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
+if [ -f started.txt ]; then
+	kill -INT -- "-$PID" 2>/dev/null
+	wait "$PID"; STATUS=$?
+	OUT="$(cat ctrlc-mode.out)"
+	check "ctrl-c, mode changed: exits 130, the bytes are as before" "$( [ "$STATUS" -eq 130 ] && cmp -s guard.php "$W/before30" && echo 0 || echo 1 )"
+	check "ctrl-c, mode changed: STOPPED with the RESTORE FAILED line, not \"the file is as before\"" "$(has 'STOPPED     capability: interrupted; mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' && ! has '(the file is as before)' && echo 0 || echo 1)"
+	check "ctrl-c, mode changed: the next entry does not start" "$( [ "$(grep -c . started.txt)" -eq 1 ] && echo 0 || echo 1 )"
+else
+	kill -KILL -- "-$PID" 2>/dev/null
+	bad "ctrl-c, mode changed: the slow entry did not start"
+fi
+chmod 644 guard.php
+
+# ---- 31. --verbose prints the line naming the copy twice, on purpose: in
+#      mutate-check.sh's output on stdout (which may go to a file) and on
+#      stderr, where it stays on the terminal (issue #33 item 5, #35 item 5).
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" killed.json --verbose 2>"$W/err31")"; STATUS=$?
+STDOUT31="$OUT"; OUT="$(cat "$W/err31")"
+check "verbose, killed: exits 2, the pre-run line once on stderr" "$( [ "$STATUS" -eq 2 ] && names_prerun && not_needed capability && echo 0 || echo 1 )"
+OUT="$STDOUT31"
+check "verbose, killed: and once on stdout, in mutate-check.sh's output" "$(names_prerun && has '--- capability' && echo 0 || echo 1 )"
+reset26
 
 echo
 echo "passed: $PASS, failed: $FAIL"
