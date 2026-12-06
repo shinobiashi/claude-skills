@@ -43,9 +43,11 @@
 #                      the uncommitted changes are kept. A hard kill (SIGKILL)
 #                      skips the restore, and git can no longer bring the file
 #                      back, so the path of that copy is printed to stderr first
-#                      (for a clean file too, unless --quiet: git has it there)
+#                      (for a clean file too, unless --quiet: git has it there;
+#                      for a file git does not track, always)
 #   --dry-run          show the mutation diff, restore, and stop
-#   --quiet            only print the verdict (and, with --allow-dirty, the copy)
+#   --quiet            only print the verdict (and the copy, where it is the
+#                      only way back: --allow-dirty, a file git does not track)
 #
 # --test-cmd may also come from $MUTATE_CHECK_TEST_CMD. Filter it down to the
 # tests under examination — the verdict keys on its exit status.
@@ -179,11 +181,14 @@ fi
 # Where the copy is, for a run killed hard: the restore and the cleanup are
 # skipped, and the copy is left. For a clean file too: there git can bring the
 # file back, but only this line names the directory left behind (issue #35).
+# A file git does not track passes the clean check above (git diff does not
+# see it), but git has no version of it: the copy is the only way back, and
+# "git has it too" would invite deleting it.
 # Neither form names a git command: `git checkout` would bring back a mutation
 # the test staged. mutate-batch.py matches both forms as written, to name the
 # copy a hard kill leaves, and so the RESTORE FAILED line in cleanup below,
 # to name the copy a failed restore keeps: keep them in step.
-if [ "$ALLOW_DIRTY" -eq 1 ]; then
+if [ "$ALLOW_DIRTY" -eq 1 ] || ! git ls-files --error-unmatch -- "$FILE" >/dev/null 2>&1; then
 	printf '%s: the pre-run copy of %s is %s (the only way back if this run is killed hard)\n' "$PROG" "$FILE" "$BACKUP" >&2
 elif [ "$QUIET" -eq 0 ]; then
 	printf '%s: the pre-run copy of %s is %s (a way back if this run is killed hard; the file was clean, so git has it too)\n' "$PROG" "$FILE" "$BACKUP" >&2

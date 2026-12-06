@@ -627,10 +627,10 @@ done
 #      only this line names it. It says git has the file too, and names no git
 #      command. --quiet drops it for a clean file, not with --allow-dirty (where
 #      the copy is the only way back). mk19 makes the work directory known.
-prerun_line() { # ENDING: the pre-run line for guard.php, once, ending so
-	local lines
+prerun_line() { # ENDING [FILE]: the pre-run line for FILE (guard.php), once, ending so
+	local lines file="${2:-guard.php}"
 	lines="$(grep -F -e 'mutate-check.sh: the pre-run copy of' <<<"$OUT")"
-	[ "$lines" = "mutate-check.sh: the pre-run copy of guard.php is $W/work19/pre-run/guard.php $1" ]
+	[ "$lines" = "mutate-check.sh: the pre-run copy of $file is $W/work19/pre-run/$file $1" ]
 }
 CLEAN_END='(a way back if this run is killed hard; the file was clean, so git has it too)'
 DIRTY_END='(the only way back if this run is killed hard)'
@@ -646,6 +646,15 @@ echo "// uncommitted" >> guard.php
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --quiet --allow-dirty --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "pre-run line, --allow-dirty --quiet: still printed, as the only way back" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" && echo 0 || echo 1 )"
+reset19
+# A file git does not track passes the clean check (git diff does not see it),
+# but git has no version of it: the copy is the only way back, even with
+# --quiet. Saying "git has it too" invited deleting the only copy.
+printf 'keep current_user_can\n' > loose.php
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file loose.php --quiet --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "pre-run line, a file git does not track: the only way back, even with --quiet" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" loose.php && ! grep -q 'git has it too' <<<"$OUT" && echo 0 || echo 1 )"
+rm -f loose.php
 reset19
 
 echo ""
