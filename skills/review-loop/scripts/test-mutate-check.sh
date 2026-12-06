@@ -590,6 +590,19 @@ check "mode only: exits 2, says once that the bytes are back" "$( [ "$STATUS" -e
 check "mode only: the bytes are as before, the work directory removed" "$(cmp -s "$W/before19" guard.php && [ ! -e "$W/work19" ] && echo 0 || echo 1)"
 chmod 644 guard.php
 reset19
+# A test that stages the mutated file: the bytes are back, but the index holds
+# the mutation, so `git diff --quiet` fails the same way. The line says the
+# bytes are back and names no git command (`git checkout` would bring the
+# staged mutation back). The index is reset before the next scenario.
+cp guard.php "$W/before19"
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'git add guard.php; exit 1' \
+	--delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "staged only: exits 2, says once that the bytes are back" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && grep -qF -e 'RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' <<<"$OUT" && echo 0 || echo 1 )"
+check "staged only: the bytes are as before, the mutation staged, the work directory removed" "$(cmp -s "$W/before19" guard.php && ! git diff --cached --quiet -- guard.php && [ ! -e "$W/work19" ] && echo 0 || echo 1)"
+git reset -q -- guard.php
+reset19
+check "staged only: unstaged again, the file as committed" "$(clean_tree && git diff --cached --quiet -- guard.php && [ "$(cat guard.php)" = "$ORIGINAL" ] && echo 0 || echo 1)"
 
 # ---- 20. an --expect or --failure-line that grep cannot compile is a setup
 #      error, found before anything runs. Unguarded, grep failed (exit 2) on

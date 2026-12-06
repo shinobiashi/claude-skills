@@ -921,6 +921,17 @@ else
 fi
 chmod 644 guard.php
 
+# ---- 31. --verbose prints the line naming the copy twice, on purpose: in
+#      mutate-check.sh's output on stdout (which may go to a file) and on
+#      stderr, where it stays on the terminal (issue #33 item 5, #35 item 5).
+reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
+OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" killed.json --verbose 2>"$W/err31")"; STATUS=$?
+STDOUT31="$OUT"; OUT="$(cat "$W/err31")"
+check "verbose, killed: exits 2, the pre-run line once on stderr" "$( [ "$STATUS" -eq 2 ] && names_prerun && not_needed capability && echo 0 || echo 1 )"
+OUT="$STDOUT31"
+check "verbose, killed: and once on stdout, in mutate-check.sh's output" "$(names_prerun && has '--- capability' && echo 0 || echo 1 )"
+reset26
+
 echo
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]
