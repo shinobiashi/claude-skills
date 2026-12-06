@@ -458,6 +458,15 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `review-loop`: `mutate-check.sh` で復元に失敗すると（RESTORE FAILED、exit 2）、EXIT の trap が控えごと作業ディレクトリを消していた（issue #29。PR #28 の review-loop R1-X1）。
+  メッセージは手で戻すよう言い、`--allow-dirty` では控えの場所を「the only way back」と出していたのに、終わった時点で控えはもう無く、未コミットの内容を失った。INT・TERM で止めたときも同じだった。
+  作業ディレクトリは復元を確かめられたときだけ消し、確かめられなければ残して、RESTORE FAILED の 1 行に控えの場所を出すようにした（`mutate-batch.py` が ERROR の理由に読む行）。
+  INT・TERM の trap の後に EXIT の trap がもう一度呼ぶので、後始末は 1 回だけにした。
+  シナリオテスト: `test-mutate-check.sh` に 13 件（2 回目の `cp` から失敗する偽の `cp` で、clean なファイル・`--allow-dirty`・dry-run・TERM で止めたとき。復元できたときは作業ディレクトリが消えること。旧版で 8 件落ちる）
+- `review-loop`: `mutate-check.sh` が、`grep -E` で読めない `--expect`・`--failure-line`（`'hides ('` など）を「一致なし」と読んでいた（issue #27。PR #23 の review-loop R1-X1）。
+  テストを最後まで走らせてから、狙いのテストが落ちていても NOT CAUGHT BY THE NAMED TEST（exit 1）と出し、`--failure-line` が読めないときは失敗の行を 1 つも拾えなかった。
+  `mutate-batch.py` を通すと、その件は NOT CAUGHT と数えられた。2 つのパターンを、判定と同じ `grep -E -e` で控えを取る前に確かめ、読めなければ exit 2 で止まるようにした（`mutate-batch.py` では ERROR になる）。
+  シナリオテスト: `test-mutate-check.sh` に 6 件（旧版で 4 件落ちる）、`test-mutate-batch.sh` に 3 件（旧版で 2 件落ちる）
 - `review-loop`: `mutate-check.sh` の `--file` が `-` で始まる（`-guard.php`）と、`basename`・`cp` がオプションと読んで失敗し、控えが無いまま変異を当て、復元にも失敗して RESTORE FAILED（exit 2）で終わり、変異したファイルが作業ツリーに残っていた（issue #26。PR #23 の review-loop R1-X2）。
   `mutate-batch.py` は `"file"` をそのまま渡すので同じだった（batch が書き戻して exit 2 で止まった）。ファイルを受け取るコマンド（`basename`・`cp`・`cmp`・`diff`）にすべて `--` を付けた（`cmp` と復元の `cp` は BSD では壊れないが、GNU ではオプションを並べ替えるので壊れる）。
   控えが取れなければ（取った控えがファイルと一致しなければ）、変異を当てる前に exit 2 で止まるようにした。
