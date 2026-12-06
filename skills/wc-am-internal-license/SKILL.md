@@ -175,7 +175,10 @@ bash "$S/verify-wp-env.sh" --mu-plugin tools/mu-plugins/<slug>-internal-license.
 ## 限界・注意
 
 - 有効化も、送り直すクライアントの要求（`status`・`update`・`plugininformation`）も、パラメーターを POST の本文で送る。クライアント自身は
-  URL のクエリで送るので、販売サイトの API Manager が本文の値を読むことは前提になる（モックは両方を受ける。本物の販売サイトでは未実測）。
+  URL のクエリで送るので、販売サイトの API Manager が本文の値を読むことは前提になる（モックは両方を受ける）。
+  本物の販売サイト（wc4jp-pro.work）では、2026-11-19 に jp4wc-pro（shop.okatora.co.jp）で本文の値の `activate` が通り、
+  2026-12-05 に wcpdf-jp-v2 のデモサイトで有効化と、送り直した `update` での更新のテストが通った
+  （テンプレート 1.2.2。送り直す要求の URL に残るのは `wc-api` だけで、キーも商品 ID も本文にしか無い）。`status` と `plugininformation` は個別には確かめていない。
   キーが URL に出なくなったのは社内のキーだけで、顧客のキーで有効化したサイトのクライアントは今もクエリで送る（jp4wc-pro PR #19 の Codex 指摘）
 - 有効化したサイトでは、プラグイン一覧の自動更新の列が「Auto-updates enabled」のラベルになる（クライアントの `auto_update_plugin` が true を返すため）。
   ただしクライアントはこのフィルターと更新の確認を `is_admin()` のときだけ登録し、バックグラウンドの自動更新は cron で動くので、
@@ -204,4 +207,4 @@ bash "$S/verify-wp-env.sh" --mu-plugin tools/mu-plugins/<slug>-internal-license.
 | --- | --- | --- | --- |
 | jp4wc-pro | `tools/mu-plugins/jp4wc-pro-internal-license.php` | 190（社内用の注文の「年間」のバリエーション。クライアントには `null` と親 ID 188） | `WC4JP_PRO_INTERNAL_API_KEY` |
 | wcpdf-jp-v1 | `tools/mu-plugins/wcpdf-jp-v1-internal-license.php` | 10442（単純商品。作った時点は可変商品で、クライアントには `null` と親 ID の定数 `LICENSE_PRODUCT_ID`〔10442〕。ソフトウェア名が関数〔`plugin_name()`〕なので `--title`） | `WC4JP_PRO_INTERNAL_API_KEY` |
-| wcpdf-jp-v2 | `tools/mu-plugins/wcpdf-jp-v2-internal-license.php` | 10566（可変商品 10564 の「無制限」のバリエーション〔10565 は 2 サイト〕。クライアントには `null` と親 ID の定数 `LICENSE_PRODUCT_ID`〔10564〕なので generate.py は 10564 を止めない。販売サイトの公開の Store API `wp-json/wc/store/v1/products/<親 ID>` の `type`・`variations` で確かめた。ソフトウェア名が関数〔`plugin_name()`〕なので `--title`。v1 の生成物を同じ `mu-plugins/` に置いても verify-wp-env.sh が PASS〔同じ版のクラスは名前の順で v1 のファイルが定義する。v1 は wp-env に入れていないので、確かめたのはクラスの共有と v2 が邪魔されないことで、2 つが同時に有効化する形ではない〕） | `WC4JP_PRO_INTERNAL_API_KEY` |
+| wcpdf-jp-v2 | `tools/mu-plugins/wcpdf-jp-v2-internal-license.php` | 10566（可変商品 10564 の「無制限」のバリエーション〔10565 は 2 サイト〕。クライアントには `null` と親 ID の定数 `LICENSE_PRODUCT_ID`〔10564〕なので generate.py は 10564 を止めない。販売サイトの公開の Store API `wp-json/wc/store/v1/products/<親 ID>` の `type`・`variations` で確かめた。ソフトウェア名が関数〔`plugin_name()`〕なので `--title`。v1 の生成物を同じ `mu-plugins/` に置いても verify-wp-env.sh が PASS〔同じ版のクラスは名前の順で v1 のファイルが定義する。v1 は wp-env に入れていないので、確かめたのはクラスの共有と v2 が邪魔されないことで、2 つが同時に有効化する形ではない〕。2026-12-05 にデモサイトで、社内用アカウントの 0 円の注文と、定数を `wp-config.php` ではなくキーのファイルで渡した形で、本物の販売サイトが 10566 で有効化し、更新も届いた） | `WC4JP_PRO_INTERNAL_API_KEY` |
