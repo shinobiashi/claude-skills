@@ -481,6 +481,116 @@ check "out.txt allow-dirty: CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo "$OUT" | gre
 check "out.txt allow-dirty: the uncommitted content is kept byte-for-byte" "$(cmp -s "$W/out-dirty" out.txt && echo 0 || echo 1)"
 git checkout -q -- out.txt
 
+# ---- 19. a restore that fails keeps the pre-run copy and names it. Unguarded,
+#      the EXIT trap deleted the work directory with the copy in it: the message
+#      said to recover by hand, --allow-dirty had printed the copy as "the only
+#      way back", and it was gone — the uncommitted change lost (issue #29).
+#      A cp that hands its first call (the pre-run copy) to the real cp and fails
+#      from the second (the restore) stands in for any reason the restore may
+#      fail; a mktemp that makes a known directory shows what is left behind.
+REAL_CP="$(command -v cp)"
+mkdir -p "$W/badcp" "$W/mk19"
+cat > "$W/badcp/cp" <<EOF
+#!/bin/sh
+n=\$(cat "$W/cp-calls" 2>/dev/null || echo 0)
+n=\$((n + 1))
+echo "\$n" > "$W/cp-calls"
+[ "\$n" -eq 1 ] && exec "$REAL_CP" "\$@"
+echo "cp: stand-in failure" >&2
+exit 1
+EOF
+cat > "$W/mk19/mktemp" <<EOF
+#!/bin/sh
+mkdir "$W/work19" && echo "$W/work19"
+EOF
+cp "$W/mk19/mktemp" "$W/badcp/mktemp"
+chmod +x "$W/badcp/cp" "$W/badcp/mktemp" "$W/mk19/mktemp"
+KEPT="$W/work19/pre-run/guard.php"
+reset19() { rm -rf "$W/work19" "$W/cp-calls"; git checkout -q -- guard.php; }
+failing_cp() { PATH="$W/badcp:$PATH" bash "$SCRIPT" "$@" 2>&1; }
+restore_failed_once() { [ "$(grep -c 'RESTORE FAILED' <<<"$OUT")" -eq 1 ]; }
+names_copy() { grep -F -e 'RESTORE FAILED' <<<"$OUT" | grep -qF -e "kept at $KEPT"; }
+kept_as_before() { cmp -s "$W/before19" "$KEPT"; }
+cp guard.php "$W/before19"
+OUT="$(failing_cp --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can')"
+STATUS=$?
+check "restore failed: exits 2" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
+check "restore failed: the stand-in did stop the restore" "$(clean_tree && echo 1 || echo 0)"
+check "restore failed: says RESTORE FAILED once, naming the kept copy" "$(restore_failed_once && names_copy && echo 0 || echo 1)"
+check "restore failed: the copy is kept, as the file was before the run" "$(kept_as_before && echo 0 || echo 1)"
+reset19
+echo "// uncommitted" >> guard.php
+cp guard.php "$W/before19"
+OUT="$(failing_cp --file guard.php --allow-dirty --test-cmd ./runner.sh --delete-matching 'current_user_can')"
+STATUS=$?
+check "restore failed allow-dirty: exits 2 naming the kept copy" "$( [ "$STATUS" -eq 2 ] && names_copy && echo 0 || echo 1 )"
+check "restore failed allow-dirty: the copy holds the uncommitted content byte-for-byte" "$(kept_as_before && echo 0 || echo 1)"
+reset19
+cp guard.php "$W/before19"
+OUT="$(failing_cp --file guard.php --dry-run --replace "'current_user_can'" "'__return_true'")"
+STATUS=$?
+check "restore failed dry-run: exits 2, says it once, naming the kept copy" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && names_copy && echo 0 || echo 1 )"
+check "restore failed dry-run: the copy is kept" "$(kept_as_before && echo 0 || echo 1)"
+reset19
+# Stopped by TERM: the trap restores and exits, and the EXIT trap runs cleanup
+# again. Said twice, the second time after the first had already decided.
+# shellcheck disable=SC2016  # $PPID is for the runner's shell
+OUT="$(failing_cp --file guard.php --test-cmd 'kill -TERM $PPID; exit 1' --delete-matching 'current_user_can')"
+STATUS=$?
+check "restore failed on TERM: exits 2, says it once, naming the kept copy" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && names_copy && echo 0 || echo 1 )"
+check "restore failed on TERM: the copy is kept" "$(kept_as_before && echo 0 || echo 1)"
+reset19
+# A second signal while the restore runs (Ctrl-C pressed twice is INT): the
+# restoring cp sends it and fails. Unguarded, bash 5 ran the trap again, which
+# returned at once and exited before the first cleanup had said where the copy is.
+for sig in TERM INT; do
+	mkdir -p "$W/sigcp-$sig"
+	sed "s/^echo \"cp: stand-in failure\"/kill -$sig \$PPID; &/" "$W/badcp/cp" > "$W/sigcp-$sig/cp"
+	cp "$W/mk19/mktemp" "$W/sigcp-$sig/mktemp"
+	chmod +x "$W/sigcp-$sig/cp" "$W/sigcp-$sig/mktemp"
+	OUT="$(PATH="$W/sigcp-$sig:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "kill -$sig \$PPID; exit 1" \
+		--delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "second $sig during the restore: exits 2, says it once, naming the kept copy" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && names_copy && kept_as_before && echo 0 || echo 1 )"
+	reset19
+done
+# A restore that works still leaves nothing behind, after a verdict or a refusal.
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "restored: CAUGHT, the work directory removed" "$( [ "$STATUS" -eq 0 ] && clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
+check "restored: no RESTORE FAILED" "$(grep -q 'RESTORE FAILED' <<<"$OUT" && echo 1 || echo 0)"
+rm -rf "$W/work19"
+# Stopped by TERM with a cp that works: the trap puts the file back. Scenario 9
+# only returns 143 and never sends a signal.
+# shellcheck disable=SC2016  # $PPID is for the runner's shell
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'kill -TERM $PPID; exit 1' \
+	--delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "TERM: exits 2 with the file restored and the work directory removed" "$( [ "$STATUS" -eq 2 ] && clean_tree && [ ! -e "$W/work19" ] && ! grep -q 'RESTORE FAILED' <<<"$OUT" && echo 0 || echo 1 )"
+reset19
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'this_pattern_matches_nothing' 2>&1)"
+STATUS=$?
+check "refused after the copy: exits 2, the work directory removed" "$( [ "$STATUS" -eq 2 ] && clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
+reset19
+
+# ---- 20. an --expect or --failure-line that grep cannot compile is a setup
+#      error, found before anything runs. Unguarded, grep failed (exit 2) on
+#      each check of the output and that read as "no match": the tests ran to
+#      the end and the verdict was NOT CAUGHT BY THE NAMED TEST (issue #27).
+#      runs20.txt counts the runs; dash.sh fails the way scenario 15 shows.
+RUNS20="$W/runs20.txt"
+for bad in "--expect|hides (" "--failure-line|^  FAIL - ("; do
+	opt="${bad%%|*}" pat="${bad#*|}"
+	rm -f "$RUNS20"
+	OUT="$(bash "$SCRIPT" --file guard.php --test-cmd "echo run >> '$RUNS20'; ./dash.sh" \
+		--failure-line '^  FAIL - ' "$opt" "$pat" --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "invalid $opt: exits 2 naming it" "$( [ "$STATUS" -eq 2 ] && grep -qF -e "$opt is not a valid extended regular expression: $pat" <<<"$OUT" && echo 0 || echo 1 )"
+	check "invalid $opt: the tests never ran, no verdict" "$( [ ! -e "$RUNS20" ] && ! grep -q 'CAUGHT' <<<"$OUT" && echo 0 || echo 1 )"
+	check "invalid $opt: the file is untouched" "$(clean_tree && echo 0 || echo 1)"
+	git checkout -q -- guard.php
+done
+
 echo ""
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

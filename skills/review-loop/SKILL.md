@@ -278,7 +278,9 @@ M=<Base directory for this skill>/scripts/mutate-check.sh
 
 終了コード: `0` 捕捉できた（ガードは本当にテストされている） / `1` 捕捉できなかった
 （テストが通ってしまった、`--expect` と違うテストが落ちた、変異がコードを壊した〔BROKEN〕、
-`--only` で他のテストも落ちた） / `2` セットアップ失敗（何も判定していない）。
+`--only` で他のテストも落ちた） / `2` セットアップ失敗か、復元の失敗（何も判定していない）。
+`--expect`・`--failure-line` が `grep -E` で読めない正規表現なら、控えを取る前・テストを走らせる前に exit 2 で止まる
+（以前は `grep` のエラーを「一致なし」と読み、テストを最後まで走らせてから NOT CAUGHT BY THE NAMED TEST と誤って判定した。issue #27）。
 
 **変異がガードではなくコードを壊した時は BROKEN（exit 1）**: 出力に読み込みレベルの破損
 （PHP の Parse error・`Class "…" not found`・`Call to undefined function`、JS の SyntaxError・ReferenceError）が
@@ -295,6 +297,8 @@ null の参照や型エラーは、ガードを外して正当に起きるので
   （実績: `-` で始まるパスを `basename`・`cp` がオプションと読み、控えが無いまま変異を当てて元に戻せなかった。issue #26）
 - **復元を検証する**（実行前に取った控えと 1 バイトも違わないこと、既定ではさらに `git diff` が空であることを確認し、
   違えば exit 2 で大きく報告）。そのため既定では開始時にそのファイルが clean であることも要求する。
+  復元できなかったときは控えを消さずに残し、RESTORE FAILED の行にその場所を出す（手で書き戻す。以前は終了時に控えごと
+  作業ディレクトリを消していて、`--allow-dirty` では未コミットの内容を戻せなかった。issue #29）。後始末の間は INT・TERM を無視する（2 回目の Ctrl-C で、控えの場所を出す前に終わらないように）。
   未コミットの修正を試す時は `--allow-dirty` を付ける: 検証は控えとの比較だけになり、未コミットの変更はそのまま残る。
   強制終了（SIGKILL）されると `git checkout` では戻せないので、控えの場所を最初に stderr へ出す
   （実績: omotegae-project PR #81 の確認ゲート前に、この手順を手書きして控えの置き場所を取り違え、復元に一度失敗した）
@@ -304,7 +308,7 @@ null の参照や型エラーは、ガードを外して正当に起きるので
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）
 
-`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（88件）が走る
+`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（110件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
 
 ### 何個もまとめて試す（`scripts/mutate-batch.py`）
@@ -348,7 +352,7 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
 - 終了コード: `0` 全件 CAUGHT（`--dry-run` は全件 APPLIES）/ `1` 捕まらない件あり / `2` ERROR の件・書き戻し・JSON の誤り
   （ERROR は何も判定していないので 1 より優先）/ `130` Ctrl-C / `143` SIGTERM。`--verbose` で各件の `mutate-check.sh` の出力も出す
 
-`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（105件）が走る。
+`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（108件）が走る。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 
