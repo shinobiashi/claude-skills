@@ -306,14 +306,15 @@ null の参照や型エラーは、ガードを外して正当に起きるので
   強制終了（SIGKILL）されると `git checkout` では戻せないので、控えの場所を最初に stderr へ出す
   （実績: omotegae-project PR #81 の確認ゲート前に、この手順を手書きして控えの置き場所を取り違え、復元に一度失敗した）。
   clean なファイルでも控えの場所を出す（`a way back …; the file was clean, so git has it too` と、git にも元の版があると書く。`--quiet` では出さない）。
-  強制終了で作業ディレクトリが残ったときに、それを名指すのはこの行だけなので（issue #35）。どちらの文言にも `git checkout` は書かない
+  強制終了で作業ディレクトリが残ったときに、それを名指すのはこの行だけなので（issue #35）。git が追跡していないファイルは clean の確認を通るが git に版が無いので、
+  `--allow-dirty` と同じく「the only way back」と書き、`--quiet` でも出す。どちらの文言にも `git checkout` は書かない
 - **no-op の変異を拒否する**。マッチしなかった変異はファイルを変えないままテストを通し、
   「ガードは覆われている」と誤読させる。実績: `perm => 'editable'` を足しただけの修正が
   `post_status => 'any'` のせいで実際には無効だった件は、この種の取り違えと紙一重だった
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）
 
-`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（118件）が走る
+`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（119件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
 
 ### 何個もまとめて試す（`scripts/mutate-batch.py`）
@@ -349,18 +350,18 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
   数えるときは `mutate-check.sh` と同じく改行を `\n` にそろえるので、`\n` で書いた複数行の OLD は CRLF のファイルにも当たる
 - 1 件ごとに、ファイルが件の前と 1 バイトも違わないかを自分の控えで比べる。違えば（強制終了など）控えから書き戻して止まる。
   `mutate-check.sh` の控えが残っていれば、その場所を出す行も `--verbose` なしで stderr に出す。復元に失敗したときは RESTORE FAILED の行、
-  強制終了（SIGKILL）されたときは、走らせる前に出した `the pre-run copy of … is …` の行（`allow_dirty` の件とそうでない件で文言が違う。issue #31・#33・#35）。
+  強制終了（SIGKILL）されたときは、走らせる前に出した `the pre-run copy of … is …` の行（`allow_dirty` の件・git が追跡していないファイルと、clean なファイルで文言が違う。issue #31・#33・#35）。
   どちらも `mutate-check.sh` が書く形のまま照合し、名指しした控えが `pre-run/` の中に実在するときだけ出す。
   こちらも書き戻せなければ、その控えから手で戻す（`allow_dirty` の件では未コミットの内容がそこにしか無い）。
   書き戻せたら控えは要らないので、案内に出る一時ディレクトリ（`pre-run/` の 1 つ上。`out.txt` も入っている）ごと消してよい。
   ただし控えの中身が書き戻した内容と違うとき（件の始まりにファイルが書き換わった。エディターの保存など）は、その書き換えは控えにしか無いので、消す案内はせず、比べるよう伝える。
   控えが読めないときは、読めないと出して、消す前に確かめるよう伝える（以前は「holds other bytes」と出していた。issue #35）。
-- ファイルが元のままでも、`mutate-check.sh` が判定を出さずに終わって控えが残っていれば（復元の後・後始末の前に強制終了された）、その行と、
-  控えをどうするか（消してよい・比べる・確かめる）を stderr に出し、その件を ERROR にして続ける（以前は何も言わず、一時ディレクトリが残った。issue #35）。
-  判定を出して終わった件では見ない（控えは消えている）。走らせる前に出す控えの行は ERROR の理由にしない。シグナルで死んだ件の理由は `killed by signal 9 (SIGKILL)` のように出す
   `--verbose` のときはこの行が 2 回出る（`--verbose` の出力は stdout へ、この行は stderr へ出るので、stdout をファイルに流しても控えの場所が画面に残る）。
   バイト列は戻っていて `git diff --quiet` だけが失敗したとき（テストが実行ビットを変えたなど）は、書き戻すものが無いので、その行を理由にその件を ERROR にして続ける（`mutate-check.sh` は控えを残さない）。
   このスクリプト自身が 1 件の途中で失敗したときも、その件を ERROR にして（比べるのは省かない）残りの件を続ける
+- ファイルが元のままでも、`mutate-check.sh` が判定を出さずに終わって控えが残っていれば（復元の後・後始末の前に強制終了された）、その行と、
+  控えをどうするか（消してよい・比べる・確かめる）を stderr に出し、その件を ERROR にして続ける（以前は何も言わず、一時ディレクトリが残った。issue #35）。
+  判定を出して終わった件では見ない（控えは消えている）。走らせる前に出す控えの行は ERROR の理由にしない。シグナルで死んだ件の理由は `killed by signal 9 (SIGKILL)` のように出す
 - Ctrl-C は端末から `mutate-check.sh` にも届き、その trap が戻す。こちらは待つだけで、走っている件が戻してから止まる
   （`subprocess.run` だと KeyboardInterrupt で子を殺し、変異が残る）。Ctrl-C・SIGTERM がこちらにだけ届いたときは、走っている件を最後まで待ち、
   その判定（CAUGHT・NOT CAUGHT）を残してから止まる。止めた件は STOPPED と出す。バイト列は戻っていて git だけが差を見ているとき
