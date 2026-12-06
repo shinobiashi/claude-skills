@@ -141,9 +141,21 @@ fi
 say() { [ "$QUIET" -eq 1 ] || printf '%s\n' "$1"; }
 
 WORK_DIR="$(mktemp -d)"
-BACKUP="$WORK_DIR/$(basename "$FILE")"
+# The file goes after "--" in every command that takes it: a --file that
+# starts with "-" ("-guard.php") was read as an option. basename and cp failed,
+# the run went on without a copy, mutated the file and could not put it back
+# (issue #26). GNU cmp and diff read it so too, wherever it stands.
+# The copy keeps the file's name (it is printed as the way back) in a directory
+# of its own: next to the runner's output, a file named out.txt shared its path,
+# the output replaced the copy, and the restore wrote the output over the file.
+BACKUP="$WORK_DIR/pre-run/$(basename -- "$FILE")"
 OUT_FILE="$WORK_DIR/out.txt"
-cp "$FILE" "$BACKUP"
+# No copy, no run: the restore below copies it back. This stays ahead of the
+# traps, so a partial copy is never written over the file.
+if ! mkdir -- "$WORK_DIR/pre-run" || ! cp -- "$FILE" "$BACKUP" || ! cmp -s -- "$FILE" "$BACKUP"; then
+	rm -rf "$WORK_DIR"
+	die "could not copy $FILE before mutating it; nothing was changed"
+fi
 if [ "$ALLOW_DIRTY" -eq 1 ]; then
 	printf '%s: the pre-run copy of %s is %s (the only way back if this run is killed hard)\n' "$PROG" "$FILE" "$BACKUP" >&2
 fi
@@ -155,13 +167,13 @@ RESTORED=0
 restore() {
 	[ "$RESTORED" -eq 0 ] || return 0
 	RESTORED=1
-	cp "$BACKUP" "$FILE"
+	cp -- "$BACKUP" "$FILE"
 }
 cleanup() { restore; rm -rf "$WORK_DIR"; }
 # Byte-for-byte against the pre-run copy — valid with or without uncommitted
 # changes. A clean file must also still match git.
 is_restored() {
-	cmp -s "$BACKUP" "$FILE" || return 1
+	cmp -s -- "$BACKUP" "$FILE" || return 1
 	[ "$ALLOW_DIRTY" -eq 1 ] || git diff --quiet -- "$FILE"
 }
 # The mutation alone: against the pre-run copy when the file was dirty (git
@@ -169,9 +181,9 @@ is_restored() {
 show_diff() {
 	if [ "$ALLOW_DIRTY" -eq 1 ]; then
 		if [ "${1:-}" = "--stat" ]; then
-			printf ' %s | %s lines changed\n' "$FILE" "$(diff "$BACKUP" "$FILE" | grep -c '^[<>]')"
+			printf ' %s | %s lines changed\n' "$FILE" "$(diff -- "$BACKUP" "$FILE" | grep -c '^[<>]')"
 		else
-			diff -u --label "a/$FILE" --label "b/$FILE" "$BACKUP" "$FILE"
+			diff -u --label "a/$FILE" --label "b/$FILE" -- "$BACKUP" "$FILE"
 		fi
 	else
 		git --no-pager diff ${1:+"$1"} -- "$FILE"
@@ -230,7 +242,7 @@ apply_mutation || die "could not apply the mutation"
 
 # A mutation that changed nothing would let the tests pass for the wrong
 # reason and read as "the guard is covered". This is the trap worth catching.
-if cmp -s "$BACKUP" "$FILE"; then
+if cmp -s -- "$BACKUP" "$FILE"; then
 	die "the mutation changed nothing in $FILE — it did not match, so the run would prove nothing"
 fi
 

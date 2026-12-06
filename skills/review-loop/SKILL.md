@@ -290,7 +290,9 @@ null の参照や型エラーは、ガードを外して正当に起きるので
 
 手書きのループに戻さない理由 — スクリプトが面倒を見る4点:
 
-- **必ず復元する**（`trap` で EXIT/INT/TERM を捕捉）。共有ワーキングツリーに変異を残す事故を防ぐ
+- **必ず復元する**（`trap` で EXIT/INT/TERM を捕捉）。共有ワーキングツリーに変異を残す事故を防ぐ。
+  控えが取れなければ（取った控えがファイルと一致しなければ）変異を当てずに exit 2 で止まる
+  （実績: `-` で始まるパスを `basename`・`cp` がオプションと読み、控えが無いまま変異を当てて元に戻せなかった。issue #26）
 - **復元を検証する**（実行前に取った控えと 1 バイトも違わないこと、既定ではさらに `git diff` が空であることを確認し、
   違えば exit 2 で大きく報告）。そのため既定では開始時にそのファイルが clean であることも要求する。
   未コミットの修正を試す時は `--allow-dirty` を付ける: 検証は控えとの比較だけになり、未コミットの変更はそのまま残る。
@@ -302,7 +304,7 @@ null の参照や型エラーは、ガードを外して正当に起きるので
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）
 
-`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（68件）が走る
+`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（88件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
 
 ### 何個もまとめて試す（`scripts/mutate-batch.py`）
@@ -346,7 +348,7 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
 - 終了コード: `0` 全件 CAUGHT（`--dry-run` は全件 APPLIES）/ `1` 捕まらない件あり / `2` ERROR の件・書き戻し・JSON の誤り
   （ERROR は何も判定していないので 1 より優先）/ `130` Ctrl-C / `143` SIGTERM。`--verbose` で各件の `mutate-check.sh` の出力も出す
 
-`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（102件）が走る。
+`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（105件）が走る。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 

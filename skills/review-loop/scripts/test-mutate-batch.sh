@@ -537,6 +537,19 @@ check "dash: an expect that starts with \"-\" is CAUGHT" "$(has 'CAUGHT      das
 check "dash: with only, the other failing test makes it NOT CAUGHT CLEANLY" "$( [ "$STATUS" -eq 1 ] && has 'NOT CAUGHT  dash only: NOT CAUGHT CLEANLY' && echo 0 || echo 1)"
 check "dash: the file is restored" "$(clean_tree && echo 0 || echo 1)"
 
+# ---- 24. a "file" that starts with "-" reaches mutate-check.sh as a file
+#      (issue #26: its basename and cp read it as an option, it mutated the file
+#      without a copy, and the batch had to write it back and stop with 2)
+reset
+cp guard.php ./-guard.php
+git add -- ./-guard.php && git commit -q -m dash-file
+sed 's/guard\.php/.\/-guard.php/g' runner.sh > runner-dashfile.sh && chmod +x runner-dashfile.sh
+printf '{"file": "-guard.php", "test_cmd": "./runner-dashfile.sh", "mutations": [%s]}\n' "$COVERED" > dashfile.json
+OUT="$(batch dashfile.json)"; STATUS=$?
+check "dash file: CAUGHT, exit 0" "$( [ "$STATUS" -eq 0 ] && has 'CAUGHT      capability' && echo 0 || echo 1)"
+check "dash file: the batch did not have to write it back" "$(has 'was not as before' && echo 1 || echo 0)"
+check "dash file: the file is restored" "$(git diff --quiet -- ./-guard.php && echo 0 || echo 1)"
+
 echo
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]
