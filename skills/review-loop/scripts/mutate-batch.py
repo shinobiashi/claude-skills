@@ -20,7 +20,7 @@ wrong:
     When it differs (mutate-check.sh was killed hard, ...), it is written back
     from that copy and the batch stops. When mutate-check.sh left its own
     pre-run copy behind (its restore failed: the RESTORE FAILED line; it was
-    killed hard with allow_dirty: the line naming the pre-run copy), that line
+    killed hard: the line naming the pre-run copy), that line
     is printed too: the way back if this write fails; otherwise, when the copy
     holds what was written back, a temporary directory to delete, named (when
     it holds other bytes, the file changed as the entry started: the two are
@@ -96,6 +96,8 @@ CHECK = os.environ.get('MUTATE_BATCH_CHECK') or str(Path(__file__).resolve().par
 PROG = 'mutate-batch.py'
 ENTRY_KEYS = {'name', 'file', 'test_cmd', 'expect', 'only', 'allow_errors', 'failure_line', 'allow_dirty', 'replace', 'delete_matching'}
 TOP_KEYS = {'file', 'test_cmd', 'failure_line', 'allow_dirty', 'mutations'}
+# How mutate-check.sh starts the line naming its pre-run copy (both forms).
+PRE_RUN = 'mutate-check.sh: the pre-run copy of '
 
 
 class Wrong(Exception):
@@ -270,15 +272,29 @@ def precheck(entry, body, dry_run):
 
 
 def verdict(code, output):
-    """The state of an entry from mutate-check.sh, and the line telling why."""
-    lines = [line for line in output.splitlines() if line.strip()]
+    """The state of an entry from mutate-check.sh, and the line telling why.
+
+    Never the line naming the pre-run copy: mutate-check.sh prints it before
+    anything runs, so it tells where the copy was, not why the entry ended. A
+    run that said nothing after it (killed, or stopped by TERM with the file
+    restored) gave that line as its reason once it was printed for every file
+    (issue #35). A run killed by a signal says so."""
+    lines = [line for line in output.splitlines() if line.strip() and not line.startswith(PRE_RUN)]
     if code == 0:
         return 'CAUGHT', ''
     if code == 1:
         reasons = [line for line in lines if line.startswith(('NOT CAUGHT', 'BROKEN'))]
         return 'NOT CAUGHT', reasons[0] if reasons else (lines[-1] if lines else '(no output)')
     reasons = [line for line in lines if line.startswith('mutate-check.sh: ')]
-    return 'ERROR', (reasons[-1] if reasons else (lines[-1] if lines else f'exit {code}'))
+    if reasons:
+        return 'ERROR', reasons[-1]
+    if code < 0:
+        try:
+            name = f' ({signal.Signals(-code).name})'
+        except ValueError:
+            name = ''
+        return 'ERROR', f'mutate-check.sh was killed by signal {-code}{name}'
+    return 'ERROR', lines[-1] if lines else f'exit {code}'
 
 
 def left_copy(output, file):
@@ -287,16 +303,19 @@ def left_copy(output, file):
     else (None, None).
 
     Two lines name it, matched as mutate-check.sh writes them for this file:
-    RESTORE FAILED (its restore failed and it kept the copy), and with
-    allow_dirty the line it prints before anything runs (all a hard kill
-    leaves, issue #33). RESTORE FAILED wins when both are there. A line counts
-    only when the copy it names is a file in a pre-run/ directory: a copy that
-    is gone is no way back, and a path read wrong is no directory to delete."""
+    RESTORE FAILED (its restore failed and it kept the copy), and the line it
+    prints before anything runs (all a hard kill leaves, issue #33), in its
+    allow_dirty form or its clean-file form (issue #35). RESTORE FAILED wins
+    when both are there. A line counts only when the copy it names is a file
+    in a pre-run/ directory: a copy that is gone is no way back, and a path
+    read wrong is no directory to delete."""
     forms = (
         (f'mutate-check.sh: RESTORE FAILED — {file} still differs from its state before the run; the copy taken before it is kept at ',
          ': copy it back by hand.'),
-        (f'mutate-check.sh: the pre-run copy of {file} is ',
+        (f'{PRE_RUN}{file} is ',
          ' (the only way back if this run is killed hard)'),
+        (f'{PRE_RUN}{file} is ',
+         ' (a way back if this run is killed hard; the file was clean, so git has it too)'),
     )
     lines = output.splitlines()
     for prefix, suffix in forms:

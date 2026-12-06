@@ -682,10 +682,12 @@ names_kept() {
 	lines="$(grep -F -e 'mutate-check.sh: RESTORE FAILED' <<<"$OUT")"
 	grep -qF -e "kept at $KEPT" <<<"$lines"
 }
-names_prerun() { # [FILE]: the pre-run line, once, naming the copy
+DIRTY_END='(the only way back if this run is killed hard)'
+CLEAN_END='(a way back if this run is killed hard; the file was clean, so git has it too)'
+names_prerun() { # [FILE] [ENDING]: the pre-run line, once, naming the copy (allow_dirty's ending by default)
 	local lines
 	lines="$(grep -F -e 'mutate-check.sh: the pre-run copy of' <<<"$OUT")"
-	[ "$lines" = "mutate-check.sh: the pre-run copy of ${1:-guard.php} is $KEPT (the only way back if this run is killed hard)" ]
+	[ "$lines" = "mutate-check.sh: the pre-run copy of ${1:-guard.php} is $KEPT ${2:-$DIRTY_END}" ]
 }
 kept_line_first() { # the line comes before the batch's own, which says "(named above)"
 	awk '/^mutate-check\.sh: (RESTORE FAILED|the pre-run copy of)/ && !r { r = NR } /was not as before/ && !w { w = NR } END { exit !(r && w && r < w) }' <<<"$OUT"
@@ -791,6 +793,28 @@ reset; write stale.json "$COVERED" "$BLOCK"
 OUT="$(RAISE_FROM=2 MUTATE_BATCH_CHECK="$PWD/stale-check.sh" python3 -B raise-after-run.py "$SCRIPT" stale.json 2>&1)"; STATUS=$?
 check "earlier line: the first entry finished, the second raised" "$(has 'CAUGHT      capability' && [ "$(grep -c . raised.txt 2>/dev/null)" = 1 ] && [ -f stale/pre-run/guard.php ] && echo 0 || echo 1)"
 check "earlier line: not printed for the second entry, which is written back plainly" "$( [ "$STATUS" -eq 2 ] && ! has 'stale/pre-run' && has 'guard.php was not as before "empty block" after it ran; wrote back the copy taken before it. Stopping.' && clean_tree && echo 0 || echo 1)"
+
+# ---- 28. a clean file (no allow_dirty): mutate-check.sh names its pre-run copy
+#      too, in a form of its own (issue #35). Killed hard, the copy's directory
+#      was left unannounced: only the allow_dirty form was printed and matched.
+reset; cp guard.php "$W/before26"
+printf '{"file": "guard.php", "test_cmd": "kill -KILL $PPID", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > killed-clean.json
+OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" killed-clean.json 2>&1)"; STATUS=$?
+check "killed, clean file: exits 2, the file written back, the batch stopped" "$( [ "$STATUS" -eq 2 ] && clean_tree && ! has ' entries: ' && echo 0 || echo 1 )"
+check "killed, clean file: prints the clean form of the pre-run line, says the copy is not needed" "$(names_prerun guard.php "$CLEAN_END" && kept_line_first && not_needed capability && echo 0 || echo 1)"
+reset26
+# The line naming the copy is no reason: mutate-check.sh prints it before
+# anything runs. Stopped by TERM with the file restored, it says nothing after
+# it, and the line became the ERROR reason (for allow_dirty, and for every file
+# once it was printed for clean ones too).
+reset
+printf '{"file": "guard.php", "test_cmd": "kill -TERM $PPID; exit 1", "mutations": [%s, %s]}\n' \
+	'{"name": "term clean", "replace": ["current_user_can", "x"]}' \
+	'{"name": "term dirty", "replace": ["current_user_can", "x"], "allow_dirty": true}' > term-alone.json
+OUT="$(batch term-alone.json)"; STATUS=$?
+ERRORS28="$(grep '^ERROR ' <<<"$OUT")"
+check "TERM to mutate-check.sh alone: an ERROR for each, the file restored" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       term clean: ' && has 'ERROR       term dirty: ' && clean_tree && echo 0 || echo 1 )"
+check "TERM to mutate-check.sh alone: the pre-run line is not the reason" "$( [ -n "$ERRORS28" ] && ! grep -q 'pre-run copy' <<<"$ERRORS28" && echo 0 || echo 1 )"
 
 echo
 echo "passed: $PASS, failed: $FAIL"

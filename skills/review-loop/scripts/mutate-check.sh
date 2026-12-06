@@ -43,8 +43,9 @@
 #                      the uncommitted changes are kept. A hard kill (SIGKILL)
 #                      skips the restore, and git can no longer bring the file
 #                      back, so the path of that copy is printed to stderr first
+#                      (for a clean file too, unless --quiet: git has it there)
 #   --dry-run          show the mutation diff, restore, and stop
-#   --quiet            only print the verdict
+#   --quiet            only print the verdict (and, with --allow-dirty, the copy)
 #
 # --test-cmd may also come from $MUTATE_CHECK_TEST_CMD. Filter it down to the
 # tests under examination — the verdict keys on its exit status.
@@ -175,10 +176,17 @@ if ! mkdir -- "$WORK_DIR/pre-run" || ! cp -- "$FILE" "$BACKUP" || ! cmp -s -- "$
 	rm -rf "$WORK_DIR"
 	die "could not copy $FILE before mutating it; nothing was changed"
 fi
-# mutate-batch.py matches this line as written (and the RESTORE FAILED line in
-# cleanup below), to name the copy when a run is killed hard: keep them in step.
+# Where the copy is, for a run killed hard: the restore and the cleanup are
+# skipped, and the copy is left. For a clean file too: there git can bring the
+# file back, but only this line names the directory left behind (issue #35).
+# Neither form names a git command: `git checkout` would bring back a mutation
+# the test staged. mutate-batch.py matches both forms as written, to name the
+# copy a hard kill leaves, and so the RESTORE FAILED line in cleanup below,
+# to name the copy a failed restore keeps: keep them in step.
 if [ "$ALLOW_DIRTY" -eq 1 ]; then
 	printf '%s: the pre-run copy of %s is %s (the only way back if this run is killed hard)\n' "$PROG" "$FILE" "$BACKUP" >&2
+elif [ "$QUIET" -eq 0 ]; then
+	printf '%s: the pre-run copy of %s is %s (a way back if this run is killed hard; the file was clean, so git has it too)\n' "$PROG" "$FILE" "$BACKUP" >&2
 fi
 
 RESTORED=0

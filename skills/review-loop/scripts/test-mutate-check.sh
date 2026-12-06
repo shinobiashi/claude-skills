@@ -116,7 +116,7 @@ check "allow-dirty: exits 0 when caught" "$( [ "$STATUS" -eq 0 ] && echo 0 || ec
 check "allow-dirty: says CAUGHT" "$(grep -q 'CAUGHT' <<<"$OUT" && echo 0 || echo 1)"
 check "allow-dirty: restores the uncommitted content byte-for-byte" "$(same_as_dirty && echo 0 || echo 1)"
 check "allow-dirty: the uncommitted change is still uncommitted" "$(clean_tree && echo 1 || echo 0)"
-check "allow-dirty: prints where the pre-run copy is" "$(grep -q 'pre-run copy' <<<"$OUT" && echo 0 || echo 1)"
+check "allow-dirty: prints where the pre-run copy is, as the only way back" "$(grep -qF -e 'pre-run copy of guard.php is ' <<<"$OUT" && grep -qF -e '(the only way back if this run is killed hard)' <<<"$OUT" && echo 0 || echo 1)"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./blind.sh --allow-dirty \
 	--delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
@@ -608,6 +608,32 @@ for bad in "--expect|hides (" "--failure-line|^  FAIL - ("; do
 	check "invalid $opt: the file is untouched" "$(clean_tree && echo 0 || echo 1)"
 	git checkout -q -- guard.php
 done
+
+# ---- 21. the line naming the pre-run copy is printed for a clean file too
+#      (issue #35): a hard kill leaves the work directory there as well, and
+#      only this line names it. It says git has the file too, and names no git
+#      command. --quiet drops it for a clean file, not with --allow-dirty (where
+#      the copy is the only way back). mk19 makes the work directory known.
+prerun_line() { # ENDING: the pre-run line for guard.php, once, ending so
+	local lines
+	lines="$(grep -F -e 'mutate-check.sh: the pre-run copy of' <<<"$OUT")"
+	[ "$lines" = "mutate-check.sh: the pre-run copy of guard.php is $W/work19/pre-run/guard.php $1" ]
+}
+CLEAN_END='(a way back if this run is killed hard; the file was clean, so git has it too)'
+DIRTY_END='(the only way back if this run is killed hard)'
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "pre-run line, clean file: printed once, saying git has the file too" "$( [ "$STATUS" -eq 0 ] && prerun_line "$CLEAN_END" && ! grep -q 'git checkout' <<<"$OUT" && echo 0 || echo 1 )"
+reset19
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --quiet --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "pre-run line, clean file, --quiet: not printed" "$( [ "$STATUS" -eq 0 ] && ! grep -q 'pre-run copy' <<<"$OUT" && grep -q '^CAUGHT' <<<"$OUT" && echo 0 || echo 1 )"
+reset19
+echo "// uncommitted" >> guard.php
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --quiet --allow-dirty --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "pre-run line, --allow-dirty --quiet: still printed, as the only way back" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" && echo 0 || echo 1 )"
+reset19
 
 echo ""
 echo "passed: $PASS  failed: $FAIL"
