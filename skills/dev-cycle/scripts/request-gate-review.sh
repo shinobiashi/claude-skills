@@ -889,7 +889,8 @@ deadline=$((SECONDS + timeout))
 # (sleeping takes at least as long as it says), and with a fake sleep the
 # number of polls no longer runs on the clock. Each sleep is still cut to
 # what the clock leaves, so that number is fixed only when --timeout is a
-# multiple of the 60s poll interval (the tests use 0, 60, 120, 900, 1800).
+# multiple of the 60s poll interval (the scenarios that count polls or
+# sleeps use 0, 120, 900).
 slept=0
 while :; do
 	c=-

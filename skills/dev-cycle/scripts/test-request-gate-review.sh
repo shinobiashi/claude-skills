@@ -458,11 +458,11 @@ FAKE_CODEX_SUMMARY=Running run 5 --request-codex --since 2026-09-20T00:00:00Z --
 check "unregistered, Codex Running: exit 2" rc_is 2
 check "unregistered, Codex Running: the manual request hint waits on both" has "request-gate-review:   request-gate-review.sh 5 --wait-only --since 2026-09-20T00:00:00Z$"
 check "unregistered, Codex Running: so does the Codex hint" has "Codex is still reviewing .* wait again with: request-gate-review.sh 5 --wait-only --since 2026-09-20T00:00:00Z$"
-check "unregistered, Codex Running: nothing narrowed to Codex" hasnt "\-\-codex-only"
+check "unregistered, Codex Running: nothing narrowed to Codex" hasnt "--codex-only"
 
 FAKE_COMMENTS_FAIL="1-" run 5 --request-codex --since 2026-09-20T00:00:00Z --timeout 0
 check "unregistered, Codex probes failing: the hint waits on both" has "Codex poll(s) had a failed probe, .* wait again with: request-gate-review.sh 5 --wait-only --since 2026-09-20T00:00:00Z$"
-check "unregistered, Codex probes failing: nothing narrowed to Codex" hasnt "\-\-codex-only"
+check "unregistered, Codex probes failing: nothing narrowed to Codex" hasnt "--codex-only"
 
 echo "== --wait-only: nothing is requested"
 FAKE_COPILOT_AFTER=1 FAKE_CODEX_AFTER=1 run 5 --wait-only --request-codex --since 2026-09-20T00:00:00Z --timeout 5
