@@ -458,6 +458,17 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `dev-cycle`: `request-gate-review.sh` とテストの残り（issue #21。PR #17 のレビューの 7 件）。
+  テストの `cmd | grep -q`（pipefail の下では、grep が最初の一致で閉じたパイプへの SIGPIPE で一致を不一致と読む。bash 5.3 で 2000 回中 2 回）を here-string に替えた（`test-request-gate-review.sh` の `has`・`called`・`polled`・`iso_t` と、`test-gate-round.sh` の同じ形）。
+  今の版と旧版（`2c55e8f^1`・`50beb5b^`）に当て、`ok`・`FAIL` の一覧が前後で同じことを確かめた。
+  応答待ちは、時計に加えて、ポーリングの間に寝た秒数でも `--timeout` に達したら終わる（本物の `sleep` では時計が先に着くので、動きは変わらない）。偽の `sleep` のテストでポーリングの回数が機械の速さで変わっていた
+  （`--timeout 2` の場面のほか、`--timeout 5` で 30〜40 回目の問い合わせのレビューを待つ 2 場面も、実時間の空回りで通っていた）。1 回の待ちの長さは時計の残りで切るので、回数が決まるのは `--timeout` が 60 秒の倍数のときで、ポーリングや待ちの回数を数える場面はそうした値を使う。テストは 91 秒から 50 秒になった。
+  依頼前の pending の読み込みは、失敗したら 3 秒おいて 3 回まで読む（1 回の失敗で「不明」になり、300 秒の確認と REST での再依頼に回っていた）。
+  待ち直しの案内（probe の失敗・Codex の Running での時間切れ）を、Copilot の未登録の案内と同じく、その回の待つ範囲のフラグ（`--copilot-only`・`--codex-only`）を付けたコマンドで出す
+  （どちらが応答済みかでは決めない。Codex が Copilot の settle の窓の途中で時間切れになったとき、`--codex-only` だと窓の残りを捨てる。未登録の Copilot は手で依頼して待つ対象なので範囲に含める）。
+  `--copilot-settle 0` でも出る「2 本目のレビューを見落としたかもしれない」は残した（Codex を待つ間は 2 本目を知らせるので、失敗した probe は知らせるはずのものを隠している。理由をコメントに書いた）。
+  SKILL.md の状態行の一覧に `CI=head-moved` を足した。実際の `gh` の失敗（認証切れ・レート制限）での確かめは、次に起きたときに行う。
+  シナリオテスト: `test-request-gate-review.sh` に 27 件（ポーリングの回数、pending の読み直し、待ち直しのコマンドの範囲〔未登録の Copilot を含む〕、`--copilot-settle 0` で Codex を待つ間の失敗）。
 - `review-loop`: `mutate-batch.py`・`mutate-check.sh` の残り（issue #35。PR #34 のレビューの Low 8 件）。
   `mutate-check.sh` は控えの場所を出す行（`the pre-run copy of … is …`）を `--allow-dirty` のときしか出さず、clean なファイルで強制終了（SIGKILL）されると、
   batch は書き戻したと言うだけで作業ディレクトリを案内なしに残していた。clean なファイルでも出すようにした（`--quiet` では出さない。git にも元の版があると書き、`git checkout` は書かない。git が追跡していないファイルは clean の確認を通るが git に版が無いので、`--allow-dirty` と同じ「the only way back」の文言で、`--quiet` でも出す。追跡しているかは名前を文字どおりに照らす〔`GIT_LITERAL_PATHSPECS=1`。pathspec として読むと、追跡していない `[ab].php` が追跡している `a.php` に当たる〕）。

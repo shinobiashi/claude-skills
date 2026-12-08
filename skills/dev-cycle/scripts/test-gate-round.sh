@@ -81,28 +81,28 @@ calls() { cat "$LOG" 2>/dev/null; }
 echo "== push"
 run push --dry-run
 [ -z "$(git ls-remote --heads origin feat/x)" ]; check "push --dry-run does not push (remote has no feat/x)" $?
-echo "$OUT" | grep -q '^T=20' ; check "push --dry-run still prints T" $?
+grep -q '^T=20' <<<"$OUT" ; check "push --dry-run still prints T" $?
 
 run push
 [ "$RC" -eq 0 ]; check "push succeeds" $?
-echo "$OUT" | grep -q "^HEAD=${HEAD_SHA:0:7}"; check "push prints HEAD" $?
-echo "$OUT" | grep -Eq '^T=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'; check "push prints T in ISO 8601 UTC" $?
+grep -q "^HEAD=${HEAD_SHA:0:7}" <<<"$OUT"; check "push prints HEAD" $?
+grep -Eq '^T=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' <<<"$OUT"; check "push prints T in ISO 8601 UTC" $?
 [ "$(git ls-remote --heads origin feat/x | cut -c1-40)" = "$HEAD_SHA" ]; check "remote now has the pushed HEAD" $?
 
 echo dirty > dirty.txt
 run push
-echo "$OUT" | grep -q "uncommitted changes are not part of this push"; check "push warns about uncommitted changes" $?
+grep -q "uncommitted changes are not part of this push" <<<"$OUT"; check "push warns about uncommitted changes" $?
 rm -f dirty.txt
 
 git checkout -q main
 run push
 [ "$RC" -ne 0 ]; check "push refuses main" $?
-echo "$OUT" | grep -q "refusing to push the default branch"; check "push explains the refusal" $?
+grep -q "refusing to push the default branch" <<<"$OUT"; check "push explains the refusal" $?
 git checkout -q feat/x
 
 run push nonexistent-branch
 [ "$RC" -ne 0 ]; check "push of a missing branch fails" $?
-echo "$OUT" | grep -q '^T=' && bad "failed push must not print T" || ok "failed push prints no T"
+grep -q '^T=' <<<"$OUT" && bad "failed push must not print T" || ok "failed push prints no T"
 
 echo "== push: the branch's PR must still be open"
 echo c > c.txt && git add c.txt && git commit -q -m "docs: c"
@@ -112,9 +112,9 @@ remote_head() { git ls-remote --heads origin feat/x | cut -c1-40; }
 FAKE_PR_LIST="5 MERGED" run push
 [ "$RC" -ne 0 ]; check "push refuses when the only PR is merged" $?
 [ "$(remote_head)" = "$HEAD_SHA" ]; check "nothing was pushed for a merged PR" $?
-echo "$OUT" | grep -q '#5 MERGED'; check "the refusal names the PR and its state" $?
-echo "$OUT" | grep -q -- '--allow-closed-pr'; check "the refusal names the override" $?
-echo "$OUT" | grep -q '^T=' && bad "refused push must not print T" || ok "refused push prints no T"
+grep -q '#5 MERGED' <<<"$OUT"; check "the refusal names the PR and its state" $?
+grep -q -- '--allow-closed-pr' <<<"$OUT"; check "the refusal names the override" $?
+grep -q '^T=' <<<"$OUT" && bad "refused push must not print T" || ok "refused push prints no T"
 
 FAKE_PR_LIST="6 CLOSED" run push
 [ "$RC" -ne 0 ] && [ "$(remote_head)" = "$HEAD_SHA" ]; check "push refuses when the only PR is closed" $?
@@ -126,7 +126,7 @@ FAKE_PR_LIST="5 MERGED\n7 OPEN" run push --dry-run
 [ "$RC" -eq 0 ]; check "an open PR for a reused branch name lets the push go" $?
 
 FAKE_FAIL_PR_LIST=1 run push --dry-run
-[ "$RC" -eq 0 ] && echo "$OUT" | grep -q "could not check whether a PR"; check "a gh failure warns and lets the push go" $?
+[ "$RC" -eq 0 ] && grep -q "could not check whether a PR" <<<"$OUT"; check "a gh failure warns and lets the push go" $?
 
 FAKE_PR_LIST="5 MERGED" run push --allow-closed-pr
 [ "$RC" -eq 0 ] && [ "$(remote_head)" = "$NEW_SHA" ]; check "--allow-closed-pr pushes anyway" $?
@@ -136,11 +136,11 @@ FAKE_PR_LIST="7 OPEN" run push
 [ "$RC" -eq 0 ]; check "push goes ahead while the PR is open" $?
 
 run push --bogus
-[ "$RC" -ne 0 ] && echo "$OUT" | grep -q "unknown option for push"; check "unknown push option rejected" $?
+[ "$RC" -ne 0 ] && grep -q "unknown option for push" <<<"$OUT"; check "unknown push option rejected" $?
 
 run help
-echo "$OUT" | grep -q -- '--allow-closed-pr' && echo "$OUT" | grep -q 'gate-round.sh publish'; check "help prints the whole header" $?
-echo "$OUT" | grep -q 'set -euo pipefail' && bad "help must stop at the end of the header" || ok "help stops at the end of the header"
+grep -q -- '--allow-closed-pr' <<<"$OUT" && grep -q 'gate-round.sh publish' <<<"$OUT"; check "help prints the whole header" $?
+grep -q 'set -euo pipefail' <<<"$OUT" && bad "help must stop at the end of the header" || ok "help stops at the end of the header"
 
 echo "== publish: validation (nothing may be posted)"
 export FAKE_PR_HEAD="$HEAD_SHA"
@@ -148,7 +148,7 @@ run publish abc --summary "$W/sum.md"
 [ "$RC" -ne 0 ] && [ -z "$(calls)" ]; check "non-numeric PR rejected" $?
 
 run publish 3
-[ "$RC" -ne 0 ] && echo "$OUT" | grep -q "summary is required"; check "missing --summary rejected" $?
+[ "$RC" -ne 0 ] && grep -q "summary is required" <<<"$OUT"; check "missing --summary rejected" $?
 
 run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/nope.md"
 [ "$RC" -ne 0 ] && [ -z "$(calls)" ]; check "missing reply file rejected before any post" $?
@@ -169,7 +169,7 @@ run publish 3 --summary "$W/sum.md" --bogus
 [ "$RC" -ne 0 ]; check "unknown option rejected" $?
 
 FAKE_PR_HEAD="0000000000000000000000000000000000000000" run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md"
-[ "$RC" -ne 0 ] && [ -z "$(calls)" ] && echo "$OUT" | grep -q "push first"; check "unpushed HEAD rejected (nothing posted)" $?
+[ "$RC" -ne 0 ] && [ -z "$(calls)" ] && grep -q "push first" <<<"$OUT"; check "unpushed HEAD rejected (nothing posted)" $?
 [ "$(sleeps | grep -c '^sleep 5')" -eq 12 ]; check "gave up after the 60s head budget (12 x 5s)" $?
 
 FAKE_PR_HEAD="0000000000000000000000000000000000000000" run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md" --allow-unpushed
@@ -179,8 +179,8 @@ echo "== publish: the PR head lags the push for a few seconds"
 FAKE_PR_HEAD_LAG=2 run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md"
 [ "$RC" -eq 0 ]; check "publish waits for the PR head to catch up instead of refusing" $?
 [ "$(sleeps | grep -c '^sleep 5')" -eq 2 ]; check "waited 5s twice (one per stale answer)" $?
-calls | grep -q "gate-threads done 3 PRRT_a"; check "then posts as usual" $?
-echo "$OUT" | grep -q "waiting for GitHub to catch up"; check "says what it is waiting for" $?
+grep -q "gate-threads done 3 PRRT_a" <<<"$(calls)"; check "then posts as usual" $?
+grep -q "waiting for GitHub to catch up" <<<"$OUT"; check "says what it is waiting for" $?
 
 run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md"
 [ -z "$(sleeps)" ]; check "no wait when the PR head already matches" $?
@@ -201,18 +201,18 @@ run publish 3 --summary "$W/sum.md"
 echo "== publish: failure midway"
 FAKE_FAIL_ID=PRRT_b run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md" --done "PRRT_b=$W/r2.md"
 [ "$RC" -ne 0 ]; check "failure at the 2nd thread exits non-zero" $?
-echo "$OUT" | grep -q "stopped at done PRRT_b" ; check "names the entry it stopped at" $?
-echo "$OUT" | grep -q "already posted: done:PRRT_a"; check "names what was already posted" $?
-calls | grep -q "gh pr comment" && bad "summary must not be posted after a failure" || ok "summary not posted after a failure"
+grep -q "stopped at done PRRT_b" <<<"$OUT" ; check "names the entry it stopped at" $?
+grep -q "already posted: done:PRRT_a" <<<"$OUT"; check "names what was already posted" $?
+grep -q "gh pr comment" <<<"$(calls)" && bad "summary must not be posted after a failure" || ok "summary not posted after a failure"
 
 FAKE_FAIL_COMMENT=1 run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md"
 [ "$RC" -ne 0 ]; check "summary comment failure exits non-zero" $?
-echo "$OUT" | grep -q "post the summary by hand"; check "tells how to post the summary by hand" $?
+grep -q "post the summary by hand" <<<"$OUT"; check "tells how to post the summary by hand" $?
 
 echo "== dry-run"
 run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md" --since 2026-09-20T00:00:00Z --dry-run
 [ "$RC" -eq 0 ] && [ -z "$(calls)" ]; check "dry-run posts nothing" $?
-echo "$OUT" | grep -q "^+ .*done 3 PRRT_a" && echo "$OUT" | grep -q "^+ gh pr comment 3"; check "dry-run prints the planned commands" $?
+grep -q "^+ .*done 3 PRRT_a" <<<"$OUT" && grep -q "^+ gh pr comment 3" <<<"$OUT"; check "dry-run prints the planned commands" $?
 
 echo
 echo "passed=$PASS failed=$FAIL"

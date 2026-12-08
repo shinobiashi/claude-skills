@@ -107,9 +107,10 @@
 #   (probe_raw prints F) means where it is:
 #   * the pending list read before the request is unknown, not "absent": an
 #     absent-to-present change is what confirms a request, and a leftover
-#     request would pass as this one. When nothing else confirms, the list
-#     is read again: Copilot listed → waited on, as when it was already
-#     pending; not listed → exit 2.
+#     request would pass as this one. It is read up to PENDING_READS times
+#     first, so that one failure does not make it unknown. When nothing else
+#     confirms, the list is read again: Copilot listed → waited on, as when
+#     it was already pending; not listed → exit 2.
 #   * the confirmation looks and the response wait keep looking: a failure
 #     is "nothing this time". But when the last look before giving up (exit
 #     2, a timeout, the end of the settle wait) had a failed probe, stderr
@@ -129,6 +130,10 @@
 #   --wait-only   request nothing; only wait for the responses. For after a
 #                 manual request in the UI (exit 2), or to resume a wait that
 #                 timed out (exit 1). Pass the original run's --since.
+#   --timeout     how long to wait for the responses once the requests are
+#                 out (default 900). Ends at that many seconds of the clock
+#                 or of the sleeps between the polls, whichever comes first
+#                 (the clock, in a real run).
 #   --wait-ci     first wait until the CI of the PR's head has finished;
 #                 request only when it passed. Polled every 20s through the
 #                 workflow runs of the head sha (`gh api
@@ -479,6 +484,13 @@ CONFIRM_WINDOW=90
 CONFIRM_STEP=10
 CONFIRM_TOTAL=300
 
+# Reads of the pending reviewer list before the request, and the seconds
+# between them. One failed read used to leave it unknown (F) at once, and
+# only the timeline or a review could then confirm the request, after the
+# whole confirmation budget and a REST re-request (issue #21).
+PENDING_READS=3
+PENDING_READ_STEP=3
+
 # Copilot's login differs by endpoint: `Copilot` in REST user objects and
 # timeline events, `copilot-pull-request-reviewer[bot]` as a review author,
 # `copilot-pull-request-reviewer` as a GraphQL Bot. All are one account
@@ -678,16 +690,41 @@ request_copilot_rest() {
 	return 0
 }
 
+# The command that waits again for what this run waits on. The flag follows
+# the run's scope, not which bot is still missing: after Codex timed out
+# inside Copilot's settle window, a --codex-only wait would drop the rest of
+# that window, and Copilot's review, already there, counts again at once.
+# An unregistered Copilot stays in the scope: it is to be requested by hand
+# and waited on, as request_copilot's hint says, with the same command. A
+# Codex whose "@codex review" could not be posted was never asked, and drops
+# out of it.
+wait_again() {
+	local cmd copilot="$want_copilot"
+	[ "$copilot_status" = unregistered ] && copilot=1
+	cmd="$(basename "$0") $pr --wait-only --since $T"
+	if [ "$want_codex" -eq 0 ]; then
+		cmd="$cmd --copilot-only"
+	elif [ "$copilot" -eq 0 ]; then
+		cmd="$cmd --codex-only"
+	fi
+	printf '%s\n' "$cmd"
+}
+
 # Returns 0 when a request is registered (or was accepted while Copilot
 # was already pending, which presence cannot confirm — or while the pending
 # list could not be read, and it lists Copilot afterwards), 2 when nothing
 # registered — the caller then has nothing to wait for on Copilot's side.
 request_copilot() {
-	local was_pending accepted=0 spent=0 grace evidence rerun rc last_look=1 unseen=0 verdict
+	local was_pending reads=1 accepted=0 spent=0 grace evidence rerun rc last_look=1 unseen=0 verdict
 	was_pending="$(copilot_pending)"
+	while [ "$was_pending" = F ] && [ "$reads" -lt "$PENDING_READS" ]; do
+		sleep "$PENDING_READ_STEP"
+		was_pending="$(copilot_pending)"
+		reads=$((reads + 1))
+	done
 	case "$was_pending" in
 		1) echo "request-gate-review: Copilot is already listed as pending — only a post-request timeline event or a review of $head_sha will count as confirmation" >&2 ;;
-		F) echo "request-gate-review: the pending reviewers could not be read before the request — only a post-request timeline event or a review of $head_sha will count as confirmation" >&2 ;;
+		F) echo "request-gate-review: the pending reviewers could not be read before the request — only a post-request timeline event or a review of $head_sha will count as confirmation (read $reads times)" >&2 ;;
 	esac
 
 	if request_copilot_cli; then
@@ -750,8 +787,7 @@ request_copilot() {
 	fi
 	[ "$last_look" -eq 2 ] && unseen=1
 
-	rerun="$(basename "$0") $pr --wait-only --since $T"
-	[ "$want_codex" -eq 0 ] && rerun="$rerun --copilot-only"
+	rerun="$(wait_again)"
 	verdict="did not register"
 	[ "$unseen" -eq 1 ] && verdict="could not be confirmed"
 	echo "request-gate-review: Copilot's review request $verdict through either method (gh pr edit --add-reviewer @copilot, REST copilot-pull-request-reviewer[bot])." >&2
@@ -829,22 +865,33 @@ codex_failed=0
 
 # Says on stderr what the failed probes at the end of the wait may have
 # hidden. A Copilot failure after its review was seen can only be about a
-# second review, as the review came from a probe that answered.
+# second review, as the review came from a probe that answered. Said with
+# --copilot-settle 0 too: it then comes only from a wait for Codex, which
+# still announces a second review, so the failed probes may have hidden one
+# (issue #21: not noise).
 report_unseen() {
 	if [ "$want_copilot" -eq 1 ] && [ "$copilot_failed" -gt 0 ]; then
 		if [ "$copilot_status" = responded ]; then
 			echo "request-gate-review: the last $copilot_failed Copilot probe(s) failed after its review was seen, so a second Copilot review of ${head_sha:0:7} may have been missed — take gate-threads.sh status again before acting on this round" >&2
 		else
-			echo "request-gate-review: the last $copilot_failed Copilot probe(s) failed, so its response may have arrived unseen — wait again with --wait-only --since $T" >&2
+			echo "request-gate-review: the last $copilot_failed Copilot probe(s) failed, so its response may have arrived unseen — wait again with: $(wait_again)" >&2
 		fi
 	fi
 	if [ "$want_codex" -eq 1 ] && [ "$codex_failed" -gt 0 ] && [ "$codex_status" != responded ]; then
-		echo "request-gate-review: the last $codex_failed Codex poll(s) had a failed probe, so its response may have arrived unseen — wait again with --wait-only --since $T" >&2
+		echo "request-gate-review: the last $codex_failed Codex poll(s) had a failed probe, so its response may have arrived unseen — wait again with: $(wait_again)" >&2
 	fi
 	return 0
 }
 
 deadline=$((SECONDS + timeout))
+# Seconds slept between the polls. The wait ends when either the clock or
+# this reaches --timeout: in a real run the clock always gets there first
+# (sleeping takes at least as long as it says), and with a fake sleep the
+# number of polls no longer runs on the clock. Each sleep is still cut to
+# what the clock leaves, so that number is fixed only when --timeout is a
+# multiple of the 60s poll interval (the scenarios that count polls or
+# sleeps use 0, 120, 900).
+slept=0
 while :; do
 	c=-
 	x=-
@@ -920,11 +967,14 @@ while :; do
 		fi
 		step=$((settle_left < 60 ? settle_left : 60))
 	else
-		[ "$SECONDS" -ge "$deadline" ] && break
+		if [ "$SECONDS" -ge "$deadline" ] || [ "$slept" -ge "$timeout" ]; then
+			break
+		fi
 		remaining=$((deadline - SECONDS))
 		step=$((remaining < 60 ? remaining : 60))
 	fi
 	sleep "$step"
+	slept=$((slept + step))
 	settle_left=$((settle_left > step ? settle_left - step : 0))
 done
 
@@ -947,7 +997,7 @@ if [ "$codex_status" = timeout ]; then
 			*)
 				running_min="$(codex_running_minutes)"
 				case "$running_min" in ''|*[!0-9]*) running_min="" ;; esac
-				echo "request-gate-review: Codex is still reviewing $summary_sha (its summary comment says ${codex_summary%%@*}${running_min:+, for $running_min min}) — wait again with --wait-only --since $T" >&2
+				echo "request-gate-review: Codex is still reviewing $summary_sha (its summary comment says ${codex_summary%%@*}${running_min:+, for $running_min min}) — wait again with: $(wait_again)" >&2
 				if [ -n "$running_min" ] && [ "$running_min" -ge "$CODEX_LONG_RUN" ]; then
 					echo "request-gate-review: that is over $CODEX_LONG_RUN min. Going on without Codex is reasonable: record it as unconfirmed, and right before the next push run gate-threads.sh status $pr $T again, so that a review landing in between is not missed" >&2
 				fi
