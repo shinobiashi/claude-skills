@@ -326,7 +326,7 @@ null の参照や型エラーは、ガードを外して正当に起きるので
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）
 
-`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（141件）が走る
+`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（143件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
 
 ### 何個もまとめて試す（`scripts/mutate-batch.py`）
@@ -384,7 +384,7 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
   控えをどうするか（消してよい・比べる・確かめる）を stderr に出し、その件を ERROR にして続ける（以前は何も言わず、一時ディレクトリが残った。issue #35）。
   判定を出して終わった件では見ない（控えは消えている）。走らせる前に出す控えの行は ERROR の理由にしない。シグナルで死んだ件の理由は `killed by signal 9 (SIGKILL)` のように出す
 - Ctrl-C は端末から `mutate-check.sh` にも届き、その trap が戻す。こちらは待つだけで、走っている件が戻してから止まる
-  （`subprocess.run` だと KeyboardInterrupt で子を殺し、変異が残る）。端末を閉じたときの SIGHUP も同じく待つ（以前は何も言わずに 129 で終わり、ファイルを比べなかった。issue #12）。
+  （`subprocess.run` だと KeyboardInterrupt で子を殺し、変異が残る）。端末を閉じたときの SIGHUP も同じく待つ（以前は何も言わずに 129 で終わり、ファイルを比べなかった。issue #12）。`nohup` で起動して SIGHUP が無視されているときは、無視のままにする（端末を閉じても止まらない）。
   Ctrl-C・SIGTERM・SIGHUP がこちらにだけ届いたときは、走っている件を最後まで待ち、その判定（CAUGHT・NOT CAUGHT）を残してから止まる。
   シグナルから 2 秒たっても件が走っていれば、その件の名前と、早く止める方法を stderr に 1 度だけ出す（`kill -TERM <pid> && pkill -TERM -P <pid>`）。
   - 先に `mutate-check.sh` に送る: bash は、待っているテストが終わるまで trap を走らせない
@@ -397,7 +397,7 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
 - 終了コード: `0` 全件 CAUGHT（`--dry-run` は全件 APPLIES）/ `1` 捕まらない件あり / `2` ERROR の件・書き戻し・JSON の誤り
   （ERROR は何も判定していないので 1 より優先）/ `129` SIGHUP / `130` Ctrl-C / `143` SIGTERM。`--verbose` で各件の `mutate-check.sh` の出力も出す
 
-`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（184件）が走る。
+`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（186件）が走る。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 

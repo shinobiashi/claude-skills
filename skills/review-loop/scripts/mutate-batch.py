@@ -42,7 +42,8 @@ wrong:
     closed terminal). A Ctrl-C, SIGTERM or SIGHUP that reaches this script
     alone lets the running entry finish: its verdict is kept, then the batch
     stops. Still running 2 seconds after the signal, the entry is named on
-    stderr, with mutate-check.sh's pid to stop it sooner.
+    stderr, with mutate-check.sh's pid to stop it sooner. SIGHUP ignored when
+    the batch starts (nohup) stays ignored.
 
 The JSON file:
 
@@ -170,6 +171,12 @@ class Signals:
 
     def __enter__(self):
         for signum in SIGNALS:
+            # SIGHUP ignored from the start (nohup) stays ignored. A handler
+            # here undid it for this script and, reset to the default by exec,
+            # for mutate-check.sh and its tests: closing the terminal stopped
+            # a batch started to outlive it.
+            if signum == signal.SIGHUP and signal.getsignal(signum) == signal.SIG_IGN:
+                continue
             self.saved[signum] = signal.signal(signum, self.handler)
         return self
 

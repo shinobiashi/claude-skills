@@ -1018,6 +1018,14 @@ OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" drift-index.json 2>&1)"; STAT
 check "killed after its restore, the mutation staged: says git still reports it, not that the copy is not needed" "$( [ "$STATUS" -eq 2 ] && as_before capability 'it holds the same bytes as the file, but git still reports it changed: see git status -- guard.php before deleting it' && ! has 'not needed' && echo 0 || echo 1 )"
 git reset -q -- guard.php
 reset26
+# Removed from the index alone: the work tree matches it (the file is now
+# untracked), and only `git diff --cached` sees the change.
+reset
+printf '{"file": "guard.php", "test_cmd": "git rm -q --cached guard.php; exit 1", "mutations": [%s]}\n' "$COVERED" > drift-cached.json
+OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" drift-cached.json 2>&1)"; STATUS=$?
+check "killed after its restore, removed from the index: says git reports it in the index, not that the copy is not needed" "$( [ "$STATUS" -eq 2 ] && as_before capability 'it holds the same bytes as the file, but git still reports it changed in the index: see git status -- guard.php before deleting it' && ! has 'not needed' && echo 0 || echo 1 )"
+git reset -q -- guard.php
+reset26
 # A file git does not track (allow_dirty): only its mode before the entry
 # tells, and git has nothing to say.
 reset; printf '%s\n' '<?php' "echo 'current_user_can';" > loose.php; chmod 644 loose.php
@@ -1066,6 +1074,25 @@ if [ -f started.txt ]; then
 else
 	kill -KILL -- "-$PID" 2>/dev/null
 	bad "sighup: the slow entry did not start"
+fi
+# Started under nohup (SIGHUP ignored): the batch leaves it ignored, so
+# closing the terminal stops neither it nor mutate-check.sh and its tests.
+# A handler set over it stopped the batch with 129.
+reset
+printf '{"file": "guard.php", "test_cmd": "echo started >> started.txt; sleep 1; exit 1", "mutations": [%s, %s]}\n' \
+	'{"name": "capability", "replace": ["current_user_can", "__return_true"]}' "$BLOCK" > nohup.json
+python3 -c 'import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_IGN); os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' \
+	python3 -B "$SCRIPT" nohup.json > nohup.out 2>&1 &
+PID=$!
+for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
+if [ -f started.txt ]; then
+	kill -HUP -- "-$PID" 2>/dev/null
+	wait "$PID"; STATUS=$?
+	OUT="$(cat nohup.out)"
+	check "sighup under nohup: ignored, every entry runs to its verdict" "$( [ "$STATUS" -eq 0 ] && has '2 of 2 entries: 2 CAUGHT' && ! has 'STOPPED' && [ "$(grep -c . started.txt)" -eq 2 ] && clean_tree && echo 0 || echo 1 )"
+else
+	kill -KILL -- "-$PID" 2>/dev/null
+	bad "sighup under nohup: the entry did not start"
 fi
 
 # ---- 36. SIGTERM to the batch alone while a slow entry runs: still running 2

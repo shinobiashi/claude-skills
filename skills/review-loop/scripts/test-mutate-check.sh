@@ -791,6 +791,21 @@ OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "rm -rf '
 STATUS=$?
 check "copy removed, the file still mutated: says it may still hold the mutation, names no copy" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the pre-run copy of guard.php was removed during the run, so the file could not be put back or checked: it may still hold the mutation, and no copy of its state before the run is left (see git status -- guard.php).' <<<"$OUT" && ! grep -q 'kept at' <<<"$OUT" && ! grep -q '^cp: ' <<<"$OUT" && ! clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
 reset19
+# "Matches git" needs the index too: a mutation the test staged matches the
+# work tree, and only `git diff --cached` sees it.
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "rm -rf '$W/work19/pre-run'; git add guard.php; exit 1" --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "copy removed, the mutation staged: says it may still hold the mutation" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the pre-run copy of guard.php was removed during the run, so the file could not be put back or checked: it may still hold the mutation, and no copy of its state before the run is left (see git status -- guard.php).' <<<"$OUT" && echo 0 || echo 1 )"
+git reset -q -- guard.php
+reset19
+# With --allow-dirty git cannot tell (here a file it does not track, which
+# git diff does not see at all), even when the test put the file back.
+printf '%s\n' '<?php' 'current_user_can();' > loose25.php; cp loose25.php "$W/loose25"
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file loose25.php --allow-dirty --test-cmd "rm -rf '$W/work19/pre-run'; cp '$W/loose25' loose25.php; exit 1" --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "copy removed, --allow-dirty: says it could not be checked, not that it matches git" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the pre-run copy of loose25.php was removed during the run, so the file could not be put back or checked: it may still hold the mutation, and no copy of its state before the run is left (see git status -- loose25.php).' <<<"$OUT" && echo 0 || echo 1 )"
+rm -f loose25.php
+reset19
 
 # ---- 26. only this script's own git commands read the name literally: the
 #      test command keeps the caller's environment, where git's pathspec globs
