@@ -391,7 +391,7 @@ Bash `run_in_background`、**timeout 1800000ms**(依頼と登録確認が最大�
   jp4wc-pro PR #86 の最後の記録用コミット)。60 秒で追いつかなければ、その旨を出して PR の head のまま進む。jp4wc-rakusync PR #14 では依頼の前の CI 待ちの until ループを 1 PR で 5 回、saai-signal-mail PR #8 では
   6 回手書きしていた
 - 最後に bot ごとの状態行 `COPILOT=responded|timeout|unregistered|not-waited` /
-  `CODEX=responded|timeout|request-failed|not-waited` と `CI=passed|failed|none|timeout|not-waited` を出し、成功時だけ `DONE` を出す。同時依頼で片方だけ
+  `CODEX=responded|timeout|request-failed|not-waited` と `CI=passed|failed|none|timeout|head-moved|not-waited` を出し、成功時だけ `DONE` を出す。同時依頼で片方だけ
   応答した時は、この行で応答した bot を見分ける(終了コードだけで判断しない)
 
 終了コード: `0` 待った bot がすべて現 HEAD に応答 / `1` TIMEOUT(依頼は登録されたが `--timeout` 内に応答が無い)/
