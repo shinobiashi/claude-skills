@@ -399,7 +399,7 @@ check "never readable: read 3 times before the request" has "could not be read b
 check "never readable: 3s between the reads (2 waits)" call_count "^sleep 3$" 2
 
 echo "== Copilot: one failed read of the pending list before the request is read again (issue #21, R1-L1)"
-FAKE_PENDING_FAIL_UNTIL=1 FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 5
+FAKE_PENDING_FAIL_UNTIL=1 FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 900
 check "read once more: exit 0" rc_is 0
 check "read once more: the failure is reported" has "probe failed"
 check "read once more: not called unknown" hasnt "could not be read before the request"
@@ -407,7 +407,7 @@ check "read once more: confirmed by the pending list transition" has "confirmed 
 check "read once more: one wait of 3s" call_count "^sleep 3$" 1
 check "read once more: no REST re-request" not_called "api -X POST"
 
-FAKE_GRAPHQL_FAIL="1 2" FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 5
+FAKE_GRAPHQL_FAIL="1 2" FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 900
 check "GraphQL failing twice, read a third time: confirmed by the pending list transition" has "confirmed (pending reviewer list (absent before the request))"
 check "GraphQL failing twice, read a third time: two waits of 3s" call_count "^sleep 3$" 2
 
@@ -451,6 +451,18 @@ check "CODEX=responded" has "^CODEX=responded$"
 check "COPILOT=unregistered" has "^COPILOT=unregistered$"
 check "no DONE when a request never registered" hasnt "^DONE$"
 check "Codex is asked before Copilot's confirmation starts" called_before "pr comment" "pr edit"
+
+# Copilot unregistered (to be requested by hand) and Codex not answering: every
+# wait-again command waits on both, like the manual request hint (R1-1).
+FAKE_CODEX_SUMMARY=Running run 5 --request-codex --since 2026-09-20T00:00:00Z --timeout 60
+check "unregistered, Codex Running: exit 2" rc_is 2
+check "unregistered, Codex Running: the manual request hint waits on both" has "request-gate-review:   request-gate-review.sh 5 --wait-only --since 2026-09-20T00:00:00Z$"
+check "unregistered, Codex Running: so does the Codex hint" has "Codex is still reviewing .* wait again with: request-gate-review.sh 5 --wait-only --since 2026-09-20T00:00:00Z$"
+check "unregistered, Codex Running: nothing narrowed to Codex" hasnt "\-\-codex-only"
+
+FAKE_COMMENTS_FAIL="1-" run 5 --request-codex --since 2026-09-20T00:00:00Z --timeout 0
+check "unregistered, Codex probes failing: the hint waits on both" has "Codex poll(s) had a failed probe, .* wait again with: request-gate-review.sh 5 --wait-only --since 2026-09-20T00:00:00Z$"
+check "unregistered, Codex probes failing: nothing narrowed to Codex" hasnt "\-\-codex-only"
 
 echo "== --wait-only: nothing is requested"
 FAKE_COPILOT_AFTER=1 FAKE_CODEX_AFTER=1 run 5 --wait-only --request-codex --since 2026-09-20T00:00:00Z --timeout 5

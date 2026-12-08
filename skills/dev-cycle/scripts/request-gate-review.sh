@@ -694,12 +694,17 @@ request_copilot_rest() {
 # the run's scope, not which bot is still missing: after Codex timed out
 # inside Copilot's settle window, a --codex-only wait would drop the rest of
 # that window, and Copilot's review, already there, counts again at once.
+# An unregistered Copilot stays in the scope: it is to be requested by hand
+# and waited on, as request_copilot's hint says, with the same command. A
+# Codex whose "@codex review" could not be posted was never asked, and drops
+# out of it.
 wait_again() {
-	local cmd
+	local cmd copilot="$want_copilot"
+	[ "$copilot_status" = unregistered ] && copilot=1
 	cmd="$(basename "$0") $pr --wait-only --since $T"
 	if [ "$want_codex" -eq 0 ]; then
 		cmd="$cmd --copilot-only"
-	elif [ "$want_copilot" -eq 0 ]; then
+	elif [ "$copilot" -eq 0 ]; then
 		cmd="$cmd --codex-only"
 	fi
 	printf '%s\n' "$cmd"
@@ -882,7 +887,9 @@ deadline=$((SECONDS + timeout))
 # Seconds slept between the polls. The wait ends when either the clock or
 # this reaches --timeout: in a real run the clock always gets there first
 # (sleeping takes at least as long as it says), and with a fake sleep the
-# number of polls is the same however fast the machine is.
+# number of polls no longer runs on the clock. Each sleep is still cut to
+# what the clock leaves, so that number is fixed only when --timeout is a
+# multiple of the 60s poll interval (the tests use 0, 60, 120, 900, 1800).
 slept=0
 while :; do
 	c=-
