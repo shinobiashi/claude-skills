@@ -374,7 +374,7 @@ check "the last look answered: called unregistered" has "request did not registe
 check "the last look answered: no unseen hint" hasnt "may have registered unseen"
 
 echo "== Copilot: the pending list cannot be read before the request, and a leftover request is pending"
-FAKE_PENDING_INITIAL=1 FAKE_PENDING_FAIL_UNTIL=1 FAKE_COPILOT_AFTER=40 run 5 --copilot-only --copilot-settle 0 --timeout 900
+FAKE_PENDING_INITIAL=1 FAKE_PENDING_FAIL_UNTIL=3 FAKE_COPILOT_AFTER=40 run 5 --copilot-only --copilot-settle 0 --timeout 900
 check "exit 0 once the review arrives" rc_is 0
 check "says the pending list could not be read before the request" has "pending reviewers could not be read before the request — only"
 check "the leftover request is not taken for an absent-to-present change" hasnt "absent before the request"
@@ -383,7 +383,7 @@ check "read again, the list shows Copilot: waited on" has "but list Copilot now"
 check "COPILOT=responded" has "^COPILOT=responded$"
 
 echo "== Copilot: the pending list cannot be read before the request, and nothing registers"
-FAKE_PENDING_FAIL_UNTIL=1 run 5 --copilot-only --timeout 5
+FAKE_PENDING_FAIL_UNTIL=3 run 5 --copilot-only --timeout 5
 check "exit 2" rc_is 2
 check "COPILOT=unregistered" has "^COPILOT=unregistered$"
 check "read again, the list says absent: called unregistered" has "request did not register through either method"
@@ -395,6 +395,21 @@ check "never readable: exit 2" rc_is 2
 check "never readable: called unconfirmed" has "request could not be confirmed through either method"
 check "never readable: says to look at the PR" has "before requesting by hand, look at the PR"
 check "never readable: no response wait" not_polled
+check "never readable: read 3 times before the request" has "could not be read before the request — .* (read 3 times)"
+check "never readable: 3s between the reads (2 waits)" call_count "^sleep 3$" 2
+
+echo "== Copilot: one failed read of the pending list before the request is read again (issue #21, R1-L1)"
+FAKE_PENDING_FAIL_UNTIL=1 FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 5
+check "read once more: exit 0" rc_is 0
+check "read once more: the failure is reported" has "probe failed"
+check "read once more: not called unknown" hasnt "could not be read before the request"
+check "read once more: confirmed by the pending list transition" has "confirmed (pending reviewer list (absent before the request))"
+check "read once more: one wait of 3s" call_count "^sleep 3$" 1
+check "read once more: no REST re-request" not_called "api -X POST"
+
+FAKE_GRAPHQL_FAIL="1 2" FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 5
+check "GraphQL failing twice, read a third time: confirmed by the pending list transition" has "confirmed (pending reviewer list (absent before the request))"
+check "GraphQL failing twice, read a third time: two waits of 3s" call_count "^sleep 3$" 2
 
 echo "== Copilot: each confirmation probe's failure counts on its own (R1-2)"
 FAKE_GRAPHQL_FAIL="2-" FAKE_RR_FAIL="2-" run 5 --copilot-only --timeout 5
@@ -411,7 +426,7 @@ check "REST: exit 1" rc_is 1
 check "REST: reported as a failed probe" has "probe failed (exit 1)"
 check "REST: says the response may have arrived unseen" has "the last 1 Copilot probe(s) failed, so its response may have arrived unseen"
 
-FAKE_FAIL_STYLE=json FAKE_GRAPHQL_FAIL="1" FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 5
+FAKE_FAIL_STYLE=json FAKE_GRAPHQL_FAIL="1 2 3" FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 5
 check "GraphQL: reported as a failed probe" has "GraphQL probe failed (exit 1)"
 check "GraphQL: the pending list before the request is unknown, not absent" has "pending reviewers could not be read before the request"
 check "GraphQL: exit 0 (confirmed by the timeline)" rc_is 0
@@ -424,7 +439,7 @@ check "GraphQL failing, REST lists Copilot: exit 0" rc_is 0
 FAKE_RR_FAIL="2-" FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 5
 check "REST failing, GraphQL lists Copilot: confirmed by the pending list" has "confirmed (pending reviewer list (absent before the request))"
 
-FAKE_GRAPHQL_FAIL="1" FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 5
+FAKE_GRAPHQL_FAIL="1 2 3" FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=2 run 5 --copilot-only --copilot-settle 0 --timeout 5
 check "GraphQL failing before the request, REST says absent: unknown, not absent" has "pending reviewers could not be read before the request"
 check "GraphQL failing before the request, REST says absent: confirmed by the timeline instead" has "confirmed (timeline event)"
 check "GraphQL failing before the request, REST says absent: exit 0" rc_is 0
@@ -478,6 +493,7 @@ check "the poll line shows the summary state" has "codex=0 codex-summary=Running
 check "the timeout says Codex is still reviewing the head" has "Codex is still reviewing ${HEAD:0:7}"
 check "the timeout says for how long Codex has been running" has "says Running, for [0-9][0-9]* min)"
 check "past an hour it suggests going on without Codex" has "over 60 min. Going on without Codex is reasonable"
+check "the wait-again command keeps the run's scope (--codex-only)" has "Codex is still reviewing .* wait again with: request-gate-review.sh 5 --wait-only --since [^ ]* --codex-only$"
 check "and re-reading the threads before the next push" has "gate-threads.sh status 5 "
 
 FAKE_CODEX_SUMMARY=Running FAKE_CODEX_SUMMARY_SINCE=now run 5 --codex-only --request-codex --timeout 1
@@ -523,6 +539,14 @@ check "--copilot-settle 0: exit 0" rc_is 0
 check "--copilot-settle 0: stops at the first response" not_called "sleep 60"
 check "--copilot-settle 0: no settle message" hasnt "waiting 0s more"
 
+# --copilot-settle 0 with Codex waited on: Copilot answers (probe 1), its probes
+# fail while Codex is waited for (3, 5), Codex answers (6). The wait for Codex
+# still announces a second Copilot review, so the warning stays (issue #21, R1-L3).
+FAKE_COPILOT_AFTER=1 FAKE_REVIEWS_FAIL_AT="3 5" FAKE_CODEX_AFTER=6 run 5 --wait-only --copilot-settle 0 --timeout 900
+check "--copilot-settle 0, Codex waited on: exit 0" rc_is 0
+check "--copilot-settle 0, Codex waited on: DONE" has "^DONE$"
+check "--copilot-settle 0, Codex waited on: the failed probes are warned about" has "the last 2 Copilot probe(s) failed after its review was seen, so a second Copilot review of ${HEAD:0:7} may have been missed"
+
 FAKE_COPILOT_AFTER=1 FAKE_CODEX_AFTER=12 run 5 --wait-only --timeout 900
 check "Copilot first, Codex 5 polls later: exit 0" rc_is 0
 check "the time waiting for Codex counts towards the window (5 polls, not 10)" call_count "sleep 60" 5
@@ -553,6 +577,16 @@ check "no response ever seen: still a timeout (exit 1)" rc_is 1
 check "no response ever seen: COPILOT=timeout" has "^COPILOT=timeout$"
 check "no response ever seen: says the response may have arrived unseen" has "the last 1 Copilot probe(s) failed, so its response may have arrived unseen"
 check "no response ever seen: not about a second review" hasnt "second Copilot review"
+check "no response ever seen: the wait-again command keeps the run's scope (--copilot-only)" has "wait again with: request-gate-review.sh 5 --wait-only --since [^ ]* --copilot-only$"
+
+# Both bots waited on: Copilot answered, Codex did not and its probes failed. The
+# command waits on both again (issue #21, R1-L2): --codex-only would drop what
+# is left of the settle window, and Copilot's review counts again at once.
+FAKE_COPILOT_AFTER=1 FAKE_COMMENTS_FAIL="1-" run 5 --wait-only --timeout 0
+check "both waited, Codex missing: exit 1" rc_is 1
+check "both waited, Codex missing: COPILOT=responded" has "^COPILOT=responded$"
+check "both waited, Codex missing: the wait-again command has no bot flag" has "Codex poll(s) had a failed probe, .* wait again with: request-gate-review.sh 5 --wait-only --since [^ ]*$"
+check "both waited, Codex missing: not narrowed to Codex" hasnt "wait again with: .*--codex-only"
 
 echo "== The settle wait: probes fail, then answer again (issue #11)"
 FAKE_COPILOT_AFTER=1 FAKE_REVIEWS_FAIL_AT="2 3" FAKE_COPILOT_SECOND_AFTER=4 run 5 --wait-only --copilot-only --timeout 900
@@ -577,10 +611,13 @@ FAKE_REVIEWS_FAIL_FROM=1 run 5 --wait-only --codex-only --timeout 0
 check "reviews probe failing, no response: exit 1" rc_is 1
 check "reviews probe failing, no response: CODEX=timeout" has "^CODEX=timeout$"
 check "reviews probe failing, no response: says the response may have arrived unseen" has "the last 1 Codex poll(s) had a failed probe"
+check "reviews probe failing, no response: the wait-again command keeps the run's scope (--codex-only)" has "wait again with: request-gate-review.sh 5 --wait-only --since [^ ]* --codex-only$"
 
-# --timeout 2 (real seconds: sleep is fake) leaves room for polls after the first.
-FAKE_REVIEWS_FAIL_AT="1" run 5 --wait-only --codex-only --timeout 2
+# --timeout 120 is two sleeps of 60s, so three polls: the wait also ends on
+# the sleeps, and the fake sleep returns at once (issue #21, R1-L4).
+FAKE_REVIEWS_FAIL_AT="1" run 5 --wait-only --codex-only --timeout 120
 check "reviews probe failing once, then answering: exit 1" rc_is 1
+check "reviews probe failing once, then answering: three polls (2 x 60s)" call_count "^sleep 60$" 2
 check "reviews probe failing once, then answering: the failure is reported" has "probe failed"
 check "reviews probe failing once, then answering: no hint, the later polls answered" hasnt "Codex poll(s) had a failed probe"
 
@@ -599,12 +636,14 @@ check "reviews probe failing, Codex's note found: CODEX=responded" has "^CODEX=r
 check "reviews probe failing, Codex's note found: no hint" hasnt "Codex poll(s) had a failed probe"
 
 echo "== Copilot already pending before the run (leftover request)"
-FAKE_PENDING_INITIAL=1 FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=30 run 5 --copilot-only --timeout 5
+# The review comes at the 30th reviews probe: --timeout must cover the polls
+# up to it (the wait also ends on the sleeps, 60s each).
+FAKE_PENDING_INITIAL=1 FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=30 run 5 --copilot-only --timeout 1800
 check "exit 0 once the review arrives" rc_is 0
 check "warns that presence cannot confirm" has "already listed as pending"
 check "confirmed by the post-request timeline event, not by presence" has "confirmed (timeline event)"
 
-FAKE_PENDING_INITIAL=1 FAKE_EDIT_RC=1 FAKE_COPILOT_AFTER=40 run 5 --copilot-only --timeout 5
+FAKE_PENDING_INITIAL=1 FAKE_EDIT_RC=1 FAKE_COPILOT_AFTER=40 run 5 --copilot-only --timeout 1800
 check "leftover pending + accepted REST re-request: exit 0 on the review" rc_is 0
 check "explains why the unconfirmed re-request is waited on" has "already pending before this run and the re-request was accepted"
 check "COPILOT=responded" has "^COPILOT=responded$"
