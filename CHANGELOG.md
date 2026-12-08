@@ -465,6 +465,7 @@
   シグナル（INT・TERM・HUP）で止まったときは、復元の前に `stopped by SIG…` の行を出す（`mutate-batch.py` は `--- running: … ---` を ERROR の理由にしていた）。
   テストが控えを消していたときは、もう無い控えを「kept at」と案内せず、ファイルが git の版に戻っているかで言い分ける。
   git が追跡していないファイルは `--allow-dirty` なしでは断る（控えとだけ比べて「working tree clean」と出していた）。
+  復元の確認で index も見る（テストが `git rm --cached` すると、ステージした削除を残したまま「working tree clean」と判定を出していた）。`--replace` の OLD も `--replace-file` と同じく改行をそろえて照合する。
   git のコマンドは、どれもファイル名を文字どおりに読む（関数で包む。issue の案の export では、テストのコマンドの git の glob まで変わる）。
   `mutate-batch.py` の変更:
   - STOPPED に添える RESTORE FAILED の行を「bytes … are back」の形に限る
@@ -476,7 +477,7 @@
   - こちらにだけ届いたシグナルから 2 秒たっても件が走っていれば、早く止める方法を出す（`kill -TERM <pid> && pkill -TERM -P <pid>`。bash は待っているテストが終わるまで trap を走らせないので、両方に送る）
   - 1 行でない名前と、重複した名前を断る
 
-  シナリオテスト: `test-mutate-check.sh` に 22 件、`test-mutate-batch.sh` に 29 件を足した。
+  シナリオテスト: `test-mutate-check.sh` に 24 件、`test-mutate-batch.sh` に 29 件を足した。
   - `--help`・usage・名前の切り詰め・`run()` が子を待つこと・単独の `\r` のテストも足した
   - 書き戻しで止まるときに「集計が出ない」ことを固定していた確認は、反転させた
 

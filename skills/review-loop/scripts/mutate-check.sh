@@ -267,10 +267,12 @@ cleanup() {
 	fi
 }
 # Byte-for-byte against the pre-run copy — valid with or without uncommitted
-# changes. A clean file must also still match git.
+# changes. A clean file must also still match git, in the index too: a test
+# that ran `git rm --cached` left the work tree matching the index (the file
+# untracked), and the staged removal went unreported.
 is_restored() {
 	cmp -s -- "$BACKUP" "$FILE" || return 1
-	[ "$ALLOW_DIRTY" -eq 1 ] || git diff --quiet -- "$FILE"
+	[ "$ALLOW_DIRTY" -eq 1 ] || { git diff --quiet -- "$FILE" && git diff --cached --quiet -- "$FILE"; }
 }
 # The mutation alone: against the pre-run copy when the file was dirty (git
 # would mix in the uncommitted changes), against git otherwise (unchanged output).
@@ -370,7 +372,7 @@ apply_mutation() {
 		        out = ''.join(line for line in lines if not pattern.search(as_read(line)))
 		    else:
 		        if mutation == 'replace':
-		            old, new = os.environ['MC_ARG1'], os.environ['MC_ARG2']
+		            old, new = as_read(os.environ['MC_ARG1']), os.environ['MC_ARG2']
 		        else:
 		            old, new = as_read(read(os.environ['MC_ARG1'])), read(os.environ['MC_ARG2'])
 		        out, start = raw, as_read(raw).find(old)

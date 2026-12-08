@@ -591,6 +591,14 @@ EOF
 	rm -f "$W/restore-failed" "$W/cmp-calls"
 	reset19
 done
+# Removed from the index by the test: the work tree matches the index (the
+# file is untracked now), so only `git diff --cached` sees the staged removal.
+# It used to say "working tree clean" and give the verdict.
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'git rm -q --cached guard.php; exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "removed from the index by the test: exits 2, says the bytes are back but git reports a change, no verdict" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' <<<"$OUT" && ! grep -q 'CAUGHT' <<<"$OUT" && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
+git reset -q -- guard.php
+reset19
 # A restore that works still leaves nothing behind, after a verdict or a refusal.
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
@@ -744,6 +752,11 @@ printf 'one\r\n2a\n2b\nthree\r\n' > "$W/mixed.replaced"
 OUT="$(bash "$SCRIPT" --file mixed.txt --test-cmd "cp mixed.txt '$W/during22'; exit 1" --replace $'two\n' $'2a\n2b\n' 2>&1)"
 STATUS=$?
 check "mixed line ends: the others keep theirs, the new lines take the replaced one's" "$( [ "$STATUS" -eq 0 ] && cmp -s "$W/during22" "$W/mixed.replaced" && cmp -s mixed.txt "$W/mixed.orig" && echo 0 || echo 1 )"
+# --replace reads OLD as --replace-file does: an OLD copied with CRLF matches.
+rm -f "$W/during22"
+OUT="$(bash "$SCRIPT" --file crlf.php --test-cmd "$DURING" --replace $'\tif ( $a ) {\r\n' $'\tif ( ! $a ) {\r\n\t\techo 1;\r\n' 2>&1)"
+STATUS=$?
+check "crlf, replace: an OLD written with CRLF applies like one written with \\n" "$( [ "$STATUS" -eq 0 ] && cmp -s "$W/during22" "$W/crlf.replaced" && cmp -s crlf.php "$W/crlf.orig" && echo 0 || echo 1 )"
 
 # ---- 23. a file that is not UTF-8, or a --delete-matching regex Python cannot
 #      compile: one line saying why, no traceback, the file untouched (issue #12).

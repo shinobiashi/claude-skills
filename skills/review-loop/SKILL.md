@@ -298,8 +298,8 @@ null の参照や型エラーは、ガードを外して正当に起きるので
   シグナルで止まったときは、復元の前に `stopped by SIG…; nothing was concluded.` の行を出す。
   - 復元に失敗したときは、RESTORE FAILED の行が最後に来る
   - 以前は `--- running: … ---` の後に何も出さず、`mutate-batch.py` がその行を ERROR の理由にしていた（issue #37）
-- **復元を検証する**（実行前に取った控えと 1 バイトも違わないこと、既定ではさらに `git diff` が空であることを確認し、
-  違えば exit 2 で大きく報告）。そのため既定では開始時にそのファイルが clean であることも要求する。
+- **復元を検証する**（実行前に取った控えと 1 バイトも違わないこと、既定ではさらに `git diff`・`git diff --cached` が空であることを確認し、
+  違えば exit 2 で大きく報告。index も見るのは、テストが `git rm --cached` すると作業ツリーの `git diff` には何も出ないため）。そのため既定では開始時にそのファイルが clean であることも要求する。
   復元できなかったときは控えを消さずに残し、RESTORE FAILED の行にその場所を出す（手で書き戻す。以前は終了時に控えごと
   作業ディレクトリを消していて、`--allow-dirty` では未コミットの内容を戻せなかった。issue #29）。後始末の間は INT・TERM・HUP を無視する（2 回目の Ctrl-C で、控えの場所を出す前に終わらないように）。
   テストが控えそのものを消していたときは、戻せないことと、ファイルが git の版と同じに戻っているかどうかを言い分けて、作業ディレクトリを消す。
@@ -321,12 +321,12 @@ null の参照や型エラーは、ガードを外して正当に起きるので
   ファイルは元の改行のまま読み書きする（CRLF のファイルは、変異の間も CRLF のまま）。
   - 以前はテキストモードで読み書きしていたので、全行が LF になっていた
   - どの行にも当たらない `--delete-matching` でもファイルを書き直したので、no-op の拒否が効かず NOT CAUGHT と出ていた（issue #12）
-  - 照合は改行を `\n` にそろえて行う（`$` も今までどおり効く）。差し替えた行は、置き換えた範囲の改行を引き継ぐ
+  - 照合は改行を `\n` にそろえて行う（`$` も今までどおり効く。`--replace` の OLD も `--replace-file` と同じくそろえる）。差し替えた行は、置き換えた範囲の改行を引き継ぐ
   - UTF-8 でないファイルと、Python で読めない `--delete-matching` の正規表現は、理由を 1 行で出して exit 2 で止まる（以前は Python のトレースバックを出していた）
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）
 
-`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（143件）が走る
+`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（145件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
 
 ### 何個もまとめて試す（`scripts/mutate-batch.py`）
