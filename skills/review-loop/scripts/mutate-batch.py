@@ -18,7 +18,11 @@ wrong:
     read as \\n), so an OLD written with \\n is found in a CRLF file.
   - After every entry the file is compared with its bytes before the entry.
     When it differs (mutate-check.sh was killed hard, ...), it is written back
-    from that copy and the batch stops. When mutate-check.sh left its own
+    from that copy and the batch stops, after the counts of the entries so far
+    (the signal that killed mutate-check.sh, if one did, is named). When it
+    cannot be written back, those bytes are saved to a directory of their own
+    (outside the batch's temporary directory, which goes when it ends) and
+    named. When mutate-check.sh left its own
     pre-run copy behind (its restore failed: the RESTORE FAILED line; it was
     killed hard: the line naming the pre-run copy), that line
     is printed too: the way back if this write fails; otherwise, when the copy
@@ -27,13 +31,18 @@ wrong:
     to be compared; when it cannot be read, it is to be checked). When the
     file is as before but mutate-check.sh ended without a verdict and left its
     copy (killed hard after its restore), the line and what to do with the
-    copy are printed too, and the batch goes on. An entry this script itself
-    fails on is an ERROR, and the comparison still runs.
+    copy are printed too, and the batch goes on. Before it calls that copy not
+    needed, it checks what the bytes do not show: the file's mode against its
+    mode before the entry, and for a clean entry what git still reports; if
+    either changed, it says so instead. An entry this script itself fails on
+    is an ERROR, and the comparison still runs.
   - Ctrl-C reaches mutate-check.sh from the terminal, and its trap restores the
     file: this script only waits for it, then stops (subprocess.run would kill
-    it on KeyboardInterrupt and leave the file mutated). A Ctrl-C or SIGTERM
-    that reaches this script alone lets the running entry finish: its verdict
-    is kept, then the batch stops.
+    it on KeyboardInterrupt and leave the file mutated). So does SIGHUP (a
+    closed terminal). A Ctrl-C, SIGTERM or SIGHUP that reaches this script
+    alone lets the running entry finish: its verdict is kept, then the batch
+    stops. Still running 2 seconds after the signal, the entry is named on
+    stderr, with mutate-check.sh's pid to stop it sooner.
 
 The JSON file:
 
@@ -53,12 +62,13 @@ The JSON file:
 
 An entry has exactly one of "replace" ([OLD, NEW], literal) or
 "delete_matching" (a Python regex: every matching line is deleted), and may
-set "name", "file", "test_cmd", "expect", "only" (needs "expect": only the
-named tests may fail), "allow_errors", "failure_line" and "allow_dirty" for
-itself. The top level takes only "file", "test_cmd", "failure_line" and
-"allow_dirty", as defaults for every entry (an entry's own value wins; a
-default of the wrong type is refused even when every entry overrides it);
-any other key there is refused. Paths are relative to the current
+set "name" (one line, used by no other entry), "file", "test_cmd", "expect",
+"only" (needs "expect": only the named tests may fail), "allow_errors",
+"failure_line" and "allow_dirty" for itself. The top level takes only "file",
+"test_cmd", "failure_line" and "allow_dirty", as defaults for every entry (an
+entry's own value wins; a default of the wrong type is refused even when every
+entry overrides it); any other key there is refused. Without "test_cmd",
+mutate-check.sh takes $MUTATE_CHECK_TEST_CMD. Paths are relative to the current
 directory, where mutate-check.sh also runs (it has to be inside the git work
 tree).
 
@@ -68,7 +78,8 @@ One line per entry as it finishes:
                NOT CAUGHT BY THE NAMED TEST, NOT CAUGHT CLEANLY or BROKEN)
   ERROR        nothing was concluded (with the reason)
   STOPPED      a signal interrupted it (the file is as before; when only
-               git still sees a change, with mutate-check.sh's RESTORE FAILED line)
+               git still sees a change, with mutate-check.sh's RESTORE FAILED
+               line saying the bytes are back)
 then the counts and the names of the entries that were not caught. A guard
 that another one already covers shows up there too: whether that is a gap is
 the reader's call. What the terminal cannot encode (a Japanese name on an
@@ -81,7 +92,7 @@ ASCII-only stream) is printed escaped (\\u6a29).
 Exit status: 0 every entry caught (with --dry-run: every entry applies),
 1 an entry not caught, 2 an entry ERROR, a file not restored, or a wrong
 mutations file — 2 wins over 1: a batch with an entry that concluded nothing
-is incomplete — 130 Ctrl-C, 143 SIGTERM.
+is incomplete — 129 SIGHUP, 130 Ctrl-C, 143 SIGTERM.
 
 MUTATE_BATCH_CHECK overrides the path of mutate-check.sh (for the tests).
 """
@@ -89,9 +100,11 @@ MUTATE_BATCH_CHECK overrides the path of mutate-check.sh (for the tests).
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -102,6 +115,11 @@ ENTRY_KEYS = {'name', 'file', 'test_cmd', 'expect', 'only', 'allow_errors', 'fai
 TOP_KEYS = {'file', 'test_cmd', 'failure_line', 'allow_dirty', 'mutations'}
 # How mutate-check.sh starts the line naming its pre-run copy (both forms).
 PRE_RUN = 'mutate-check.sh: the pre-run copy of '
+# How it starts the RESTORE FAILED line saying the bytes are back and only git
+# still sees a change: the one line a STOPPED entry adds.
+BYTES_BACK = 'mutate-check.sh: RESTORE FAILED — the bytes of '
+# Ctrl-C, SIGTERM and SIGHUP (a closed terminal) only set a mark.
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 class Wrong(Exception):
@@ -123,18 +141,23 @@ def say(text, stream=None):
 
 
 class Signals:
-    """Ctrl-C and SIGTERM only set a mark: mutate-check.sh gets the terminal's
-    Ctrl-C itself and restores the file."""
+    """Ctrl-C, SIGTERM and SIGHUP only set a mark: mutate-check.sh gets the
+    terminal's Ctrl-C (and the SIGHUP of a closed terminal) itself and
+    restores the file. A SIGHUP used to end this script at once, with 129 and
+    nothing said, before the file was compared (issue #12)."""
 
     def __init__(self):
         self.received = None
+        self.when = None
         self.announced = False
         self.saved = {}
 
     def handler(self, signum, frame):
         # Only the mark. Printing here could re-enter a write the main flow is
         # in the middle of (RuntimeError: reentrant call) and lose the verdict;
-        # announce() prints from the main flow instead.
+        # announce() and run() print from the main flow instead.
+        if self.when is None:
+            self.when = time.monotonic()
         self.received = signum
 
     def announce(self):
@@ -146,7 +169,7 @@ class Signals:
             say(f'\n{PROG}: interrupted; no further entry starts.', sys.stderr)
 
     def __enter__(self):
-        for signum in (signal.SIGINT, signal.SIGTERM):
+        for signum in SIGNALS:
             self.saved[signum] = signal.signal(signum, self.handler)
         return self
 
@@ -156,7 +179,7 @@ class Signals:
         return False
 
     def exit_code(self):
-        return 130 if self.received == signal.SIGINT else 143
+        return 128 + self.received
 
 
 def load(path):
@@ -184,7 +207,7 @@ def load(path):
             raise Wrong(f'top level: "{key}" is a non-empty string')
     if 'allow_dirty' in data and not isinstance(data['allow_dirty'], bool):
         raise Wrong('top level: "allow_dirty" is true or false')
-    entries = []
+    entries, names = [], {}
     for n, raw in enumerate(data['mutations'], 1):
         if not isinstance(raw, dict):
             raise Wrong(f'mutation {n} is not an object')
@@ -214,10 +237,19 @@ def load(path):
             raise Wrong(f'mutation {n}: no "file" (give one at the top or in the entry)')
         if entry.get('only') and 'expect' not in entry:
             raise Wrong(f'mutation {n}: "only" needs "expect" (the tests that are allowed to fail)')
+        # A name is printed as one line per entry, and is how a line, the list
+        # of the entries not caught, and the advice about a copy tell entries
+        # apart: a line break split its line, and two entries of one name could
+        # not be told apart (issue #12).
+        if 'name' in entry and entry['name'].splitlines() != [entry['name']]:
+            raise Wrong(f'mutation {n}: "name" is one line (it is printed as one line per entry)')
         if 'name' not in entry:
             shown = entry['replace'][0] if 'replace' in entry else entry['delete_matching']
             shown = ' '.join(shown.split())
             entry['name'] = f'#{n} ' + (shown[:50] + '...' if len(shown) > 50 else shown)
+        if entry['name'] in names:
+            raise Wrong(f'mutation {n}: the name "{entry["name"]}" is also the name of mutation {names[entry["name"]]}')
+        names[entry['name']] = n
         entries.append(entry)
     return entries
 
@@ -234,8 +266,9 @@ def command(entry, work, dry_run):
         args += ['--delete-matching', entry['delete_matching']]
     if dry_run:
         args.append('--dry-run')
-    else:
+    elif 'test_cmd' in entry:
         args += ['--test-cmd', entry['test_cmd']]
+    # else mutate-check.sh takes $MUTATE_CHECK_TEST_CMD (precheck saw it set)
     for key, flag in (('expect', '--expect'), ('failure_line', '--failure-line')):
         if key in entry:
             args += [flag, entry[key]]
@@ -263,8 +296,10 @@ def occurrences(body, old):
 
 def precheck(entry, body, dry_run):
     """Why the entry cannot run, or None."""
-    if not dry_run and 'test_cmd' not in entry:
-        return 'no "test_cmd" (give one at the top or in the entry)'
+    # mutate-check.sh takes $MUTATE_CHECK_TEST_CMD when it is given no
+    # --test-cmd: refused here, an entry could not use it (issue #12).
+    if not dry_run and 'test_cmd' not in entry and not os.environ.get('MUTATE_CHECK_TEST_CMD'):
+        return 'no "test_cmd" (give one at the top or in the entry, or set MUTATE_CHECK_TEST_CMD)'
     if 'replace' in entry:
         # mutate-check.sh reads the file and OLD (--replace-file) in text mode.
         count = occurrences(as_read(body), as_read(entry['replace'][0]))
@@ -293,12 +328,17 @@ def verdict(code, output):
     if reasons:
         return 'ERROR', reasons[-1]
     if code < 0:
-        try:
-            name = f' ({signal.Signals(-code).name})'
-        except ValueError:
-            name = ''
-        return 'ERROR', f'mutate-check.sh was killed by signal {-code}{name}'
+        return 'ERROR', killed_by(code)
     return 'ERROR', lines[-1] if lines else f'exit {code}'
+
+
+def killed_by(code):
+    """What a negative exit status of mutate-check.sh says."""
+    try:
+        name = f' ({signal.Signals(-code).name})'
+    except ValueError:
+        name = ''
+    return f'mutate-check.sh was killed by signal {-code}{name}'
 
 
 def left_copy(output, file):
@@ -354,17 +394,94 @@ def copy_holds(copy, before):
         return 'unreadable'
 
 
-def run(args):
-    """Run mutate-check.sh, waiting for it however long it takes (a Ctrl-C
-    reaches it from the terminal and its trap restores the file)."""
-    process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+def mode_of(path):
+    """The permission bits of the file (unreadable: None)."""
     try:
-        output = process.stdout.read().decode('utf-8', errors='replace')
+        return stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        return None
+
+
+def drifted(path, entry, before_mode):
+    """What is not as before the entry although the bytes are, or None: the
+    file's mode (for a file git does not track, nothing else has it), and for
+    a clean entry, a change git still reports (the index). Calling the copy
+    mutate-check.sh left "not needed" hid both (issue #37)."""
+    found = []
+    mode = mode_of(path)
+    if None not in (before_mode, mode) and mode != before_mode:
+        found.append(f'its mode changed from {before_mode:o} to {mode:o}')
+    if not entry.get('allow_dirty'):
+        env = dict(os.environ, GIT_LITERAL_PATHSPECS='1')
+        for extra in ([], ['--cached']):
+            try:
+                status = subprocess.run(['git', 'diff', '--quiet', *extra, '--', entry['file']], env=env, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+            except OSError:
+                status = None
+            if status == 1:
+                found.append('git still reports it changed' + (' in the index' if extra else ''))
+                break
+    return '; '.join(found) or None
+
+
+def rescue(path, before):
+    """Where the bytes of the file before the entry were saved when they
+    could not be written back, or None. Outside the batch's temporary
+    directory, which goes when the batch ends: they were only in memory, and
+    for an allow_dirty entry they held the uncommitted changes (issue #12)."""
+    try:
+        directory = Path(tempfile.mkdtemp(prefix='mutate-batch-'))
+    except OSError:
+        return None
+    kept = directory / path.name
+    try:
+        kept.write_bytes(before)
+    except OSError:
+        try:
+            kept.unlink()
+        except OSError:
+            pass
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+        return None
+    return kept
+
+
+def run(args, signals, name):
+    """Run mutate-check.sh, waiting for it however long it takes (a Ctrl-C
+    reaches it from the terminal and its trap restores the file).
+
+    A signal that reached this script alone (a SIGTERM to its pid) leaves the
+    entry's tests running to their end, and nothing said how long that would
+    be (issue #12): still running 2 seconds after the signal, the entry is
+    named once, with how to stop it sooner. mutate-check.sh first: bash runs
+    its trap only once the tests it waits for end, and tests that end before
+    the signal reaches it would read as failed (CAUGHT). Said from here, never
+    from the handler (a write there could re-enter one in progress)."""
+    process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    started, told, output = time.monotonic(), False, b''
+    try:
+        while True:
+            try:
+                output = process.communicate(timeout=1)[0]
+                break
+            except subprocess.TimeoutExpired:
+                if told or signals.when is None or time.monotonic() - signals.when < 2:
+                    continue
+                told = True
+                say(f'{PROG}: "{name}" is still running (mutate-check.sh, pid {process.pid}, '
+                    f'for {int(time.monotonic() - started)}s); the batch waits until its tests end, then stops. '
+                    f'To stop it sooner: kill -TERM {process.pid} && pkill -TERM -P {process.pid} '
+                    '(mutate-check.sh, then its tests: its trap restores the file).', sys.stderr)
     finally:
         # Never leave it running: the file is compared once this returns.
-        process.stdout.close()
-        code = process.wait()
-    return code, output
+        if process.returncode is None:
+            process.stdout.close()
+            process.wait()
+    return process.returncode, output.decode('utf-8', errors='replace')
 
 
 def main(argv=None):
@@ -389,7 +506,7 @@ def main(argv=None):
         say(f'{PROG}: mutate-check.sh is not at {CHECK}', sys.stderr)
         return 2
 
-    results = []
+    results, written_back = [], False
     with Signals() as signals, tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         for entry in entries:
@@ -403,6 +520,7 @@ def main(argv=None):
                 results.append((entry['name'], 'ERROR', f'cannot read {entry["file"]}: {getattr(error, "strerror", None) or error}'))
                 say(f'{"ERROR":<11} {entry["name"]}: {results[-1][2]}')
                 continue
+            before_mode = mode_of(path)
             reason = None
             # Per entry: unset when the precheck refuses or run() raises, and
             # never a previous entry's lines or exit status.
@@ -410,7 +528,7 @@ def main(argv=None):
             try:
                 reason = precheck(entry, before.decode('utf-8', errors='replace'), dry_run)
                 if reason is None:
-                    code, output = run(command(entry, work, dry_run))
+                    code, output = run(command(entry, work, dry_run), signals, entry['name'])
                     if verbose:
                         say(f'--- {entry["name"]}\n{output.rstrip()}')
             except Exception as error:
@@ -438,8 +556,13 @@ def main(argv=None):
                 if line is not None:
                     say(line, sys.stderr)
                 held = copy_holds(copy, before) if line is not None else None
+                drift = drifted(path, entry, before_mode) if put_back and held in (None, 'same') else None
                 if put_back and line is None:
-                    outcome = 'wrote back the copy taken before it'
+                    outcome = 'wrote back the copy taken before it' + (
+                        f', but {drift}: see git status -- {entry["file"]}' if drift else '')
+                elif put_back and held == 'same' and drift:
+                    outcome = (f'wrote back the copy taken before it, but {drift}: see git status -- {entry["file"]} '
+                               'before deleting the pre-run copy mutate-check.sh left (named above; it holds the bytes written back)')
                 elif put_back and held == 'same':
                     outcome = ('wrote back the copy taken before it, so the pre-run copy mutate-check.sh left (named above) is not needed: '
                                f'delete its temporary directory {copy.parent.parent} (all of it, not only pre-run/)')
@@ -453,11 +576,22 @@ def main(argv=None):
                     outcome = ('wrote back the copy taken before it, but could not read the pre-run copy mutate-check.sh left (named above) '
                                'to compare it with what was written back: check it before deleting it')
                 else:
-                    outcome = 'COULD NOT WRITE IT BACK: ' + (
-                        'copy it back by hand from the pre-run copy mutate-check.sh left (named above)'
-                        if line is not None else 'recover it by hand')
-                say(f'{PROG}: {entry["file"]} was not as before "{entry["name"]}" after it ran; {outcome}. Stopping.', sys.stderr)
-                return 2
+                    kept = rescue(path, before)
+                    if kept is not None:
+                        outcome = (f'COULD NOT WRITE IT BACK: its bytes before the entry are kept at {kept}: copy them back by hand'
+                                   + (' (or from the pre-run copy mutate-check.sh left, named above)' if line is not None else ''))
+                    else:
+                        outcome = 'COULD NOT WRITE IT BACK: ' + (
+                            'copy it back by hand from the pre-run copy mutate-check.sh left (named above)'
+                            if line is not None else 'recover it by hand')
+                # The signal that killed mutate-check.sh, as an ERROR names it:
+                # here it went unsaid (issue #37).
+                killed = f' ({killed_by(code)})' if code is not None and code < 0 else ''
+                say(f'{PROG}: {entry["file"]} was not as before "{entry["name"]}" after it ran{killed}; {outcome}. Stopping.', sys.stderr)
+                # The counts of the entries so far still follow: stopping here
+                # used to drop them (issue #12).
+                written_back = True
+                break
             if code is not None and code not in (0, 1):
                 # The file is as before, yet mutate-check.sh ended without a
                 # verdict and may have left its copy: killed hard after its
@@ -468,7 +602,10 @@ def main(argv=None):
                 line, copy = left_copy(output, entry['file'])
                 if line is not None:
                     held = copy_holds(copy, before)
-                    if held == 'same':
+                    drift = drifted(path, entry, before_mode) if held == 'same' else None
+                    if drift:
+                        advice = f'it holds the same bytes as the file, but {drift}: see git status -- {entry["file"]} before deleting it'
+                    elif held == 'same':
                         advice = f'it is not needed: delete its temporary directory {copy.parent.parent} (all of it, not only pre-run/)'
                     elif held == 'other':
                         # Its restore copied it over the file, so something
@@ -490,7 +627,10 @@ def main(argv=None):
                 # above), but when only git still sees a change (a test changed
                 # its mode, or staged it), mutate-check.sh's RESTORE FAILED line
                 # says so: "the file is as before" alone hid it (issue #35).
-                failed = [line for line in output.splitlines() if line.startswith('mutate-check.sh: RESTORE FAILED')]
+                # That form only: another RESTORE FAILED line (the copy kept,
+                # or removed) speaks of a file whose bytes are not back, and
+                # replaced the right "the file is as before" (issue #37).
+                failed = [line for line in output.splitlines() if line.startswith(BYTES_BACK)]
                 why = f'interrupted; {failed[-1]}' if failed else 'interrupted (the file is as before)'
                 say(f'{"STOPPED":<11} {entry["name"]}: {why}')
                 break
@@ -510,6 +650,8 @@ def main(argv=None):
         say('not caught (a gap, or a guard another one already covers):')
         for name in missed:
             say(f'  {name}')
+    if written_back:
+        return 2
     if signals.received is not None:
         signals.announce()  # a signal during the last entry's line or later
         return signals.exit_code()
