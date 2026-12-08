@@ -562,6 +562,35 @@ for sig in TERM INT HUP; do
 	check "second $sig during the restore: exits 2, says it once, naming the kept copy" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && names_copy && kept_as_before && echo 0 || echo 1 )"
 	reset19
 done
+# A signal while cleanup runs on the EXIT trap (the run ended without one, the
+# restore failed): cleanup itself ignores it. The signal traps' own ignoring
+# does not cover this path; unguarded, the trap ran, returned from cleanup at
+# once and exited before the line naming the copy. The restore runs once, so
+# the signal comes from a cmp stand-in: the second cmp after the failed restore
+# is cleanup's (the first is the check just after the restore).
+REAL_CMP="$(command -v cmp)"
+for sig in TERM INT HUP; do
+	mkdir -p "$W/exitcmp-$sig"
+	sed "s|^echo \"cp: stand-in failure\"|touch \"$W/restore-failed\"; &|" "$W/badcp/cp" > "$W/exitcmp-$sig/cp"
+	cat > "$W/exitcmp-$sig/cmp" <<EOF
+#!/bin/sh
+if [ -e "$W/restore-failed" ]; then
+	n=\$(cat "$W/cmp-calls" 2>/dev/null || echo 0)
+	n=\$((n + 1))
+	echo "\$n" > "$W/cmp-calls"
+	[ "\$n" -eq 2 ] && kill -$sig \$PPID
+fi
+exec "$REAL_CMP" "\$@"
+EOF
+	cp "$W/mk19/mktemp" "$W/exitcmp-$sig/mktemp"
+	chmod +x "$W/exitcmp-$sig/cp" "$W/exitcmp-$sig/cmp" "$W/exitcmp-$sig/mktemp"
+	OUT="$(PATH="$W/exitcmp-$sig:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh \
+		--delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "$sig while cleanup runs on exit: exits 2, says it once, naming the kept copy" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && names_copy && kept_as_before && ! grep -q 'stopped by SIG' <<<"$OUT" && echo 0 || echo 1 )"
+	rm -f "$W/restore-failed" "$W/cmp-calls"
+	reset19
+done
 # A restore that works still leaves nothing behind, after a verdict or a refusal.
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
