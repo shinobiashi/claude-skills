@@ -277,13 +277,13 @@ run() {
 }
 calls() { cat "$LOG" 2>/dev/null; }
 rc_is() { [ "$RC" -eq "$1" ]; }
-has() { echo "$OUT" | grep -q -- "$1"; }
+has() { grep -q -- "$1" <<<"$OUT"; }
 hasnt() { ! has "$1"; }
-called() { calls | grep -q -- "$1"; }
+called() { grep -q -- "$1" <<<"$(calls)"; }
 not_called() { ! called "$1"; }
 call_count() { [ "$(calls | grep -c -- "$1")" -eq "$2" ]; }
 call_count_at_least() { [ "$(calls | grep -c -- "$1")" -ge "$2" ]; }
-polled() { echo "$OUT" | grep -q '^[0-9:]* copilot='; }
+polled() { grep -q '^[0-9:]* copilot=' <<<"$OUT"; }
 not_polled() { ! polled; }
 # $1 appears in the call log before $2 (both must appear).
 called_before() {
@@ -769,7 +769,7 @@ check "CI=not-waited" has "^CI=not-waited$"
 
 echo "== T defaults to now when --since is absent"
 FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=1 run 5 --copilot-only --timeout 5
-iso_t() { echo "$OUT" | grep -Eq '^T=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'; }
+iso_t() { grep -Eq '^T=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' <<<"$OUT"; }
 check "T printed in ISO 8601 UTC" iso_t
 
 # A real checkout for the head catch-up: branch feat/x with commits A and B,
