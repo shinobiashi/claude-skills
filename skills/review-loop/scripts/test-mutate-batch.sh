@@ -10,6 +10,9 @@ set -uo pipefail
 SCRIPT="${1:-$(cd "$(dirname "$0")" && pwd)/mutate-batch.py}"
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
+# The batch keeps a file's bytes in a temporary directory when it cannot write
+# them back (scenarios 17 and 26): here, inside the work directory.
+mkdir "$W/tmp" && export TMPDIR="$W/tmp"
 PASS=0
 FAIL=0
 
@@ -198,8 +201,8 @@ raise_from = int(os.environ.get('RAISE_FROM', '1'))
 calls = []
 
 
-def run_then_raise(args):
-    result = real_run(args)
+def run_then_raise(*args):
+    result = real_run(*args)
     calls.append(1)
     if len(calls) < raise_from:
         return result
@@ -292,6 +295,29 @@ def is_file(self, *args, **kwargs):
 
 
 pathlib.Path.is_file = is_file
+sys.exit(batch.main(sys.argv[2:]))
+EOF
+# Runs the batch (argv: the script, then its arguments) with tempfile.mkdtemp
+# failing for the directory the batch keeps a file's bytes in (prefix
+# mutate-batch-); its own temporary directory is made as usual.
+cat > mkdtemp-raises.py <<'EOF'
+import importlib.util
+import sys
+import tempfile
+
+spec = importlib.util.spec_from_file_location('mutate_batch', sys.argv[1])
+batch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(batch)
+real_mkdtemp = tempfile.mkdtemp
+
+
+def mkdtemp(*args, **kwargs):
+    if kwargs.get('prefix') == 'mutate-batch-':
+        raise PermissionError(13, 'Permission denied', 'mutate-batch-')
+    return real_mkdtemp(*args, **kwargs)
+
+
+tempfile.mkdtemp = mkdtemp
 sys.exit(batch.main(sys.argv[2:]))
 EOF
 chmod +x runner.sh runner-two.sh slow.sh leaky-check.sh stale-check.sh late-signal-check.sh argv-check.sh vanish-check.sh runner-crlf.sh runner-dash.sh
@@ -539,13 +565,25 @@ check "crash: exits 2, the next entry still runs" "$( [ "$STATUS" -eq 2 ] && has
 check "crash: the file is restored" "$(clean_tree && echo 0 || echo 1)"
 
 # ---- 17. the file cannot be written back after an entry: says so, stops
-reset
+#      after the counts of the entries so far (they were dropped, issue #12),
+#      and saves the bytes before the entry to a directory of their own
+#      (TMPDIR fixes where): they were only in memory, and went with the batch
+#      (issue #12). When even that fails (mkdtemp-raises.py), it says to
+#      recover the file by hand.
+reset; rm -rf "$W/tmp17"; mkdir "$W/tmp17"
 printf '{"file": "victim.php", "test_cmd": "./runner.sh", "mutations": [%s, %s]}\n' \
 	'{"name": "vanish", "replace": ["victim", "x"]}' '{"name": "after", "replace": ["victim", "y"]}' > vanish.json
-OUT="$(MUTATE_BATCH_CHECK="$PWD/vanish-check.sh" python3 -B "$SCRIPT" vanish.json 2>&1)"; STATUS=$?
+OUT="$(TMPDIR="$W/tmp17" MUTATE_BATCH_CHECK="$PWD/vanish-check.sh" python3 -B "$SCRIPT" vanish.json 2>&1)"; STATUS=$?
+RESCUED17="$(find "$W/tmp17" -path '*/mutate-batch-*/victim.php')"
 check "cannot write back: exits 2" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && echo 0 || echo 1 )"
-check "cannot write back: says so" "$(has 'victim.php was not as before "vanish" after it ran; COULD NOT WRITE IT BACK: recover it by hand. Stopping.' && echo 0 || echo 1)"
-check "cannot write back: stops there (no entry after it, no summary)" "$( [ "$(grep -c . vanish.txt)" -eq 1 ] && ! has ' entries: ' && echo 0 || echo 1 )"
+check "cannot write back: says so, naming where the bytes before it are kept" "$( [ -n "$RESCUED17" ] && has "victim.php was not as before \"vanish\" after it ran; COULD NOT WRITE IT BACK: its bytes before the entry are kept at $RESCUED17: copy them back by hand. Stopping." && echo 0 || echo 1)"
+check "cannot write back: the kept bytes are the file before the entry" "$( [ -n "$RESCUED17" ] && git show HEAD:victim.php | cmp -s - "$RESCUED17" && echo 0 || echo 1)"
+check "cannot write back: stops there (no entry after it), after the counts so far" "$( [ "$(grep -c . vanish.txt)" -eq 1 ] && has '0 of 2 entries: none run' && echo 0 || echo 1 )"
+[ -d victim.php ] && rmdir victim.php
+git checkout -q -- victim.php
+reset
+OUT="$(MUTATE_BATCH_CHECK="$PWD/vanish-check.sh" python3 -B mkdtemp-raises.py "$SCRIPT" vanish.json 2>&1)"; STATUS=$?
+check "cannot write back or keep the bytes: says to recover it by hand" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && has 'victim.php was not as before "vanish" after it ran; COULD NOT WRITE IT BACK: recover it by hand. Stopping.' && echo 0 || echo 1)"
 [ -d victim.php ] && rmdir victim.php
 git checkout -q -- victim.php
 
@@ -692,20 +730,25 @@ names_prerun() { # [FILE] [ENDING]: the pre-run line, once, naming the copy (all
 kept_line_first() { # the line comes before the batch's own, which says "(named above)"
 	awk '/^mutate-check\.sh: (RESTORE FAILED|the pre-run copy of)/ && !r { r = NR } /was not as before/ && !w { w = NR } END { exit !(r && w && r < w) }' <<<"$OUT"
 }
+# AFTER: what follows "after it ran" — the signal, when mutate-check.sh was
+# killed (it went unnamed when the batch wrote the file back, issue #37).
+AFTER=''
+KILL9=' (mutate-check.sh was killed by signal 9 (SIGKILL))'
 not_needed() { # NAME [FILE]: the batch wrote the file back and names the directory to delete
-	has "${2:-guard.php} was not as before \"$1\" after it ran; wrote back the copy taken before it, so the pre-run copy mutate-check.sh left (named above) is not needed: delete its temporary directory $W/work26 (all of it, not only pre-run/). Stopping."
+	has "${2:-guard.php} was not as before \"$1\" after it ran$AFTER; wrote back the copy taken before it, so the pre-run copy mutate-check.sh left (named above) is not needed: delete its temporary directory $W/work26 (all of it, not only pre-run/). Stopping."
 }
 copy_back() { # NAME: the batch could not write the file back and points to the copy
-	has "guard.php was not as before \"$1\" after it ran; COULD NOT WRITE IT BACK: copy it back by hand from the pre-run copy mutate-check.sh left (named above). Stopping."
+	has "guard.php was not as before \"$1\" after it ran$AFTER; COULD NOT WRITE IT BACK: its bytes before the entry are kept at " &&
+		has ": copy them back by hand (or from the pre-run copy mutate-check.sh left, named above). Stopping."
 }
 reset; cp guard.php "$W/before26"
 write kept.json "$COVERED" "$BLOCK"
 # stdout and stderr apart: the lines about the file go to stderr, and stdout
-# (the verdicts) stays empty, as the batch stops on the first entry.
+# holds only the counts (none run), as the batch stops on the first entry.
 OUT="$(PATH="$W/badcp26:$PATH" python3 -B "$SCRIPT" kept.json 2>"$W/err26")"; STATUS=$?
 STDOUT26="$OUT"; OUT="$(cat "$W/err26")"
 check "kept copy, written back: exits 2, mutate-check.sh kept its copy" "$( [ "$STATUS" -eq 2 ] && cmp -s "$W/before26" "$KEPT" && echo 0 || echo 1 )"
-check "kept copy, written back: prints the RESTORE FAILED line naming the copy on stderr, before its own" "$(names_kept && kept_line_first && [ -z "$STDOUT26" ] && echo 0 || echo 1)"
+check "kept copy, written back: prints the RESTORE FAILED line naming the copy on stderr, before its own" "$(names_kept && kept_line_first && [ "$STDOUT26" = '0 of 2 entries: none run' ] && echo 0 || echo 1)"
 check "kept copy, written back: says the copy is not needed, naming its directory" "$(not_needed capability && echo 0 || echo 1)"
 check "kept copy, written back: the file is as before, no entry after it runs" "$(clean_tree && [ "$(runs)" -eq 1 ] && echo 0 || echo 1)"
 reset26
@@ -737,12 +780,13 @@ reset26
 # only the line mutate-check.sh printed before anything ran names the copy.
 # Unshown (issue #33), a file the batch could not write back had only "recover
 # it by hand", and a written-back one left the directory behind unannounced.
+AFTER="$KILL9"
 reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
 printf '{"file": "guard.php", "test_cmd": "kill -KILL $PPID", "allow_dirty": true, "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > killed.json
 OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" killed.json 2>"$W/err26")"; STATUS=$?
 STDOUT26="$OUT"; OUT="$(cat "$W/err26")"
 check "killed, written back: exits 2, the file is as before with its uncommitted content" "$( [ "$STATUS" -eq 2 ] && cmp -s guard.php "$W/before26" && echo 0 || echo 1 )"
-check "killed, written back: prints the pre-run line naming the copy on stderr, before its own" "$(names_prerun && kept_line_first && [ -z "$STDOUT26" ] && echo 0 || echo 1)"
+check "killed, written back: prints the pre-run line naming the copy on stderr, before its own" "$(names_prerun && kept_line_first && [ "$STDOUT26" = '0 of 2 entries: none run' ] && echo 0 || echo 1)"
 check "killed, written back: says the copy is not needed, naming its directory" "$(not_needed capability && echo 0 || echo 1)"
 check "killed, written back: the copy holds the uncommitted content byte for byte" "$(cmp -s "$W/before26" "$KEPT" && echo 0 || echo 1)"
 reset26
@@ -760,7 +804,7 @@ reset26
 reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
 OUT="$(PATH="$W/mkrace26:$PATH" python3 -B "$SCRIPT" killed.json 2>&1)"; STATUS=$?
 check "changed meanwhile: written back, the copy holds what was saved meanwhile" "$( [ "$STATUS" -eq 2 ] && cmp -s guard.php "$W/before26" && grep -qF -e '// saved meanwhile' "$KEPT" && echo 0 || echo 1 )"
-check "changed meanwhile: says the copy holds other bytes, not that it is not needed" "$(names_prerun && has 'guard.php was not as before "capability" after it ran; wrote back the copy taken before it, but the pre-run copy mutate-check.sh left (named above) holds other bytes (the file changed as the entry started?): compare the two before deleting that copy. Stopping.' && ! has 'is not needed' && echo 0 || echo 1)"
+check "changed meanwhile: says the copy holds other bytes, not that it is not needed" "$(names_prerun && has "guard.php was not as before \"capability\" after it ran$KILL9; wrote back the copy taken before it, but the pre-run copy mutate-check.sh left (named above) holds other bytes (the file changed as the entry started?): compare the two before deleting that copy. Stopping." && ! has 'is not needed' && echo 0 || echo 1)"
 reset26
 # A file in a subdirectory: mutate-check.sh names it by its path, the copy by
 # its base name. Every other scenario uses a file at the top, where the two are
@@ -781,7 +825,7 @@ reset26
 reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
 OUT="$(PATH="$W/mk26:$PATH" python3 -B isfile-raises.py "$SCRIPT" killed.json 2>&1)"; STATUS=$?
 check "copy not checkable: exits 2 without a traceback, the file written back" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && cmp -s guard.php "$W/before26" && echo 0 || echo 1 )"
-check "copy not checkable: no line about the copy, the plain message" "$(! has 'mutate-check.sh: the pre-run copy of' && has 'guard.php was not as before "capability" after it ran; wrote back the copy taken before it. Stopping.' && echo 0 || echo 1)"
+check "copy not checkable: no line about the copy, the plain message" "$(! has 'mutate-check.sh: the pre-run copy of' && has "guard.php was not as before \"capability\" after it ran$KILL9; wrote back the copy taken before it. Stopping." && echo 0 || echo 1)"
 reset26
 
 # ---- 27. an entry's comparison reads its own output only: when run() raises
@@ -800,7 +844,7 @@ check "earlier line: not printed for the second entry, which is written back pla
 reset; cp guard.php "$W/before26"
 printf '{"file": "guard.php", "test_cmd": "kill -KILL $PPID", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > killed-clean.json
 OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" killed-clean.json 2>&1)"; STATUS=$?
-check "killed, clean file: exits 2, the file written back, the batch stopped" "$( [ "$STATUS" -eq 2 ] && clean_tree && ! has ' entries: ' && echo 0 || echo 1 )"
+check "killed, clean file: exits 2, the file written back, the batch stopped after the counts" "$( [ "$STATUS" -eq 2 ] && clean_tree && has '0 of 2 entries: none run' && echo 0 || echo 1 )"
 check "killed, clean file: prints the clean form of the pre-run line, says the copy is not needed" "$(names_prerun guard.php "$CLEAN_END" && kept_line_first && not_needed capability && echo 0 || echo 1)"
 reset26
 # The line naming the copy is no reason: mutate-check.sh prints it before
@@ -815,6 +859,16 @@ OUT="$(batch term-alone.json)"; STATUS=$?
 ERRORS28="$(grep '^ERROR ' <<<"$OUT")"
 check "TERM to mutate-check.sh alone: an ERROR for each, the file restored" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       term clean: ' && has 'ERROR       term dirty: ' && clean_tree && echo 0 || echo 1 )"
 check "TERM to mutate-check.sh alone: the pre-run line is not the reason" "$( [ -n "$ERRORS28" ] && ! grep -q 'pre-run copy' <<<"$ERRORS28" && echo 0 || echo 1 )"
+# The reason is mutate-check.sh's line saying it was stopped (issue #37: it was
+# "--- running: ... ---", the last line it had printed).
+check "TERM to mutate-check.sh alone: the reason is its stop line" "$(has 'ERROR       term clean: mutate-check.sh: stopped by SIGTERM; nothing was concluded.' && has 'ERROR       term dirty: mutate-check.sh: stopped by SIGTERM; nothing was concluded.' && echo 0 || echo 1 )"
+# The test changed the mode before the signal: the RESTORE FAILED line that
+# comes after the stop line stays the reason.
+printf '{"file": "guard.php", "test_cmd": "chmod 755 guard.php; kill -TERM $PPID; exit 1", "mutations": [%s]}\n' \
+	'{"name": "term mode", "replace": ["current_user_can", "x"]}' > term-mode.json
+OUT="$(batch term-mode.json)"; STATUS=$?
+check "TERM to mutate-check.sh alone, the mode changed: the reason is the RESTORE FAILED line" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       term mode: mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back' && echo 0 || echo 1 )"
+chmod 644 guard.php
 
 # ---- 29. killed hard after its restore and before its cleanup: the file is as
 #      before, so the batch had nothing to write back, and it said nothing of
@@ -886,7 +940,7 @@ reset26
 # the test): it used to say the copy holds other bytes.
 reset; echo "// uncommitted" >> guard.php; cp guard.php "$W/before26"
 OUT="$(PATH="$W/mk26:$PATH" python3 -B readbytes-raises.py "$SCRIPT" killed.json 2>&1)"; STATUS=$?
-check "killed, written back, the copy unreadable: says it could not be read, not that it holds other bytes" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && cmp -s guard.php "$W/before26" && names_prerun && has 'guard.php was not as before "capability" after it ran; wrote back the copy taken before it, but could not read the pre-run copy mutate-check.sh left (named above) to compare it with what was written back: check it before deleting it. Stopping.' && ! has 'holds other bytes' && echo 0 || echo 1 )"
+check "killed, written back, the copy unreadable: says it could not be read, not that it holds other bytes" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && cmp -s guard.php "$W/before26" && names_prerun && has "guard.php was not as before \"capability\" after it ran$KILL9; wrote back the copy taken before it, but could not read the pre-run copy mutate-check.sh left (named above) to compare it with what was written back: check it before deleting it. Stopping." && ! has 'holds other bytes' && echo 0 || echo 1 )"
 reset26
 
 # ---- 30. a Ctrl-C to the process group while the test has changed the file's
@@ -931,6 +985,236 @@ check "verbose, killed: exits 2, the pre-run line once on stderr" "$( [ "$STATUS
 OUT="$STDOUT31"
 check "verbose, killed: and once on stdout, in mutate-check.sh's output" "$(names_prerun && has '--- capability' && echo 0 || echo 1 )"
 reset26
+
+# ---- 32. a STOPPED entry adds mutate-check.sh's RESTORE FAILED line only when
+#      it says the bytes are back (issue #37). A line saying the file still
+#      differs, with the file as before (the test removed the copy and put the
+#      file back itself), replaced the right "the file is as before". A stand-in
+#      prints that line, then a Ctrl-C reaches the batch alone.
+cat > restore-failed-check.sh <<'EOF'
+#!/usr/bin/env bash
+echo "mutate-check.sh: RESTORE FAILED — guard.php still differs from its state before the run; the copy taken before it is kept at /nonexistent-mutate-batch-test/pre-run/guard.php: copy it back by hand."
+kill -INT "$PPID"
+exit 2
+EOF
+chmod +x restore-failed-check.sh
+reset; write stopped-differs.json "$COVERED" "$BLOCK"
+OUT="$(MUTATE_BATCH_CHECK="$PWD/restore-failed-check.sh" python3 -B "$SCRIPT" stopped-differs.json 2>&1)"; STATUS=$?
+check "STOPPED, a RESTORE FAILED line of another form: the file is as before, the line not added" "$( [ "$STATUS" -eq 130 ] && has 'STOPPED     capability: interrupted (the file is as before)' && ! has 'interrupted; mutate-check.sh' && clean_tree && echo 0 || echo 1 )"
+
+# ---- 33. what the bytes do not show (issue #37): before calling mutate-check.sh's
+#      copy not needed, the batch checks the file's mode against its mode before
+#      the entry, and for a clean entry what git still reports. killcp kills
+#      mutate-check.sh right after its restore, which copies the bytes back
+#      and leaves the mode the test set; mk26 lets the test's kill come first.
+reset; chmod 644 guard.php
+printf '{"file": "guard.php", "test_cmd": "chmod 755 guard.php; exit 1", "mutations": [%s]}\n' "$COVERED" > drift-mode.json
+OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" drift-mode.json 2>&1)"; STATUS=$?
+check "killed after its restore, the mode changed: says so, not that the copy is not needed" "$( [ "$STATUS" -eq 2 ] && as_before capability 'it holds the same bytes as the file, but its mode changed from 644 to 755; git still reports it changed: see git status -- guard.php before deleting it' && ! has 'not needed' && echo 0 || echo 1 )"
+reset26
+reset
+printf '{"file": "guard.php", "test_cmd": "git add guard.php; exit 1", "mutations": [%s]}\n' "$COVERED" > drift-index.json
+OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" drift-index.json 2>&1)"; STATUS=$?
+check "killed after its restore, the mutation staged: says git still reports it, not that the copy is not needed" "$( [ "$STATUS" -eq 2 ] && as_before capability 'it holds the same bytes as the file, but git still reports it changed: see git status -- guard.php before deleting it' && ! has 'not needed' && echo 0 || echo 1 )"
+git reset -q -- guard.php
+reset26
+# Removed from the index alone: the work tree matches it (the file is now
+# untracked), and only `git diff --cached` sees the change.
+reset
+printf '{"file": "guard.php", "test_cmd": "git rm -q --cached guard.php; exit 1", "mutations": [%s]}\n' "$COVERED" > drift-cached.json
+OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" drift-cached.json 2>&1)"; STATUS=$?
+check "killed after its restore, removed from the index: says git reports it in the index, not that the copy is not needed" "$( [ "$STATUS" -eq 2 ] && as_before capability 'it holds the same bytes as the file, but git still reports it changed in the index: see git status -- guard.php before deleting it' && ! has 'not needed' && echo 0 || echo 1 )"
+git reset -q -- guard.php
+reset26
+# A file git does not track (allow_dirty): only its mode before the entry
+# tells, and git has nothing to say.
+reset; printf '%s\n' '<?php' "echo 'current_user_can';" > loose.php; chmod 644 loose.php
+printf '{"file": "loose.php", "test_cmd": "chmod 755 loose.php; exit 1", "allow_dirty": true, "mutations": [%s]}\n' \
+	'{"name": "loose", "replace": ["current_user_can", "x"]}' > drift-loose.json
+OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" drift-loose.json 2>&1)"; STATUS=$?
+check "killed after its restore, a file git does not track: names the mode change" "$( [ "$STATUS" -eq 2 ] && has 'loose.php is as before "loose", but mutate-check.sh ended without removing its pre-run copy (named above); it holds the same bytes as the file, but its mode changed from 644 to 755: see git status -- loose.php before deleting it.' && echo 0 || echo 1 )"
+rm -f loose.php
+reset26
+# The git check reads the name literally: as a pathspec, "[ab].php" would also
+# match a.php, which has uncommitted changes of its own.
+reset; printf '%s\n' '<?php' "echo 'current_user_can';" > '[ab].php'; printf '%s\n' '<?php' > a.php
+git add -- '[ab].php' a.php && git commit -q -m glob-names && echo '// uncommitted' >> a.php
+printf '{"file": "[ab].php", "test_cmd": "exit 1", "mutations": [%s]}\n' '{"name": "glob", "replace": ["current_user_can", "x"]}' > drift-glob.json
+OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" drift-glob.json 2>&1)"; STATUS=$?
+check "killed after its restore, a name with glob characters: git is asked about that file alone" "$( [ "$STATUS" -eq 2 ] && has '[ab].php is as before "glob", but mutate-check.sh ended without removing its pre-run copy (named above); it is not needed: delete its temporary directory' && echo 0 || echo 1 )"
+git checkout -q -- a.php
+reset26
+# Killed during the test: the batch writes the bytes back, and the mode stays.
+reset; chmod 644 guard.php
+printf '{"file": "guard.php", "test_cmd": "chmod 755 guard.php; kill -KILL $PPID", "mutations": [%s]}\n' "$COVERED" > drift-killed.json
+OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" drift-killed.json 2>&1)"; STATUS=$?
+check "killed, written back, the mode changed: says so, not that the copy is not needed" "$( [ "$STATUS" -eq 2 ] && has "guard.php was not as before \"capability\" after it ran$KILL9; wrote back the copy taken before it, but its mode changed from 644 to 755; git still reports it changed: see git status -- guard.php before deleting the pre-run copy mutate-check.sh left (named above; it holds the bytes written back). Stopping." && ! has 'not needed' && echo 0 || echo 1 )"
+reset26
+
+# ---- 34. no "test_cmd" but $MUTATE_CHECK_TEST_CMD set: mutate-check.sh takes it
+#      (issue #12: the batch refused the entry with no "test_cmd")
+reset
+OUT="$(MUTATE_CHECK_TEST_CMD=./runner.sh python3 -B "$SCRIPT" notest.json 2>&1)"; STATUS=$?
+check "MUTATE_CHECK_TEST_CMD: an entry without test_cmd runs with it" "$( [ "$STATUS" -eq 0 ] && has 'CAUGHT      capability' && [ "$(runs)" -eq 1 ] && clean_tree && echo 0 || echo 1 )"
+
+# ---- 35. SIGHUP to the process group (a closed terminal): the batch waits for
+#      mutate-check.sh to restore the file, then stops with 129. It used to end
+#      at once, with 129 and nothing said (issue #12).
+reset
+python3 -c 'import os, sys; os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' \
+	python3 -B "$SCRIPT" slow.json > hup.out 2>&1 &
+PID=$!
+for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
+if [ -f started.txt ]; then
+	kill -HUP -- "-$PID" 2>/dev/null
+	wait "$PID"; STATUS=$?
+	OUT="$(cat hup.out)"
+	check "sighup: exits 129, says it stopped the running entry" "$( [ "$STATUS" -eq 129 ] && has 'STOPPED     capability: interrupted (the file is as before)' && has 'mutate-batch.py: interrupted; no further entry starts.' && echo 0 || echo 1 )"
+	check "sighup: the file is restored, the next entry does not start" "$(clean_tree && [ "$(grep -c . started.txt)" -eq 1 ] && echo 0 || echo 1 )"
+else
+	kill -KILL -- "-$PID" 2>/dev/null
+	bad "sighup: the slow entry did not start"
+fi
+# Started under nohup (SIGHUP ignored): the batch leaves it ignored, so
+# closing the terminal stops neither it nor mutate-check.sh and its tests.
+# A handler set over it stopped the batch with 129.
+reset
+printf '{"file": "guard.php", "test_cmd": "echo started >> started.txt; sleep 1; exit 1", "mutations": [%s, %s]}\n' \
+	'{"name": "capability", "replace": ["current_user_can", "__return_true"]}' "$BLOCK" > nohup.json
+python3 -c 'import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_IGN); os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' \
+	python3 -B "$SCRIPT" nohup.json > nohup.out 2>&1 &
+PID=$!
+for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
+if [ -f started.txt ]; then
+	kill -HUP -- "-$PID" 2>/dev/null
+	wait "$PID"; STATUS=$?
+	OUT="$(cat nohup.out)"
+	check "sighup under nohup: ignored, every entry runs to its verdict" "$( [ "$STATUS" -eq 0 ] && has '2 of 2 entries: 2 CAUGHT' && ! has 'STOPPED' && [ "$(grep -c . started.txt)" -eq 2 ] && clean_tree && echo 0 || echo 1 )"
+else
+	kill -KILL -- "-$PID" 2>/dev/null
+	bad "sighup under nohup: the entry did not start"
+fi
+
+# ---- 36. SIGTERM to the batch alone while a slow entry runs: still running 2
+#      seconds later, the entry is named on stderr with how to stop it sooner
+#      (issue #12: nothing said how long the batch would wait). Doing what it
+#      says stops the entry: STOPPED, the file restored, exit 143.
+reset
+python3 -c 'import os, sys; os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' \
+	python3 -B "$SCRIPT" slow.json > wait.out 2>&1 &
+PID=$!
+for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
+if [ -f started.txt ]; then
+	kill -TERM "$PID"
+	CHILD36=""
+	for _ in $(seq 1 60); do
+		CHILD36="$(sed -n 's/^mutate-batch\.py: "capability" is still running (mutate-check\.sh, pid \([0-9]*\), for [0-9]*s); .*/\1/p' wait.out)"
+		[ -n "$CHILD36" ] && break
+		sleep 0.1
+	done
+	if [ -n "$CHILD36" ]; then
+		OUT="$(cat wait.out)"
+		check "sigterm alone, slow entry: names it and how to stop it sooner" "$(has "the batch waits until its tests end, then stops. To stop it sooner: kill -TERM $CHILD36 && pkill -TERM -P $CHILD36 (mutate-check.sh, then its tests: its trap restores the file)." && echo 0 || echo 1 )"
+		kill -TERM "$CHILD36" && pkill -TERM -P "$CHILD36"
+		wait "$PID"; STATUS=$?
+		OUT="$(cat wait.out)"
+		check "sigterm alone, slow entry: doing so stops it, STOPPED, the file restored, exit 143" "$( [ "$STATUS" -eq 143 ] && has 'STOPPED     capability: interrupted (the file is as before)' && clean_tree && [ "$(grep -c . started.txt)" -eq 1 ] && echo 0 || echo 1 )"
+	else
+		kill -KILL -- "-$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+		bad "sigterm alone, slow entry: names it and how to stop it sooner"
+		git checkout -q -- guard.php
+	fi
+else
+	kill -KILL -- "-$PID" 2>/dev/null
+	bad "sigterm alone, slow entry: the slow entry did not start"
+fi
+
+# ---- 37. names: one line each, and no two alike (issue #12: a line break split
+#      the one line per entry, and two entries of one name could not be told
+#      apart). A name made from OLD counts too.
+reset
+write dup.json "$COVERED" '{"name": "capability", "replace": ["'"'"'secret'"'"'", "x"]}'
+check "wrong file: a name used twice exits 2" "$(wrong dup.json 'mutation 2: the name "capability" is also the name of mutation 1' && echo 0 || echo 1)"
+write dup-made.json '{"replace": ["current_user_can", "x"]}' '{"name": "#1 current_user_can", "replace": ["'"'"'secret'"'"'", "x"]}'
+check "wrong file: a name that is another entry's made-up name exits 2" "$(wrong dup-made.json 'mutation 2: the name "#1 current_user_can" is also the name of mutation 1' && echo 0 || echo 1)"
+write newline.json '{"name": "two\nlines", "replace": ["current_user_can", "x"]}'
+check "wrong file: a name with a line break exits 2" "$(wrong newline.json 'mutation 1: "name" is one line' && echo 0 || echo 1)"
+check "wrong file: none of the names ran a test" "$( [ "$(runs)" -eq 0 ] && echo 0 || echo 1 )"
+
+# ---- 38. the usage (issue #12: untested): --help, a name made from a long OLD,
+#      no mutate-check.sh, and two mutations files
+OUT="$(batch --help)"; STATUS=$?
+check "help: prints the docstring, exits 0" "$( [ "$STATUS" -eq 0 ] && has 'mutate-batch.py — run mutate-check.sh over a list of mutations.' && has 'Exit status:' && echo 0 || echo 1 )"
+reset
+printf '{"file": "guard.php", "mutations": [%s]}\n' '{"replace": ["\treturn array_filter( $ids, '"'"'current_user_can'"'"' );\n}\nfunction hidden() {\n", "x"]}' > long.json
+OUT="$(batch long.json --dry-run)"; STATUS=$?
+check "a name made from a long OLD: 50 characters of it, then ..." "$( [ "$STATUS" -eq 0 ] && has "APPLIES     #1 return array_filter( \$ids, 'current_user_can' ); }..." && echo 0 || echo 1 )"
+OUT="$(MUTATE_BATCH_CHECK="$W/no-such-dir/mutate-check.sh" python3 -B "$SCRIPT" long.json 2>&1)"; STATUS=$?
+check "no mutate-check.sh: exits 2, says where it looked" "$( [ "$STATUS" -eq 2 ] && has "mutate-batch.py: mutate-check.sh is not at $W/no-such-dir/mutate-check.sh" && ! has ' entries: ' && echo 0 || echo 1 )"
+OUT="$(batch long.json long.json)"; STATUS=$?
+check "two mutations files: the usage, exits 2" "$( [ "$STATUS" -eq 2 ] && has 'mutate-batch.py: usage: mutate-batch.py <mutations.json> [--dry-run] [--verbose]' && ! has ' entries: ' && echo 0 || echo 1 )"
+
+# ---- 39. run() waits for mutate-check.sh even when reading its output fails
+#      (issue #12: untested): communicate-raises.py makes the first read raise
+#      while the stand-in still holds the file mutated (it puts it back a
+#      second later). Compared before it ended, the file would be written back
+#      and the batch stopped; waited for, it is as before, the entry an ERROR,
+#      and the next one runs.
+cat > slow-restore-check.sh <<'EOF'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--file) file="$2"; shift ;;
+	esac
+	shift
+done
+cp "$file" slow-restore.bak
+echo "// mutated" >> "$file"
+sleep 1
+cp slow-restore.bak "$file" && rm -f slow-restore.bak
+exit 0
+EOF
+chmod +x slow-restore-check.sh
+cat > communicate-raises.py <<'EOF'
+import importlib.util
+import subprocess
+import sys
+
+spec = importlib.util.spec_from_file_location('mutate_batch', sys.argv[1])
+batch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(batch)
+real_communicate = subprocess.Popen.communicate
+calls = []
+
+
+def communicate(self, *args, **kwargs):
+    calls.append(1)
+    if len(calls) == 1:
+        raise RuntimeError('reading failed')
+    return real_communicate(self, *args, **kwargs)
+
+
+subprocess.Popen.communicate = communicate
+sys.exit(batch.main(sys.argv[2:]))
+EOF
+reset; write wait-child.json "$COVERED" "$BLOCK"
+OUT="$(MUTATE_BATCH_CHECK="$PWD/slow-restore-check.sh" python3 -B communicate-raises.py "$SCRIPT" wait-child.json 2>&1)"; STATUS=$?
+check "reading fails: waits for the child, an ERROR, nothing written back" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       capability: mutate-batch.py failed on it: RuntimeError: reading failed' && ! has 'was not as before' && echo 0 || echo 1 )"
+check "reading fails: the next entry runs, the file as before" "$(has 'CAUGHT      empty block' && clean_tree && [ ! -e slow-restore.bak ] && echo 0 || echo 1 )"
+
+# ---- 40. a file with lone CR line ends (classic Mac): an OLD written with \n is
+#      found in it (as_read reads a lone \r as \n, issue #12: untested), and the
+#      file keeps its CR line ends while the tests run.
+reset
+printf '<?php\rfunction early( $a ) {\r\tif ( $a ) {\r\t\treturn;\r\t}\r\techo $a;\r}\r' > cr.php
+git add cr.php && git commit -q -m cr
+cp cr.php "$W/cr.orig"
+printf '<?php\rfunction early( $a ) {\r\techo $a;\r}\r' > "$W/cr.expected"
+printf '{"file": "cr.php", "test_cmd": "cp cr.php %s; exit 1", "mutations": [%s]}\n' "'$W/cr-during'" \
+	'{"name": "cr early return", "replace": ["\tif ( $a ) {\n\t\treturn;\n\t}\n", ""]}' > cr.json
+OUT="$(batch cr.json)"; STATUS=$?
+check "lone CR: an OLD written with \\n applies" "$( [ "$STATUS" -eq 0 ] && has 'CAUGHT      cr early return' && echo 0 || echo 1 )"
+check "lone CR: the file keeps CR line ends while the tests run, restored byte for byte" "$(cmp -s "$W/cr-during" "$W/cr.expected" && cmp -s cr.php "$W/cr.orig" && echo 0 || echo 1 )"
 
 echo
 echo "passed: $PASS, failed: $FAIL"

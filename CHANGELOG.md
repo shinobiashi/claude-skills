@@ -458,6 +458,29 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `review-loop`: `mutate-check.sh`・`mutate-batch.py` の残り（issue #37 の 8 件、issue #12 の 13 件。PR #8・#36 のレビューで直さなかった指摘）。
+  `mutate-check.sh` は、ファイルを元の改行のまま読み書きする。照合は、今までどおり改行を `\n` にそろえて行う。
+  CRLF のファイルが変異の間 LF になっていた。どの行にも当たらない `--delete-matching` も書き直していたので、no-op の拒否が効かず NOT CAUGHT と出ていた。
+  UTF-8 でないファイルと、Python で読めない正規表現は、トレースバックの代わりに 1 行の理由で止まる。
+  シグナル（INT・TERM・HUP）で止まったときは、復元の前に `stopped by SIG…` の行を出す（`mutate-batch.py` は `--- running: … ---` を ERROR の理由にしていた）。
+  テストが控えを消していたときは、もう無い控えを「kept at」と案内せず、ファイルが git の版に戻っているかで言い分ける。
+  git が追跡していないファイルは `--allow-dirty` なしでは断る（控えとだけ比べて「working tree clean」と出していた）。
+  復元の確認で index も見る（テストが `git rm --cached` すると、ステージした削除を残したまま「working tree clean」と判定を出していた）。`--replace` の OLD も `--replace-file` と同じく改行をそろえて照合する。
+  git のコマンドは、どれもファイル名を文字どおりに読む（関数で包む。issue の案の export では、テストのコマンドの git の glob まで変わる）。
+  `mutate-batch.py` の変更:
+  - STOPPED に添える RESTORE FAILED の行を「bytes … are back」の形に限る
+  - 強制終了の後に控えを「not needed」と言う前に、mode（件の前に取っておく）と git の報告を確かめる
+  - 書き戻しの行に、`mutate-check.sh` を殺したシグナルの名前を出す
+  - 書き戻しで止まるときも、それまでの件の集計を出す。書き戻せなかったときは、件の前のバイト列を一時ディレクトリに残して名指す
+  - `MUTATE_CHECK_TEST_CMD` があれば `test_cmd` の無い件も走らせる
+  - SIGHUP も Ctrl-C と同じく待つ（何も言わずに 129 で終わっていた）。`nohup` で無視されている SIGHUP は無視のまま
+  - こちらにだけ届いたシグナルから 2 秒たっても件が走っていれば、早く止める方法を出す（`kill -TERM <pid> && pkill -TERM -P <pid>`。bash は待っているテストが終わるまで trap を走らせないので、両方に送る）
+  - 1 行でない名前と、重複した名前を断る
+
+  シナリオテスト: `test-mutate-check.sh` に 24 件、`test-mutate-batch.sh` に 29 件を足した。
+  - `--help`・usage・名前の切り詰め・`run()` が子を待つこと・単独の `\r` のテストも足した
+  - 書き戻しで止まるときに「集計が出ない」ことを固定していた確認は、反転させた
+
 - `dev-cycle`: `request-gate-review.sh` とテストの残り（issue #21。PR #17 のレビューの 7 件）。
   テストの `cmd | grep -q`（pipefail の下では、grep が最初の一致で閉じたパイプへの SIGPIPE で一致を不一致と読む。bash 5.3 で 2000 回中 2 回）を here-string に替えた（`test-request-gate-review.sh` の `has`・`called`・`polled`・`iso_t` と、`test-gate-round.sh` の同じ形）。
   今の版と旧版（`2c55e8f^1`・`50beb5b^`）に当て、`ok`・`FAIL` の一覧が前後で同じことを確かめた。

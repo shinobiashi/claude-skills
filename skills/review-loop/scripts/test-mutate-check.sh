@@ -2,6 +2,8 @@
 # Scenario tests for mutate-check.sh using a throwaway git repo and a fake
 # test runner (no network, no real test suite).
 # Usage: bash test-mutate-check.sh [path/to/mutate-check.sh]
+# The PHP fixtures hold a literal $ids / $a, not a shell variable.
+# shellcheck disable=SC2016
 set -uo pipefail
 
 SCRIPT="${1:-$(cd "$(dirname "$0")" && pwd)/mutate-check.sh}"
@@ -549,7 +551,7 @@ reset19
 # A second signal while the restore runs (Ctrl-C pressed twice is INT): the
 # restoring cp sends it and fails. Unguarded, bash 5 ran the trap again, which
 # returned at once and exited before the first cleanup had said where the copy is.
-for sig in TERM INT; do
+for sig in TERM INT HUP; do
 	mkdir -p "$W/sigcp-$sig"
 	sed "s/^echo \"cp: stand-in failure\"/kill -$sig \$PPID; &/" "$W/badcp/cp" > "$W/sigcp-$sig/cp"
 	cp "$W/mk19/mktemp" "$W/sigcp-$sig/mktemp"
@@ -560,6 +562,43 @@ for sig in TERM INT; do
 	check "second $sig during the restore: exits 2, says it once, naming the kept copy" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && names_copy && kept_as_before && echo 0 || echo 1 )"
 	reset19
 done
+# A signal while cleanup runs on the EXIT trap (the run ended without one, the
+# restore failed): cleanup itself ignores it. The signal traps' own ignoring
+# does not cover this path; unguarded, the trap ran, returned from cleanup at
+# once and exited before the line naming the copy. The restore runs once, so
+# the signal comes from a cmp stand-in: the second cmp after the failed restore
+# is cleanup's (the first is the check just after the restore).
+REAL_CMP="$(command -v cmp)"
+for sig in TERM INT HUP; do
+	mkdir -p "$W/exitcmp-$sig"
+	sed "s|^echo \"cp: stand-in failure\"|touch \"$W/restore-failed\"; &|" "$W/badcp/cp" > "$W/exitcmp-$sig/cp"
+	cat > "$W/exitcmp-$sig/cmp" <<EOF
+#!/bin/sh
+if [ -e "$W/restore-failed" ]; then
+	n=\$(cat "$W/cmp-calls" 2>/dev/null || echo 0)
+	n=\$((n + 1))
+	echo "\$n" > "$W/cmp-calls"
+	[ "\$n" -eq 2 ] && kill -$sig \$PPID
+fi
+exec "$REAL_CMP" "\$@"
+EOF
+	cp "$W/mk19/mktemp" "$W/exitcmp-$sig/mktemp"
+	chmod +x "$W/exitcmp-$sig/cp" "$W/exitcmp-$sig/cmp" "$W/exitcmp-$sig/mktemp"
+	OUT="$(PATH="$W/exitcmp-$sig:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh \
+		--delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "$sig while cleanup runs on exit: exits 2, says it once, naming the kept copy" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && names_copy && kept_as_before && ! grep -q 'stopped by SIG' <<<"$OUT" && echo 0 || echo 1 )"
+	rm -f "$W/restore-failed" "$W/cmp-calls"
+	reset19
+done
+# Removed from the index by the test: the work tree matches the index (the
+# file is untracked now), so only `git diff --cached` sees the staged removal.
+# It used to say "working tree clean" and give the verdict.
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'git rm -q --cached guard.php; exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "removed from the index by the test: exits 2, says the bytes are back but git reports a change, no verdict" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' <<<"$OUT" && ! grep -q 'CAUGHT' <<<"$OUT" && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
+git reset -q -- guard.php
+reset19
 # A restore that works still leaves nothing behind, after a verdict or a refusal.
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
@@ -648,27 +687,145 @@ STATUS=$?
 check "pre-run line, --allow-dirty --quiet: still printed, as the only way back" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" && echo 0 || echo 1 )"
 reset19
 # A file git does not track passes the clean check (git diff does not see it),
-# but git has no version of it: the copy is the only way back, even with
-# --quiet. Saying "git has it too" invited deleting the only copy.
+# but git has no version of it: it is refused without --allow-dirty (issue #37:
+# it was checked against the copy alone and called "working tree clean"). With
+# --allow-dirty the copy is the only way back, even with --quiet.
 printf 'keep current_user_can\n' > loose.php
-OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file loose.php --quiet --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file loose.php --test-cmd 'echo ran > ran21.txt; exit 1' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "pre-run line, a file git does not track: the only way back, even with --quiet" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" loose.php && echo 0 || echo 1 )"
+check "a file git does not track: refused without --allow-dirty, before anything runs" "$( [ "$STATUS" -eq 2 ] && grep -qF -e 'mutate-check.sh: loose.php is not tracked by git, so git can neither verify the restore nor bring it back; pass --allow-dirty' <<<"$OUT" && [ ! -e ran21.txt ] && [ "$(cat loose.php)" = 'keep current_user_can' ] && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
+rm -f ran21.txt
 reset19
-# Without --quiet too: there the clean wording would be printed instead.
-OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file loose.php --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file loose.php --quiet --allow-dirty --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "pre-run line, a file git does not track: the only way back, not that git has it" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" loose.php && ! grep -q 'git has it too' <<<"$OUT" && echo 0 || echo 1 )"
+check "a file git does not track, --allow-dirty --quiet: the pre-run line, as the only way back" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" loose.php && echo 0 || echo 1 )"
+reset19
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file loose.php --allow-dirty --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "a file git does not track, --allow-dirty: the only way back, restored byte for byte" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" loose.php && ! grep -q 'git has it too' <<<"$OUT" && grep -qF -e 'byte-identical to its state before the run' <<<"$OUT" && [ "$(cat loose.php)" = 'keep current_user_can' ] && echo 0 || echo 1 )"
 rm -f loose.php
 reset19
-# The name is read literally: as a pathspec, "[gu]uard.php" matches the
-# tracked guard.php, and the untracked file got the clean wording.
+# The name is read literally: read as a pathspec, "[gu]uard.php" would match the
+# tracked guard.php, and the untracked file would pass as tracked and clean.
 printf 'keep current_user_can\n' > '[gu]uard.php'
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file '[gu]uard.php' --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "pre-run line, an untracked name that globs a tracked file: the only way back" "$( [ "$STATUS" -eq 0 ] && prerun_line "$DIRTY_END" '[gu]uard.php' && ! grep -q 'git has it too' <<<"$OUT" && echo 0 || echo 1 )"
+check "an untracked name that globs a tracked file: refused as not tracked" "$( [ "$STATUS" -eq 2 ] && grep -qF -e 'mutate-check.sh: [gu]uard.php is not tracked by git' <<<"$OUT" && [ "$(cat '[gu]uard.php')" = 'keep current_user_can' ] && echo 0 || echo 1 )"
 rm -f '[gu]uard.php'
 reset19
+
+# ---- 22. a CRLF file keeps its line ends while the tests run, and a
+#      --delete-matching that matches no line in it is refused as a no-op
+#      (issue #12: read and written in text mode, every line became LF, so the
+#      no-op check saw a change, ran the tests and said NOT CAUGHT). Lines and
+#      OLD are matched with their line ends read as "\n", as before. The test
+#      command copies the file as it is while the tests run.
+git config core.autocrlf false
+printf '<?php\r\nfunction early( $a ) {\r\n\tif ( $a ) {\r\n\t\treturn;\r\n\t}\r\n\techo $a;\r\n}\r\n' > crlf.php
+printf 'one\r\ntwo\nthree\r\n' > mixed.txt
+git add crlf.php mixed.txt && git commit -q -m crlf
+cp crlf.php "$W/crlf.orig"
+cp mixed.txt "$W/mixed.orig"
+printf '<?php\r\nfunction early( $a ) {\r\n\tif ( $a ) {\r\n\t}\r\n\techo $a;\r\n}\r\n' > "$W/crlf.deleted"
+DURING="cp crlf.php '$W/during22'; exit 1"
+OUT="$(bash "$SCRIPT" --file crlf.php --test-cmd "$DURING" --delete-matching 'return;' 2>&1)"
+STATUS=$?
+check "crlf, delete: the other lines keep CRLF while the tests run" "$( [ "$STATUS" -eq 0 ] && cmp -s "$W/during22" "$W/crlf.deleted" && echo 0 || echo 1 )"
+check "crlf, delete: restored byte for byte" "$(cmp -s crlf.php "$W/crlf.orig" && echo 0 || echo 1)"
+rm -f "$W/during22"
+OUT="$(bash "$SCRIPT" --file crlf.php --test-cmd "$DURING" --delete-matching 'return;$' 2>&1)"
+STATUS=$?
+check "crlf, delete: a pattern anchored with \$ still matches before the CRLF" "$( [ "$STATUS" -eq 0 ] && cmp -s "$W/during22" "$W/crlf.deleted" && echo 0 || echo 1 )"
+OUT="$(bash "$SCRIPT" --file crlf.php --test-cmd 'exit 0' --delete-matching 'this_pattern_matches_nothing' 2>&1)"
+STATUS=$?
+check "crlf, a delete that matches no line: refused as a no-op, not NOT CAUGHT" "$( [ "$STATUS" -eq 2 ] && grep -qF -e 'the mutation changed nothing in crlf.php' <<<"$OUT" && ! grep -q 'NOT CAUGHT' <<<"$OUT" && cmp -s crlf.php "$W/crlf.orig" && echo 0 || echo 1 )"
+printf '\tif ( $a ) {\n' > "$W/old22"
+printf '\tif ( ! $a ) {\n\t\techo 1;\n' > "$W/new22"
+printf '<?php\r\nfunction early( $a ) {\r\n\tif ( ! $a ) {\r\n\t\techo 1;\r\n\t\treturn;\r\n\t}\r\n\techo $a;\r\n}\r\n' > "$W/crlf.replaced"
+rm -f "$W/during22"
+OUT="$(bash "$SCRIPT" --file crlf.php --test-cmd "$DURING" --replace-file "$W/old22" "$W/new22" 2>&1)"
+STATUS=$?
+check "crlf, replace-file: an OLD written with \\n applies, the new lines take CRLF" "$( [ "$STATUS" -eq 0 ] && cmp -s "$W/during22" "$W/crlf.replaced" && cmp -s crlf.php "$W/crlf.orig" && echo 0 || echo 1 )"
+# Mixed line ends: the lines left alone keep theirs; the new lines take the line
+# end of the text they replace (here LF, between two CRLF lines).
+printf 'one\r\n2a\n2b\nthree\r\n' > "$W/mixed.replaced"
+OUT="$(bash "$SCRIPT" --file mixed.txt --test-cmd "cp mixed.txt '$W/during22'; exit 1" --replace $'two\n' $'2a\n2b\n' 2>&1)"
+STATUS=$?
+check "mixed line ends: the others keep theirs, the new lines take the replaced one's" "$( [ "$STATUS" -eq 0 ] && cmp -s "$W/during22" "$W/mixed.replaced" && cmp -s mixed.txt "$W/mixed.orig" && echo 0 || echo 1 )"
+# --replace reads OLD as --replace-file does: an OLD copied with CRLF matches.
+rm -f "$W/during22"
+OUT="$(bash "$SCRIPT" --file crlf.php --test-cmd "$DURING" --replace $'\tif ( $a ) {\r\n' $'\tif ( ! $a ) {\r\n\t\techo 1;\r\n' 2>&1)"
+STATUS=$?
+check "crlf, replace: an OLD written with CRLF applies like one written with \\n" "$( [ "$STATUS" -eq 0 ] && cmp -s "$W/during22" "$W/crlf.replaced" && cmp -s crlf.php "$W/crlf.orig" && echo 0 || echo 1 )"
+
+# ---- 23. a file that is not UTF-8, or a --delete-matching regex Python cannot
+#      compile: one line saying why, no traceback, the file untouched (issue #12).
+#      It is the last line of this script's, which mutate-batch.py takes as the
+#      reason.
+last_line() { grep '^mutate-check.sh: ' <<<"$OUT" | tail -1; }
+printf 'caf\351 current_user_can\n' > latin1.php
+git add latin1.php && git commit -q -m latin1
+OUT="$(bash "$SCRIPT" --file latin1.php --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "not UTF-8: one line saying so, no traceback, the file untouched" "$( [ "$STATUS" -eq 2 ] && [ "$(last_line)" = 'mutate-check.sh: could not apply the mutation: latin1.php is not UTF-8 text (byte 0xe9 at offset 3)' ] && ! grep -q 'Traceback' <<<"$OUT" && git diff --quiet -- latin1.php && echo 0 || echo 1 )"
+OUT="$(bash "$SCRIPT" --file guard.php --test-cmd 'exit 1' --delete-matching 'a(?P<' 2>&1)"
+STATUS=$?
+check "a regex Python cannot compile: one line saying so, no traceback" "$( [ "$STATUS" -eq 2 ] && grep -qF -e 'mutate-check.sh: could not apply the mutation: --delete-matching is not a valid Python regular expression: ' <<<"$OUT" && ! grep -q 'Traceback' <<<"$OUT" && clean_tree && echo 0 || echo 1 )"
+
+# ---- 24. stopped by a signal, it says so on a line of its own before the
+#      restore (issue #37: a run stopped with the file put back said nothing
+#      after "--- running: ... ---", and mutate-batch.py took that line as the
+#      reason). HUP is trapped too (a closed terminal). When the restore then
+#      fails, its RESTORE FAILED line comes last.
+for sig in TERM INT HUP; do
+	OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "kill -$sig \$PPID; exit 1" --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "stopped by SIG$sig: says so last, exits 2, the file restored" "$( [ "$STATUS" -eq 2 ] && [ "$(last_line)" = "mutate-check.sh: stopped by SIG$sig; nothing was concluded." ] && clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
+	reset19
+done
+# shellcheck disable=SC2016  # $PPID is for the runner's shell
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'chmod 755 guard.php; kill -TERM $PPID; exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+bytes_back_last() { case "$(last_line)" in 'mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back'*) return 0 ;; esac; return 1; }
+check "stopped by SIGTERM, the mode changed: the stop line, then RESTORE FAILED last" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: stopped by SIGTERM; nothing was concluded.' <<<"$OUT" && bytes_back_last && echo 0 || echo 1 )"
+chmod 644 guard.php
+reset19
+
+# ---- 25. the test removes the pre-run copy: there is nothing to copy back,
+#      and the line said the copy was "kept at" a path that was gone (issue
+#      #37). When the file matches git again (the test put it back), it says
+#      so; else that it may still hold the mutation. Nothing is left behind.
+cp guard.php "$W/before19"
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "rm -rf '$W/work19/pre-run'; cp '$W/before19' guard.php; exit 1" --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "copy removed, the file put back: says it matches git again, names no copy" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the pre-run copy of guard.php was removed during the run, so it was not copied back; the file matches git again, as it did before the run.' <<<"$OUT" && ! grep -q 'kept at' <<<"$OUT" && ! grep -q '^cp: ' <<<"$OUT" && clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
+reset19
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "rm -rf '$W/work19/pre-run'; exit 1" --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "copy removed, the file still mutated: says it may still hold the mutation, names no copy" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the pre-run copy of guard.php was removed during the run, so the file could not be put back or checked: it may still hold the mutation, and no copy of its state before the run is left (see git status -- guard.php).' <<<"$OUT" && ! grep -q 'kept at' <<<"$OUT" && ! grep -q '^cp: ' <<<"$OUT" && ! clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
+reset19
+# "Matches git" needs the index too: a mutation the test staged matches the
+# work tree, and only `git diff --cached` sees it.
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "rm -rf '$W/work19/pre-run'; git add guard.php; exit 1" --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "copy removed, the mutation staged: says it may still hold the mutation" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the pre-run copy of guard.php was removed during the run, so the file could not be put back or checked: it may still hold the mutation, and no copy of its state before the run is left (see git status -- guard.php).' <<<"$OUT" && echo 0 || echo 1 )"
+git reset -q -- guard.php
+reset19
+# With --allow-dirty git cannot tell (here a file it does not track, which
+# git diff does not see at all), even when the test put the file back.
+printf '%s\n' '<?php' 'current_user_can();' > loose25.php; cp loose25.php "$W/loose25"
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file loose25.php --allow-dirty --test-cmd "rm -rf '$W/work19/pre-run'; cp '$W/loose25' loose25.php; exit 1" --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "copy removed, --allow-dirty: says it could not be checked, not that it matches git" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the pre-run copy of loose25.php was removed during the run, so the file could not be put back or checked: it may still hold the mutation, and no copy of its state before the run is left (see git status -- loose25.php).' <<<"$OUT" && echo 0 || echo 1 )"
+rm -f loose25.php
+reset19
+
+# ---- 26. only this script's own git commands read the name literally: the
+#      test command keeps the caller's environment, where git's pathspec globs
+#      work (an export of GIT_LITERAL_PATHSPECS would reach it).
+OUT="$(bash "$SCRIPT" --file guard.php --test-cmd "git ls-files -- '[g]uard.php' | grep -q . && exit 1; exit 0" --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "the test command's git still reads globs: CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT' <<<"$OUT" && echo 0 || echo 1 )"
 
 echo ""
 echo "passed: $PASS  failed: $FAIL"

@@ -21,6 +21,8 @@
 #                                  (for multi-line bodies)
 #   --apply <script>               run an executable that mutates the file;
 #                                  it receives the path as $1
+#   The file keeps its own line ends (CRLF stays CRLF); the regex and OLD see
+#   them as "\n". The file and the --replace-file sides are read as UTF-8.
 #
 # Options:
 #   --expect <REGEX>   additionally require a failure header naming this test
@@ -38,16 +40,16 @@
 #                      (see BROKEN_LINE); by default that is NOT CAUGHT
 #   --allow-dirty      accept a file with uncommitted changes — e.g. a fix that
 #                      is waiting at a confirmation gate and may not be committed
-#                      yet. The restore is then verified byte-for-byte against
-#                      the copy taken before the mutation (not against git), and
-#                      the uncommitted changes are kept. A hard kill (SIGKILL)
-#                      skips the restore, and git can no longer bring the file
-#                      back, so the path of that copy is printed to stderr first
-#                      (for a clean file too, unless --quiet: git has it there;
-#                      for a file git does not track, always)
+#                      yet — or one git does not track (refused without it).
+#                      The restore is then verified byte-for-byte against the
+#                      copy taken before the mutation (not against git), and the
+#                      uncommitted changes are kept. A hard kill (SIGKILL) skips
+#                      the restore, and git can no longer bring the file back,
+#                      so the path of that copy is printed to stderr first (for
+#                      a clean file too, unless --quiet: git has it there)
 #   --dry-run          show the mutation diff, restore, and stop
-#   --quiet            only print the verdict (and the copy, where it is the
-#                      only way back: --allow-dirty, a file git does not track)
+#   --quiet            only print the verdict (and, with --allow-dirty, the
+#                      copy: there it is the only way back)
 #
 # --test-cmd may also come from $MUTATE_CHECK_TEST_CMD. Filter it down to the
 # tests under examination — the verdict keys on its exit status.
@@ -66,11 +68,21 @@
 #      RESTORE FAILED the copy taken before the run is kept and its path
 #      printed; when the bytes are back and only git still reports a change
 #      (a mode change, a staged file), the line says so and no copy is kept
-#      (it held the same bytes). After a setup error the file is as before
+#      (it held the same bytes); when the copy itself was removed during the
+#      run, the line says so, and whether the file matches git again. Stopped
+#      by INT, TERM or HUP, it says so on a line of its own, restores the file
+#      and exits 2. After a setup error the file is as before
 
 set -uo pipefail
 
 PROG="$(basename "$0")"
+
+# Every git command here names the file after "--", and reads it literally:
+# without this, a name such as "[ab].php" would be a pathspec glob and would
+# match a tracked "a.php" too (issue #37). A function, not an export: the test
+# command and an --apply script run with the caller's environment, and a test
+# may use git's globs.
+git() { GIT_LITERAL_PATHSPECS=1 command git "$@"; }
 
 die() {
 	printf '%s: %s\n' "$PROG" "$1" >&2
@@ -158,6 +170,13 @@ if [ "$ALLOW_DIRTY" -eq 0 ]; then
 	if ! git diff --quiet -- "$FILE" 2>/dev/null || ! git diff --cached --quiet -- "$FILE" 2>/dev/null; then
 		die "$FILE has uncommitted changes; commit or stash them first so the restore can be verified (or pass --allow-dirty)"
 	fi
+	# A file git does not track passed the check above (git diff does not see
+	# it), but git has no version of it: the restore was checked against the
+	# copy alone, and "working tree clean" was said of it (issue #37). That is
+	# --allow-dirty's case.
+	if ! git ls-files --error-unmatch -- "$FILE" >/dev/null 2>&1; then
+		die "$FILE is not tracked by git, so git can neither verify the restore nor bring it back; pass --allow-dirty (the restore is then checked against the copy taken before the run)"
+	fi
 fi
 
 say() { [ "$QUIET" -eq 1 ] || printf '%s\n' "$1"; }
@@ -181,15 +200,14 @@ fi
 # Where the copy is, for a run killed hard: the restore and the cleanup are
 # skipped, and the copy is left. For a clean file too: there git can bring the
 # file back, but only this line names the directory left behind (issue #35).
-# A file git does not track passes the clean check above (git diff does not
-# see it), but git has no version of it: the copy is the only way back, and
-# "git has it too" would invite deleting it. The name is read literally: as a
-# pathspec, an untracked "[ab].php" matched a tracked "a.php".
+# With --allow-dirty (uncommitted changes, or a file git does not track) the
+# copy is the only way back, and "git has it too" would invite deleting it.
 # Neither form names a git command: `git checkout` would bring back a mutation
 # the test staged. mutate-batch.py matches both forms as written, to name the
-# copy a hard kill leaves, and so the RESTORE FAILED line in cleanup below,
-# to name the copy a failed restore keeps: keep them in step.
-if [ "$ALLOW_DIRTY" -eq 1 ] || ! GIT_LITERAL_PATHSPECS=1 git ls-files --error-unmatch -- "$FILE" >/dev/null 2>&1; then
+# copy a hard kill leaves, and so the "still differs" RESTORE FAILED line in
+# cleanup below, to name the copy a failed restore keeps, and the "bytes of"
+# one, to add it to a STOPPED entry: keep them in step.
+if [ "$ALLOW_DIRTY" -eq 1 ]; then
 	printf '%s: the pre-run copy of %s is %s (the only way back if this run is killed hard)\n' "$PROG" "$FILE" "$BACKUP" >&2
 elif [ "$QUIET" -eq 0 ]; then
 	printf '%s: the pre-run copy of %s is %s (a way back if this run is killed hard; the file was clean, so git has it too)\n' "$PROG" "$FILE" "$BACKUP" >&2
@@ -202,7 +220,9 @@ RESTORED=0
 restore() {
 	[ "$RESTORED" -eq 0 ] || return 0
 	RESTORED=1
-	cp -- "$BACKUP" "$FILE"
+	if [ -e "$BACKUP" ]; then
+		cp -- "$BACKUP" "$FILE"
+	fi
 }
 # The copy goes only once the file is back. Deleting it unconditionally threw
 # away the way back the failure message pointed to: with --allow-dirty git
@@ -216,18 +236,29 @@ restore() {
 # back by hand" and leave the directory behind (issue #33). mutate-batch.py
 # reads that line as the entry's ERROR reason and goes on. It names no git
 # command: `git checkout` would bring a staged mutation back.
-# Once only: after the INT / TERM trap runs this and exits, the EXIT trap calls
+# When the copy itself is gone (the test removed it), there is nothing to copy
+# back and no directory worth keeping: the line said the copy was "kept at" a
+# path that no longer existed (issue #37). Only git can still tell whether the
+# file is as before, and only for a clean file.
+# Once only: after the signal trap runs this and exits, the EXIT trap calls
 # it again. Signals are ignored from here on, and by the cp it starts: a second
 # Ctrl-C during the restore ran the trap again, which returned at once and
 # exited before the first call had said where the copy is.
 CLEANED=0
 cleanup() {
-	trap '' INT TERM
+	trap '' INT TERM HUP
 	[ "$CLEANED" -eq 0 ] || return 0
 	CLEANED=1
 	restore
 	if is_restored; then
 		rm -rf "$WORK_DIR"
+	elif [ ! -e "$BACKUP" ]; then
+		rm -rf "$WORK_DIR"
+		if [ "$ALLOW_DIRTY" -eq 0 ] && git diff --quiet -- "$FILE" && git diff --cached --quiet -- "$FILE"; then
+			printf '%s: RESTORE FAILED — the pre-run copy of %s was removed during the run, so it was not copied back; the file matches git again, as it did before the run.\n' "$PROG" "$FILE" >&2
+		else
+			printf '%s: RESTORE FAILED — the pre-run copy of %s was removed during the run, so the file could not be put back or checked: it may still hold the mutation, and no copy of its state before the run is left (see git status -- %s).\n' "$PROG" "$FILE" "$FILE" >&2
+		fi
 	elif cmp -s -- "$BACKUP" "$FILE"; then
 		rm -rf "$WORK_DIR"
 		printf '%s: RESTORE FAILED — the bytes of %s are back, but git diff still reports it changed (its mode? the index?): see git status -- %s. The pre-run copy held the same bytes and was removed.\n' "$PROG" "$FILE" "$FILE" >&2
@@ -236,10 +267,12 @@ cleanup() {
 	fi
 }
 # Byte-for-byte against the pre-run copy — valid with or without uncommitted
-# changes. A clean file must also still match git.
+# changes. A clean file must also still match git, in the index too: a test
+# that ran `git rm --cached` left the work tree matching the index (the file
+# untracked), and the staged removal went unreported.
 is_restored() {
 	cmp -s -- "$BACKUP" "$FILE" || return 1
-	[ "$ALLOW_DIRTY" -eq 1 ] || git diff --quiet -- "$FILE"
+	[ "$ALLOW_DIRTY" -eq 1 ] || { git diff --quiet -- "$FILE" && git diff --cached --quiet -- "$FILE"; }
 }
 # The mutation alone: against the pre-run copy when the file was dirty (git
 # would mix in the uncommitted changes), against git otherwise (unchanged output).
@@ -254,56 +287,115 @@ show_diff() {
 		git --no-pager diff ${1:+"$1"} -- "$FILE"
 	fi
 }
+# Stopped by a signal: said on a line of its own, before the restore, so that a
+# RESTORE FAILED line still comes last (mutate-batch.py takes the last line of
+# this script's as the reason). Unsaid, a run stopped with the file put back
+# printed nothing after "--- running: ... ---", and that line became the reason
+# (issue #37). HUP too: a closed terminal sends it to the whole process group.
+# shellcheck disable=SC2329  # called from the traps below
+on_signal() {
+	trap '' INT TERM HUP
+	printf '%s: stopped by SIG%s; nothing was concluded.\n' "$PROG" "$1" >&2
+	cleanup
+	exit 2
+}
 trap 'cleanup' EXIT
-trap 'cleanup; exit 2' INT TERM
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+trap 'on_signal HUP' HUP
 
+# The file is read and written with its own line ends. Read in text mode, a
+# CRLF file had LF in every line while the tests ran, and a --delete-matching
+# that matched no line still rewrote it, so the no-op check below did not see
+# that nothing had matched (issue #12). What matches is decided as before, on
+# the text with its line ends read as "\n" (and so mutate-batch.py counts OLD),
+# and mapped back onto the file's own text; NEW takes the line end of the text
+# it replaces (else the file's first). A Python failure (a file that is not
+# UTF-8, a regex Python cannot compile) is one line of this script's and exit 3,
+# not a traceback.
 apply_mutation() {
 	case "$MUTATION" in
-		delete-matching)
-			MC_RE="$ARG1" python3 - "$FILE" <<-'PY'
-				import os, re, sys
-				path = sys.argv[1]
-				pattern = re.compile(os.environ["MC_RE"])
-				with open(path, encoding="utf-8") as fh:
-				    lines = fh.readlines()
-				kept = [l for l in lines if not pattern.search(l)]
-				with open(path, "w", encoding="utf-8") as fh:
-				    fh.writelines(kept)
-			PY
-			;;
-		replace)
-			MC_OLD="$ARG1" MC_NEW="$ARG2" python3 - "$FILE" <<-'PY'
-				import os, sys
-				path = sys.argv[1]
-				old, new = os.environ["MC_OLD"], os.environ["MC_NEW"]
-				with open(path, encoding="utf-8") as fh:
-				    body = fh.read()
-				with open(path, "w", encoding="utf-8") as fh:
-				    fh.write(body.replace(old, new, 1))
-			PY
-			;;
 		replace-file)
 			[ -f "$ARG1" ] || die "--replace-file: no such file: $ARG1"
 			[ -f "$ARG2" ] || die "--replace-file: no such file: $ARG2"
-			MC_OLD_F="$ARG1" MC_NEW_F="$ARG2" python3 - "$FILE" <<-'PY'
-				import os, sys
-				path = sys.argv[1]
-				old = open(os.environ["MC_OLD_F"], encoding="utf-8").read()
-				new = open(os.environ["MC_NEW_F"], encoding="utf-8").read()
-				with open(path, encoding="utf-8") as fh:
-				    body = fh.read()
-				with open(path, "w", encoding="utf-8") as fh:
-				    fh.write(body.replace(old, new, 1))
-			PY
 			;;
 		apply)
 			[ -x "$ARG1" ] || die "--apply: not executable: $ARG1"
 			"$ARG1" "$FILE" || die "--apply: mutation script failed"
+			return 0
 			;;
 	esac
+	MC_PROG="$PROG" MC_MUTATION="$MUTATION" MC_ARG1="$ARG1" MC_ARG2="$ARG2" python3 - "$FILE" <<-'PY'
+		import io, os, re, sys
+
+		ENDS = re.compile('\r\n|\r|\n')
+
+
+		class Refused(Exception):
+		    """Why the mutation cannot be applied, said as is."""
+
+
+		def as_read(text):
+		    """open() in text mode: \r\n, then a lone \r, read as \n."""
+		    return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
+		def raw_offset(raw, k):
+		    """Offset k of as_read(raw) in raw: each \r\n before it is one longer."""
+		    shift = 0
+		    for match in re.finditer('\r\n', raw):
+		        if match.start() - shift >= k:
+		            break
+		        shift += 1
+		    return k + shift
+
+
+		def read(name):
+		    """The text of a file as it is, line ends included."""
+		    with open(name, 'rb') as fh:
+		        data = fh.read()
+		    try:
+		        return data.decode('utf-8')
+		    except UnicodeDecodeError as error:
+		        raise Refused(f'{name} is not UTF-8 text (byte {data[error.start]:#04x} at offset {error.start})')
+
+
+		path, mutation = sys.argv[1], os.environ['MC_MUTATION']
+		try:
+		    raw = read(path)
+		    if mutation == 'delete-matching':
+		        try:
+		            pattern = re.compile(os.environ['MC_ARG1'])
+		        except re.error as error:
+		            raise Refused(f'--delete-matching is not a valid Python regular expression: {error}')
+		        lines = io.StringIO(raw, newline='').readlines()
+		        out = ''.join(line for line in lines if not pattern.search(as_read(line)))
+		    else:
+		        if mutation == 'replace':
+		            old, new = as_read(os.environ['MC_ARG1']), os.environ['MC_ARG2']
+		        else:
+		            old, new = as_read(read(os.environ['MC_ARG1'])), read(os.environ['MC_ARG2'])
+		        out, start = raw, as_read(raw).find(old)
+		        if start != -1:
+		            begin, end = raw_offset(raw, start), raw_offset(raw, start + len(old))
+		            newline = (ENDS.findall(raw[begin:end]) or ENDS.findall(raw) or ['\n'])[0]
+		            out = raw[:begin] + as_read(new).replace('\n', newline) + raw[end:]
+		    if out != raw:
+		        with open(path, 'w', encoding='utf-8', newline='') as fh:
+		            fh.write(out)
+		except Exception as error:
+		    why = str(error) if isinstance(error, Refused) else f'{type(error).__name__}: {error}'
+		    print(f"{os.environ['MC_PROG']}: could not apply the mutation: {why}", file=sys.stderr)
+		    sys.exit(3)
+	PY
 }
 
-apply_mutation || die "could not apply the mutation"
+apply_mutation
+case $? in
+	0) ;;
+	3) exit 2 ;;   # the Python above said why, in a line of this script's
+	*) die "could not apply the mutation" ;;
+esac
 
 # A mutation that changed nothing would let the tests pass for the wrong
 # reason and read as "the guard is covered". This is the trap worth catching.
