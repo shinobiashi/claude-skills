@@ -1027,6 +1027,15 @@ OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" drift-loose.json 2>&1)"; STAT
 check "killed after its restore, a file git does not track: names the mode change" "$( [ "$STATUS" -eq 2 ] && has 'loose.php is as before "loose", but mutate-check.sh ended without removing its pre-run copy (named above); it holds the same bytes as the file, but its mode changed from 644 to 755: see git status -- loose.php before deleting it.' && echo 0 || echo 1 )"
 rm -f loose.php
 reset26
+# The git check reads the name literally: as a pathspec, "[ab].php" would also
+# match a.php, which has uncommitted changes of its own.
+reset; printf '%s\n' '<?php' "echo 'current_user_can';" > '[ab].php'; printf '%s\n' '<?php' > a.php
+git add -- '[ab].php' a.php && git commit -q -m glob-names && echo '// uncommitted' >> a.php
+printf '{"file": "[ab].php", "test_cmd": "exit 1", "mutations": [%s]}\n' '{"name": "glob", "replace": ["current_user_can", "x"]}' > drift-glob.json
+OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" drift-glob.json 2>&1)"; STATUS=$?
+check "killed after its restore, a name with glob characters: git is asked about that file alone" "$( [ "$STATUS" -eq 2 ] && has '[ab].php is as before "glob", but mutate-check.sh ended without removing its pre-run copy (named above); it is not needed: delete its temporary directory' && echo 0 || echo 1 )"
+git checkout -q -- a.php
+reset26
 # Killed during the test: the batch writes the bytes back, and the mode stays.
 reset; chmod 644 guard.php
 printf '{"file": "guard.php", "test_cmd": "chmod 755 guard.php; kill -KILL $PPID", "mutations": [%s]}\n' "$COVERED" > drift-killed.json

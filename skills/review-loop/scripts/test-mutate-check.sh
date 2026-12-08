@@ -551,7 +551,7 @@ reset19
 # A second signal while the restore runs (Ctrl-C pressed twice is INT): the
 # restoring cp sends it and fails. Unguarded, bash 5 ran the trap again, which
 # returned at once and exited before the first cleanup had said where the copy is.
-for sig in TERM INT; do
+for sig in TERM INT HUP; do
 	mkdir -p "$W/sigcp-$sig"
 	sed "s/^echo \"cp: stand-in failure\"/kill -$sig \$PPID; &/" "$W/badcp/cp" > "$W/sigcp-$sig/cp"
 	cp "$W/mk19/mktemp" "$W/sigcp-$sig/mktemp"
@@ -718,11 +718,14 @@ check "mixed line ends: the others keep theirs, the new lines take the replaced 
 
 # ---- 23. a file that is not UTF-8, or a --delete-matching regex Python cannot
 #      compile: one line saying why, no traceback, the file untouched (issue #12).
+#      It is the last line of this script's, which mutate-batch.py takes as the
+#      reason.
+last_line() { grep '^mutate-check.sh: ' <<<"$OUT" | tail -1; }
 printf 'caf\351 current_user_can\n' > latin1.php
 git add latin1.php && git commit -q -m latin1
 OUT="$(bash "$SCRIPT" --file latin1.php --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "not UTF-8: one line saying so, no traceback, the file untouched" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: could not apply the mutation: latin1.php is not UTF-8 text (byte 0xe9 at offset 3)' <<<"$OUT" && ! grep -q 'Traceback' <<<"$OUT" && git diff --quiet -- latin1.php && echo 0 || echo 1 )"
+check "not UTF-8: one line saying so, no traceback, the file untouched" "$( [ "$STATUS" -eq 2 ] && [ "$(last_line)" = 'mutate-check.sh: could not apply the mutation: latin1.php is not UTF-8 text (byte 0xe9 at offset 3)' ] && ! grep -q 'Traceback' <<<"$OUT" && git diff --quiet -- latin1.php && echo 0 || echo 1 )"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd 'exit 1' --delete-matching 'a(?P<' 2>&1)"
 STATUS=$?
 check "a regex Python cannot compile: one line saying so, no traceback" "$( [ "$STATUS" -eq 2 ] && grep -qF -e 'mutate-check.sh: could not apply the mutation: --delete-matching is not a valid Python regular expression: ' <<<"$OUT" && ! grep -q 'Traceback' <<<"$OUT" && clean_tree && echo 0 || echo 1 )"
@@ -732,7 +735,6 @@ check "a regex Python cannot compile: one line saying so, no traceback" "$( [ "$
 #      after "--- running: ... ---", and mutate-batch.py took that line as the
 #      reason). HUP is trapped too (a closed terminal). When the restore then
 #      fails, its RESTORE FAILED line comes last.
-last_line() { grep '^mutate-check.sh: ' <<<"$OUT" | tail -1; }
 for sig in TERM INT HUP; do
 	OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "kill -$sig \$PPID; exit 1" --delete-matching 'current_user_can' 2>&1)"
 	STATUS=$?
@@ -754,11 +756,11 @@ reset19
 cp guard.php "$W/before19"
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "rm -rf '$W/work19/pre-run'; cp '$W/before19' guard.php; exit 1" --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "copy removed, the file put back: says it matches git again, names no copy" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the pre-run copy of guard.php was removed during the run, so it was not copied back; the file matches git again, as it did before the run.' <<<"$OUT" && ! grep -q 'kept at' <<<"$OUT" && clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
+check "copy removed, the file put back: says it matches git again, names no copy" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the pre-run copy of guard.php was removed during the run, so it was not copied back; the file matches git again, as it did before the run.' <<<"$OUT" && ! grep -q 'kept at' <<<"$OUT" && ! grep -q '^cp: ' <<<"$OUT" && clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
 reset19
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "rm -rf '$W/work19/pre-run'; exit 1" --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "copy removed, the file still mutated: says it may still hold the mutation, names no copy" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the pre-run copy of guard.php was removed during the run, so the file could not be put back or checked: it may still hold the mutation, and no copy of its state before the run is left (see git status -- guard.php).' <<<"$OUT" && ! grep -q 'kept at' <<<"$OUT" && ! clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
+check "copy removed, the file still mutated: says it may still hold the mutation, names no copy" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the pre-run copy of guard.php was removed during the run, so the file could not be put back or checked: it may still hold the mutation, and no copy of its state before the run is left (see git status -- guard.php).' <<<"$OUT" && ! grep -q 'kept at' <<<"$OUT" && ! grep -q '^cp: ' <<<"$OUT" && ! clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
 reset19
 
 # ---- 26. only this script's own git commands read the name literally: the
