@@ -18,9 +18,9 @@ Before submitting at `https://wordpress.org/plugins/developers/add/`:
 - [ ] Plugin file header is complete (Plugin Name, Description, Version, Author, License, Text Domain)
 - [ ] `readme.txt` is present and valid (test at: `https://wordpress.org/plugins/developers/readme-validator/`)
 - [ ] Plugin does not duplicate existing functionality (check the directory first)
-- [ ] Tested with the Plugin Check plugin (`wp plugin check <slug>` or the
-      [Plugin Check plugin](https://wordpress.org/plugins/plugin-check/)) and all
-      issues resolved — the submission form requires confirming this
+- [ ] Tested with the [Plugin Check plugin](https://wordpress.org/plugins/plugin-check/)
+      on the ZIP you upload, not the source tree (`scripts/plugin-check-zip.sh --zip <zip>`,
+      SKILL.md step 3b) and all issues resolved — the submission form requires confirming this
 - [ ] No obfuscated code (no base64-encoded executable code)
 - [ ] No calling home without user consent
 - [ ] All external service usage is clearly disclosed
