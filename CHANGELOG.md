@@ -479,6 +479,17 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `review-loop`: `mutate-commit-check.sh` の残り（issue #44 の 8 件。PR #43 のレビューで直さなかった指摘）。
+  `.git/` の下に書くのをオブジェクトだけにした。前後の確認の `git status` を `--no-optional-locks` で走らせる（更新した stat の情報を `.git/index` に書き戻していた）。
+  一時 index は `core.splitIndex` を切って書く（`core.splitIndex=true` のリポジトリで、書くたびに `.git/sharedindex.<sha>` が残っていた）。
+  前後の確認で index の skip-worktree・assume-unchanged のフラグも比べる（`ls-files -v`）。
+  `git status` に出ているファイル（変更のあるもの・未追跡のもの）は中身も比べる（`cksum`、リンクは行き先）。それらは、さらに書き換えても status の行が変わらない。
+  `touch` だけなら変化と見なさない。このため、検査のコマンドが ignore されていない未追跡のファイルを書き換えると WORK TREE CHANGED（exit 2）になる。
+  `--expect` に一致した行は NUL を落としてから受け取る（bash 4.4 以降が `ignored null byte in input` の警告を出していた）。
+  no-op の確認の理由のコメントを、今の書き方（`--cacheinfo`）に合わせた。`commit.gpgSign` のテストの名前を「設定されていてもコミットを書ける」にした（git 2.54 の `commit-tree` は読まない）。
+  `mutate-check.sh` の失敗の見出しと BROKEN の行も `grep -a` で読み、NUL を落とす。テストの出力に NUL があると、grep が `Binary file … matches` だけを返していた（GNU grep 3.5 以降は何も返さない）。
+  そのため、捕まえた変異が NOT CAUGHT BY THE NAMED TEST になり、壊れた実行が BROKEN にならなかった。
+  テストは `test-mutate-commit-check.sh` が 122 件から 135 件、`test-mutate-check.sh` が 145 件から 149 件。
 - `review-loop`: `mutate-check.sh`・`mutate-batch.py` の残り（issue #37 の 8 件、issue #12 の 13 件。PR #8・#36 のレビューで直さなかった指摘）。
   `mutate-check.sh` は、ファイルを元の改行のまま読み書きする。照合は、今までどおり改行を `\n` にそろえて行う。
   CRLF のファイルが変異の間 LF になっていた。どの行にも当たらない `--delete-matching` も書き直していたので、no-op の拒否が効かず NOT CAUGHT と出ていた。
