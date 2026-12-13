@@ -103,18 +103,38 @@ version_at_least() {
 	return 0
 }
 # Runs a command in the background and waits for it, so that a signal runs its trap at once (bash runs a
-# trap only after a foreground child ends); the trap stops the child too (see on_signal). The command gets a
-# process group of its own (set -m), so that the whole of it stops, children included: without job control
-# a background command ignores Ctrl-C, and a build's children would run on.
+# trap only after a foreground child ends); the trap stops the command and everything it started (see
+# on_signal). The command stays in the terminal's process group, so a build may still use the terminal (a
+# process group of its own would be stopped, unseen, as soon as it read /dev/tty or ran stty or a pager).
 run_child() {
 	local rc=0
-	set -m
 	"$@" &
 	CHILD=$!
-	set +m
 	wait "$CHILD" || rc=$?
 	CHILD=
 	return "$rc"
+}
+
+# The pids of the processes started by $1, at any depth, from ps (none if ps cannot list them). A background
+# command ignores Ctrl-C (no job control), so its children are stopped by pid, not by the terminal.
+# shellcheck disable=SC2329  # called from on_signal
+descendants() {
+	local table pids=" $1 " out='' more=1 pid ppid
+	if table=$(ps -A -o pid= -o ppid= 2>/dev/null); then :; else return 0; fi
+	while [ "$more" = 1 ]; do
+		more=0
+		while read -r pid ppid; do
+			case "$pids" in
+				*" $pid "*) ;;
+				*" $ppid "*)
+					pids="$pids$pid "
+					out="$out $pid"
+					more=1
+					;;
+			esac
+		done <<<"$table"
+	done
+	printf '%s\n' "$out"
 }
 
 while [ $# -gt 0 ]; do
@@ -336,7 +356,11 @@ cleanup() {
 # shellcheck disable=SC2329  # called from the signal traps
 on_signal() {
 	trap '' INT TERM HUP PIPE
-	[ -z "$CHILD" ] || kill -TERM -- "-$CHILD" 2>/dev/null || kill -TERM "$CHILD" 2>/dev/null || true
+	if [ -n "$CHILD" ]; then
+		# Listed before the child is stopped: its children are re-parented once it is gone.
+		read -r -a tree <<<"$(descendants "$CHILD")"
+		kill -TERM "$CHILD" ${tree[@]+"${tree[@]}"} 2>/dev/null || true
+	fi
 	exit "$1"
 }
 trap cleanup EXIT

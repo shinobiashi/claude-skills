@@ -108,6 +108,7 @@ case "$1 $2" in
 			: >"$FAKE_LOG/started"
 			i=0
 			while [ ! -f "$FAKE_LOG/release" ] && [ "$i" -lt 200 ]; do sleep 0.1; i=$((i + 1)); done
+			: >"$FAKE_LOG/wp-finished"
 		fi
 		[ -z "${FAKE_PC_STDERR:-}" ] || printf '%s\n' "$FAKE_PC_STDERR" >&2
 		if [ -n "${FAKE_PC_FAIL:-}" ]; then echo "Error: Invalid plugin" >&2; exit 1; fi
@@ -540,6 +541,28 @@ t1=$(date +%s)
 [ "$rc" -eq 143 ] && [ "$(left WordPress)" = 0 ] && ! grep -q "no errors" "$W/sig-out.txt"
 check "TERM: exits 143 and removes the work directory (exit $rc)" $?
 if [ $((t1 - t0)) -le 5 ]; then ok "TERM: stops without waiting for the check in the container to end ($((t1 - t0)) s)"; else bad "TERM: stops without waiting for the check in the container to end ($((t1 - t0)) s)"; fi
+# Released, a check still running would finish now.
+i=0
+while [ ! -f "$W/log/wp-finished" ] && [ "$i" -lt 10 ]; do sleep 0.1; i=$((i + 1)); done
+if [ ! -f "$W/log/wp-finished" ]; then ok "TERM: the check itself is stopped too"; else bad "TERM: the check itself is stopped too"; fi
+# Ctrl-C reaches the whole process group of the terminal: start the run in a group of its own (a background
+# command of a script would otherwise start with Ctrl-C ignored) and send INT to the group.
+reset
+export FAKE_PC_HANG=1
+set -m
+"$BASH" "$SCRIPT" --zip "$W/good.zip" >"$W/sig-out.txt" 2>&1 </dev/null &
+pid=$!
+set +m
+i=0
+while [ ! -f "$W/log/started" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+kill -INT -- "-$pid" 2>/dev/null
+wait "$pid"
+rc=$?
+: >"$W/log/release"
+i=0
+while [ ! -f "$W/log/wp-finished" ] && [ "$i" -lt 10 ]; do sleep 0.1; i=$((i + 1)); done
+name="Ctrl-C (INT to the process group): exits 130, removes the work directory and stops the check (exit $rc)"
+if [ "$rc" -eq 130 ] && [ "$(left WordPress)" = 0 ] && [ ! -f "$W/log/wp-finished" ]; then ok "$name"; else bad "$name"; fi
 reset
 "$BASH" "$SCRIPT" --build "touch '$W/log/started'; sh -c 'sleep 2; touch \"$W/log/late\"'; true" --zip "$W/project/never.zip" >"$W/sig-out.txt" 2>&1 </dev/null &
 pid=$!
@@ -559,6 +582,38 @@ if [ ! -f "$W/log/late" ]; then ok "HUP during --build: the build's own children
 reset
 "$BASH" "$SCRIPT" --zip "$W/good.zip" 2>/dev/null </dev/null | true
 if [ "$(left WordPress)" = 0 ]; then ok "output piped into a reader that has exited (SIGPIPE): the work directory is removed"; else bad "output piped into a reader that has exited (SIGPIPE): the work directory is removed"; fi
+
+# A build that uses the terminal (stty on /dev/tty) runs to the end when the script runs on one: it is not
+# stopped (SIGTTOU) as it would be in a background process group.
+reset
+rm -f "$W/project/dist.zip"
+if tty_rc=$(python3 - "$BASH" "$SCRIPT" "$W" <<'PTY'
+import os, pty, select, sys, time
+bash, script, W = sys.argv[1:4]
+good = os.path.join(W, 'good.zip')
+args = [bash, script, '--build', "stty -echo </dev/tty; stty echo </dev/tty; cp '%s' dist.zip" % good, '--zip', 'dist.zip']
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(os.path.join(W, 'project'))
+    os.execvp(bash, args)
+deadline = time.time() + 10
+while time.time() < deadline:
+    if select.select([fd], [], [], 0.1)[0]:
+        try:
+            os.read(fd, 4096)
+        except OSError:
+            pass
+    done, status = os.waitpid(pid, os.WNOHANG)
+    if done:
+        print(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 'signal')
+        sys.exit(0)
+os.kill(pid, 9)
+os.waitpid(pid, 0)
+print('hung')
+PTY
+); then :; else tty_rc=error; fi
+name="a build that uses the terminal is not stopped (on a pty: ${tty_rc})"
+if [ "$tty_rc" = 0 ]; then ok "$name"; else bad "$name"; fi
 
 # A signal during the clean-up of a finished run: ignored, so the clean-up ends and the exit code is the run's.
 mkdir -p "$W/rmbin"
