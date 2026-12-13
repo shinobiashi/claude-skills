@@ -427,6 +427,19 @@ git checkout -q -- includes/a.php
 rm -f loose.txt
 check "fixture restored after the index refresh" "$(yes_if same_state)"
 
+# ---- 21. core.splitIndex: the temporary index is written whole, and no
+#      .git/sharedindex.* is left behind
+git config core.splitIndex true
+git update-index --split-index
+shared() { find .git -maxdepth 1 -name 'sharedindex.*' | sort; }
+SHARED0="$(shared)"
+run --dry-run --remove includes/b.php
+check "split index: the run exits 0" "$( [ "$STATUS" -eq 0 ] && echo 0 || echo 1 )"
+check "split index: no new .git/sharedindex.* file" "$( [ -n "$SHARED0" ] && [ "$(shared)" = "$SHARED0" ] && echo 0 || echo 1 )"
+git update-index --no-split-index
+git config --unset core.splitIndex
+check "fixture restored after the split index" "$(yes_if same_state)"
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

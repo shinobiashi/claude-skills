@@ -190,11 +190,12 @@ norm_path() {
 
 # Only the commands below see the temporary index (and run from the top, where
 # paths in the commit are paths). It is never exported: the test command runs
-# with the caller's environment, index included.
+# with the caller's environment, index included. It is written whole: with
+# core.splitIndex, each write left a .git/sharedindex.<sha> behind.
 WORK_DIR="$(mktemp -d)" && [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ] || die "could not make a temporary directory"
 INDEX="$WORK_DIR/index"
 OUT_FILE="$WORK_DIR/out.txt"
-tgit() { GIT_INDEX_FILE="$INDEX" GIT_LITERAL_PATHSPECS=1 command git -C "$TOP" "$@"; }
+tgit() { GIT_INDEX_FILE="$INDEX" GIT_LITERAL_PATHSPECS=1 command git -c core.splitIndex=false -C "$TOP" "$@"; }
 
 # shellcheck disable=SC2329  # called from the traps below
 cleanup() {
