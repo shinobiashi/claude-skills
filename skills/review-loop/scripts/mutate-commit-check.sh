@@ -265,7 +265,8 @@ snapshot "$WORK_DIR/before.txt"
 # The temporary index's entries for a path (a file, or every file under a
 # directory), one "mode sha stage<TAB>path" a line. Compared before and after
 # each mutation: update-index says nothing when --force-remove finds no such
-# path, or --chmod finds the mode already set.
+# path, or --cacheinfo writes the entry that is already there (the same bytes
+# put, the mode already set).
 entries() {
 	tgit ls-files --stage -z -- "$1" | tr '\0' '\n'
 }
