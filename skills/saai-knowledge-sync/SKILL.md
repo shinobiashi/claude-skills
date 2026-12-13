@@ -177,7 +177,7 @@ WordPress.com の連携なら `wpcom-content-terms-create`（`taxonomy: saai_cat
    - 1 回の dry-run で送れるのは 1 回だけ。もう一度送るときは dry-run からやり直す（新しい文字列が古い文字列を含む計画や、入れ替えの計画を、見ないまま二重にかけないため）。
    - 送るのは変わったフィールド（`content`・`excerpt`）だけで、状態は送らない。
 5. **確かめる**: `lines` の `key|http|状態|same|left` を見る。HTTP が 200、状態が変わっていない（変わると `publish>draft` の形）、`same` が true（返った本文が送ったものと一字も違わない）、`left`（古い文字列の残り）が 0。`failed`・`statusChanged`・`changedByTheSite`・`stillFound` が空であることも確かめる。
-6. **元の本文を控える**: `results` 節を `SHOW = 'originals'` で実行し、返った JSON をそのまま scratchpad のファイル（`originals.json`）に保存して、写し違いが無いことを確かめる。全部が 1 回の答えに収まらないときは、`KEY` で 1 件ずつ取る。
+6. **元の本文を控える**: `results` 節を `SHOW = 'originals'` で実行し、返った JSON をそのまま scratchpad のファイル（`originals.json`）に保存して、写し違いが無いことを確かめる。apply がまだ送っている間は `done: false` が返る（途中までの控えは返さない）ので、終わるまで実行し直す。全部が 1 回の答えに収まらないときは、`KEY` で 1 件ずつ取る。
    ```bash
    python3 -I -c 'import json,hashlib,sys; [print(o["key"], o["field"], len(o["text"].encode())==o["bytes"] and hashlib.sha256(o["text"].encode()).hexdigest()==o["sha256"]) for o in json.load(open(sys.argv[1]))]' originals.json
    ```

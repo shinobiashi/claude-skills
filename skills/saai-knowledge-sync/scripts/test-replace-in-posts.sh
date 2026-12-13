@@ -617,10 +617,14 @@ const scenarios = {
 		const a = await run( 'replace', { PLAN: plan, APPLY: true, WAIT_MS: 100 } );
 		check( 'apply starts once the dry run was read in results', a && typeof a === 'object' && a.done === false, a );
 		if ( a && a.done === false ) {
+			const partial = await run( 'results', { SHOW: 'originals' } );
+			check( 'originals are not given while apply is still sending', partial && typeof partial === 'object' && ! Array.isArray( partial ) && partial.done === false, partial );
 			await page.waitForFunction( () => window.__saaiReplace.runs[ 1 ].done, null, { timeout: 10000 } );
 		}
 		const ra = await run( 'results' );
 		check( 'apply goes on in the page after the section returned', a && a.done === false && ra && ra.lines && ra.lines.length === 2 && posts( site, 'POST' ).length === 2, ra );
+		const all = await run( 'results', { SHOW: 'originals' } );
+		check( 'originals are all there once apply is done', Array.isArray( all ) && all.length === 2, all );
 	},
 
 	async 'no-settings'() {

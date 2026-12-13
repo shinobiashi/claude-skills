@@ -465,13 +465,14 @@ await ( async () => {
 	if ( ! state || ! state.runs.length ) {
 		return 'nothing has run on this page (was it reloaded?)';
 	}
+	const last = state.runs[ state.runs.length - 1 ];
+	if ( ! last.done ) {
+		// An apply that outlived WAIT_MS is still sending: its originals are not all there yet.
+		return Object.assign( { done: false, kind: last.kind, progress: last.progress }, SHOW === 'originals' ? { note: 'the last run is still going, so the originals are not complete: run this again until it is done' } : {} );
+	}
 	if ( SHOW === 'originals' ) {
 		const all = state.runs.flatMap( ( r ) => r.originals || [] ).filter( ( o ) => ! KEY || o.key === KEY );
 		return all.length ? all : 'apply has not replaced anything on this page' + ( KEY ? ' for ' + KEY : '' );
-	}
-	const last = state.runs[ state.runs.length - 1 ];
-	if ( ! last.done ) {
-		return { done: false, kind: last.kind, progress: last.progress };
 	}
 	last.seen = true; // a dry run read here may be applied
 	return Object.assign( { done: true }, last.view );
