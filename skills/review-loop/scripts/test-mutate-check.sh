@@ -858,6 +858,7 @@ OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./nulfatal.sh \
 	--expect 'test_hides_invisible_items' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "NUL in the output: a broken run is still BROKEN, quoting the error" "$( [ "$STATUS" -eq 1 ] && grep -q '^BROKEN' <<<"$OUT" && grep -q 'OverwritePolicy" not found' <<<"$OUT" && echo 0 || echo 1 )"
+check "NUL in the output: no warning about the NUL byte of the BROKEN line" "$(grep -q 'ignored null byte' <<<"$OUT" && echo 1 || echo 0)"
 check "NUL in the output: file restored" "$(clean_tree && echo 0 || echo 1)"
 
 echo ""
