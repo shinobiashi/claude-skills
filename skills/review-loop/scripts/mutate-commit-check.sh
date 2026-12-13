@@ -258,7 +258,10 @@ listed_contents() {
 			printf './%s\0' "$p" >>"$WORK_DIR/listed"
 		fi
 	done <"$1"
-	(cd "$TOP" && xargs -0 -r cksum <"$WORK_DIR/listed")
+	# Not xargs -r: GNU xargs runs cksum once on empty input without it, and an
+	# older BSD xargs may not take it. An empty list runs nothing.
+	[ -s "$WORK_DIR/listed" ] || return 0
+	(cd "$TOP" && xargs -0 cksum <"$WORK_DIR/listed")
 }
 snapshot "$WORK_DIR/before.txt"
 
