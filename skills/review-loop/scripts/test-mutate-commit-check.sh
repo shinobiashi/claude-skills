@@ -89,7 +89,7 @@ state() {
 		git rev-parse HEAD
 		git symbolic-ref HEAD
 		git for-each-ref --format='%(objectname) %(refname)'
-		git ls-files --stage
+		git ls-files -v --stage
 		git status --porcelain=v1 --untracked-files=all
 	} 2>&1
 }
@@ -375,6 +375,13 @@ TWO="$(git hash-object -w "$W/staged-two.txt")"
 run --test-cmd 'git update-index --cacheinfo 100644,'"$TWO"',license.txt; '"$CHECK" --remove includes/a.php
 check "index changed under the same status: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && echo 0 || echo 1 )"
 git reset -q -- license.txt && git checkout -q -- license.txt
+# A flag on an index entry: neither ls-files --stage nor git status shows it.
+run --test-cmd 'git update-index --skip-worktree license.txt; '"$CHECK" --remove includes/a.php
+check "skip-worktree set: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> S .*	license\.txt$' && echo 0 || echo 1 )"
+git update-index --no-skip-worktree license.txt
+run --test-cmd 'git update-index --assume-unchanged license.txt; '"$CHECK" --remove includes/a.php
+check "assume-unchanged set: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> h .*	license\.txt$' && echo 0 || echo 1 )"
+git update-index --no-assume-unchanged license.txt
 run --test-cmd 'git branch mutate-test-branch; '"$CHECK" --remove license.txt
 check "refs changed: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has 'refs/heads/mutate-test-branch' && echo 0 || echo 1 )"
 git branch -q -D mutate-test-branch

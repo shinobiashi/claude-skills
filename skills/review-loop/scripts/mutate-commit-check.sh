@@ -221,14 +221,16 @@ say() { [ "$QUIET" -eq 1 ] || printf '%s\n' "$1"; }
 # has NUL bytes, which a shell variable cannot hold. git status takes no
 # optional lock: with one, it writes the stat data it refreshes back to
 # .git/index, and this script would change the index it says it leaves alone.
+# The index with -v: --stage alone shows no skip-worktree or assume-unchanged
+# flag, and a check that set one changed nothing git status shows either.
 snapshot() {
 	{
 		printf 'HEAD %s\n' "$(git -C "$TOP" rev-parse --verify --quiet HEAD)"
 		printf 'symbolic HEAD %s\n' "$(git -C "$TOP" symbolic-ref --quiet HEAD)"
 		printf -- '--- refs\n'
 		git -C "$TOP" for-each-ref --format='%(objectname) %(refname)'
-		printf -- '--- index\n'
-		git -C "$TOP" ls-files --stage -z | tr '\0' '\n'
+		printf -- '--- index (S: skip-worktree, lower case: assume-unchanged)\n'
+		git -C "$TOP" ls-files -v --stage -z | tr '\0' '\n'
 		printf -- '--- status\n'
 		git --no-optional-locks -C "$TOP" status --porcelain=v1 -z --untracked-files=all | tr '\0' '\n'
 	} >"$1" 2>&1
