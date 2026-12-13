@@ -217,7 +217,9 @@ say() { [ "$QUIET" -eq 1 ] || printf '%s\n' "$1"; }
 
 # What the run must leave as it found: HEAD, the refs (tags included), the
 # index and git status (untracked files too). Written to a file: the -z output
-# has NUL bytes, which a shell variable cannot hold.
+# has NUL bytes, which a shell variable cannot hold. git status takes no
+# optional lock: with one, it writes the stat data it refreshes back to
+# .git/index, and this script would change the index it says it leaves alone.
 snapshot() {
 	{
 		printf 'HEAD %s\n' "$(git -C "$TOP" rev-parse --verify --quiet HEAD)"
@@ -227,7 +229,7 @@ snapshot() {
 		printf -- '--- index\n'
 		git -C "$TOP" ls-files --stage -z | tr '\0' '\n'
 		printf -- '--- status\n'
-		git -C "$TOP" status --porcelain=v1 -z --untracked-files=all | tr '\0' '\n'
+		git --no-optional-locks -C "$TOP" status --porcelain=v1 -z --untracked-files=all | tr '\0' '\n'
 	} >"$1" 2>&1
 }
 snapshot "$WORK_DIR/before.txt"

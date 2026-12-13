@@ -411,6 +411,22 @@ check "commit-tree fails: exits 2 before the check runs" "$( [ "$STATUS" -eq 2 ]
 check "nothing was left behind in the repository" "$(yes_if same_state)"
 check "no tag was ever made" "$( [ -z "$(git tag -l)" ] && echo 0 || echo 1 )"
 
+# ---- 20. nothing under .git but objects: the git status of the checks before
+#      and after does not write the stat data it refreshes back to .git/index.
+#      A modified and an untracked file are there too, for what the checks
+#      read of them. No state() between the touch and the run: its git status
+#      would refresh the index first.
+printf 'modified\n' >> includes/a.php
+printf 'untracked\n' > loose.txt
+touch -t 200001010000 license.txt
+INDEX_SUM="$(cksum < .git/index)"
+run --dry-run --remove includes/b.php
+check "no index refresh: the run exits 0" "$( [ "$STATUS" -eq 0 ] && echo 0 || echo 1 )"
+check "no index refresh: .git/index is byte for byte as before" "$( [ "$(cksum < .git/index)" = "$INDEX_SUM" ] && echo 0 || echo 1 )"
+git checkout -q -- includes/a.php
+rm -f loose.txt
+check "fixture restored after the index refresh" "$(yes_if same_state)"
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]
