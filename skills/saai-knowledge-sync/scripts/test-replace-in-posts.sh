@@ -315,7 +315,7 @@ const scenarios = {
 	async 'find-refuses'() {
 		const site = makeSite();
 		const { run } = await open( site );
-		const bad = [ 'href="https://shop.test/kb/', 'kb install', 'a,b', 'a+b', '-kb', '/kb/%e3%82%a4/', '/kb/%E3/', 'a\\b', 'kb/<a', 'kb/>', '?a=1&b=2', '' ];
+		const bad = [ 'href="https://shop.test/kb/', 'kb install', 'a,b', 'a+b', '-kb', '/kb/%e3%82%a4/', '/kb/%E3/', 'a\\b', 'kb/<a', 'kb/>', '?a=1&b=2', '', 'shop.test/kb--old/' ];
 		const out = [];
 		for ( const n of bad ) {
 			out.push( await run( 'find', { NEEDLE: n, TYPES: [ 'product' ] } ) );
@@ -323,9 +323,12 @@ const scenarios = {
 		check( 'find refuses a string WordPress search would split or exclude', out.slice( 0, 5 ).every( ( o ) => typeof o === 'string' && o.startsWith( 'refused' ) ) && typeof out[ 11 ] === 'string' && out[ 11 ].startsWith( 'set NEEDLE' ), out );
 		check( 'find refuses a string the REST API would change (%xx, a backslash, < or >)', out.slice( 5, 10 ).every( ( o ) => typeof o === 'string' && o.startsWith( 'refused' ) ), out.slice( 5, 10 ) );
 		check( 'find refuses &, which block attributes store as \\u0026', typeof out[ 10 ] === 'string' && out[ 10 ].startsWith( 'refused' ) && out[ 10 ].includes( 'u0026' ), out[ 10 ] );
+		check( 'find refuses --, which block attributes store as \\u002d\\u002d', typeof out[ 12 ] === 'string' && out[ 12 ].startsWith( 'refused' ) && out[ 12 ].includes( 'u002d' ), out[ 12 ] );
 		check( 'find asks the site nothing for a refused string', site.requests.length === 0, site.requests );
 		const fine = await run( 'find', { NEEDLE: '%/kb/', TYPES: [ 'product' ] } );
 		check( 'find takes a percent sign that is not an octet', fine && fine.done === true, fine );
+		const hyphen = await run( 'find', { NEEDLE: 'shop.test/kb/api-keys/', TYPES: [ 'product' ] } );
+		check( 'find takes a single hyphen inside the string', hyphen && hyphen.done === true, hyphen );
 	},
 
 	async 'dry-run'() {

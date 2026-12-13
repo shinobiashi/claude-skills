@@ -54,12 +54,13 @@ await ( async () => {
 		return 'set NEEDLE to the string to look for';
 	}
 	// WordPress search splits the words at spaces, double quotes, commas and plus signs, and drops
-	// the ones that start with "-". The REST API cleans the search (sanitize_text_field: tags and
-	// %xx octets go) and WP_Query strips backslashes, so a NEEDLE with these would be looked for as
-	// another string and find nothing. Block attributes store & as \u0026 (and " as \u0022), so a
-	// NEEDLE with & would miss the copies there.
-	if ( /[\s",+&<>\\]/.test( NEEDLE ) || /%[0-9a-f]{2}/i.test( NEEDLE ) || NEEDLE.startsWith( '-' ) ) {
-		return 'refused: NEEDLE has a space or one of " , + & < > \\ or a %xx octet, or starts with "-": WordPress search would split, change or exclude it (and block attributes store & as \\u0026). Look for a part without them, such as the path before a percent-encoded slug';
+	// the ones that start with "-". The REST API cleans the search (sanitize_text_field: %xx octets
+	// go, and tags when there is a "<") and WP_Query strips backslashes, so a NEEDLE with these would
+	// be looked for as another string and find nothing. Block attributes (serialize_block_attributes)
+	// store & < > and -- as \u0026 \u003c \u003e \u002d\u002d (and " as \u0022), so a NEEDLE with
+	// them would miss the copies there, such as the URL of a navigation link.
+	if ( /[\s",+&<>\\]/.test( NEEDLE ) || /%[0-9a-f]{2}/i.test( NEEDLE ) || NEEDLE.includes( '--' ) || NEEDLE.startsWith( '-' ) ) {
+		return 'refused: NEEDLE has a space, one of " , + & < > \\ or --, or a %xx octet, or starts with "-": WordPress search would split, change or exclude it, and block attributes store & < > -- as \\u0026 \\u003c \\u003e \\u002d\\u002d. Look for a part without them, such as the path before a percent-encoded slug';
 	}
 	const rest = ( path, query ) => {
 		const url = new URL( api.root + path, location.href );
