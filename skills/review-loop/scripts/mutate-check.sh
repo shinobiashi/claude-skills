@@ -434,8 +434,13 @@ fi
 # caller, and one that starts with "-" (a test named "--only: ...", Go's
 # "--- FAIL:") was read as an option. grep then failed, and the failure read
 # as "no match": the named test went unmatched and the others went unseen.
-FAILING="$(grep -E -e "$FAILURE_LINE" "$OUT_FILE" || true)"
-BROKEN="$(grep -E -e "$BROKEN_LINE" "$OUT_FILE" | head -3 || true)"
+# -a: output with a NUL byte is "binary" to grep, which then prints "Binary
+# file … matches" instead of the lines (GNU grep 3.5 and later to stderr,
+# leaving nothing): a named failure read as NOT CAUGHT BY THE NAMED TEST, and
+# a broken run was not BROKEN. The NUL bytes are then dropped: a $( ) that
+# meets one warns "ignored null byte in input" (bash 4.4 and later).
+FAILING="$(grep -a -E -e "$FAILURE_LINE" "$OUT_FILE" | tr -d '\0' || true)"
+BROKEN="$(grep -a -E -e "$BROKEN_LINE" "$OUT_FILE" | tr -d '\0' | head -3 || true)"
 OTHERS=""
 if [ -n "$EXPECT" ] && [ -n "$FAILING" ]; then
 	OTHERS="$(grep -Ev -e "$EXPECT" <<<"$FAILING" || true)"

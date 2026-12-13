@@ -827,6 +827,39 @@ OUT="$(bash "$SCRIPT" --file guard.php --test-cmd "git ls-files -- '[g]uard.php'
 STATUS=$?
 check "the test command's git still reads globs: CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT' <<<"$OUT" && echo 0 || echo 1 )"
 
+# ---- 27. a NUL byte in the test output: the failure and error lines are still
+#      read as lines (grep took the output for binary and printed "Binary file
+#      … matches" instead, or, GNU grep 3.5 and later, nothing at all)
+cat > nul.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	exit 0
+fi
+printf '  FAIL - hides invisible items\0 (binary)\n'
+exit 1
+EOF
+cat > nulfatal.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	exit 0
+fi
+echo "1) Test_Guard::test_hides_invisible_items"
+printf 'Error: Class "OverwritePolicy" not found\0\n'
+exit 2
+EOF
+chmod +x nul.sh nulfatal.sh
+OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./nul.sh --failure-line '^  FAIL - ' \
+	--expect 'hides invisible items' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "NUL in the output: the named failure is CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && echo 0 || echo 1 )"
+# bash 4.4 and later warn of a NUL byte a $( ) meets (bash 3.2 never does).
+check "NUL in the output: no warning about the NUL byte" "$(grep -q 'ignored null byte' <<<"$OUT" && echo 1 || echo 0)"
+OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./nulfatal.sh \
+	--expect 'test_hides_invisible_items' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "NUL in the output: a broken run is still BROKEN, quoting the error" "$( [ "$STATUS" -eq 1 ] && grep -q '^BROKEN' <<<"$OUT" && grep -q 'OverwritePolicy" not found' <<<"$OUT" && echo 0 || echo 1 )"
+check "NUL in the output: file restored" "$(clean_tree && echo 0 || echo 1)"
+
 echo ""
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]
