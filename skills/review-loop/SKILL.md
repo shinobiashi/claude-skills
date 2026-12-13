@@ -448,7 +448,7 @@ C=<Base directory for this skill>/scripts/mutate-commit-check.sh
 - タグに関わる分岐（「タグのコミットからの ZIP の名前」など）は対象外。タグは作らない（クローンでも許可されない）
 - 呼び出しは `bash` のスクリプトなので、Bash ツールの zsh で `path` を変数名にして PATH を壊す類の事故は起きない。何件も試すときも、ループを書かずに 1 件ずつ呼ぶか、`bash -c` の中で書く
 
-`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（109件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
+`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（113件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 
