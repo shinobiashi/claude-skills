@@ -1,6 +1,6 @@
 ---
 name: saai-knowledge-sync
-description: リポジトリの Markdown の原稿（kb/・faq/ と manifest.json）を、SAAI Knowledge（FAQ / ナレッジベースの WordPress プラグイン）のサイトへ登録・更新するスキル。原稿をブロックエディターのマークアップに変換し（kbtool.py。段落・見出し・リスト・表・コード・画像）、変わった項目だけを下書きで送り、サイトが返した ID と状態を対応表に書き戻す。カテゴリー（saai_category）の階層と並び、商品への紐づけ（SAAI Knowledge for WooCommerce）、FAQ の並び順の決まり、公開前のプレビュー、公開後の確認までを含む。「ナレッジを登録して」「FAQ を作って登録して」「SAAI Knowledge に反映して」「readme の FAQ をサイトに載せて」「ナレッジの原稿を直したのでサイトも更新して」「docs/knowledge を同期して」などと言われたら使う。
+description: リポジトリの Markdown の原稿（kb/・faq/ と manifest.json）を、SAAI Knowledge（FAQ / ナレッジベースの WordPress プラグイン）のサイトへ登録・更新するスキル。原稿をブロックエディターのマークアップに変換し（kbtool.py。段落・見出し・リスト・表・コード・画像）、変わった項目だけを下書きで送り、サイトが返した ID と状態を対応表に書き戻す。カテゴリー（saai_category）の階層と並び、商品への紐づけ（SAAI Knowledge for WooCommerce）、FAQ の並び順の決まり、公開前のプレビュー、公開後の確認までを含む。URL を変えたときに、原稿の無い投稿（商品の説明など）に残った古いリンクを、1 回だけ出てくることを確かめて置き換えるスクリプト（replace-in-posts.js）も持つ。「ナレッジを登録して」「FAQ を作って登録して」「SAAI Knowledge に反映して」「readme の FAQ をサイトに載せて」「ナレッジの原稿を直したのでサイトも更新して」「docs/knowledge を同期して」「URL を変えたので商品の説明の古いリンクを直して」などと言われたら使う。
 ---
 
 # saai-knowledge-sync — 原稿から SAAI Knowledge へ登録・更新する
@@ -22,7 +22,9 @@ python3 -I "$K" apply   docs/knowledge payload.json results.txt  # サイトが�
 | `scripts/kbtool.py` | 原稿の検査、Markdown → ブロックのマークアップ、送るデータ（payload）の作成、対応表の更新 |
 | `scripts/send-payload.js` | 管理画面のページで動かす。payload を受け取るファイル入力を足し、WordPress の REST API へ 1 件ずつ送る（エンドポイントはページの `wpApiSettings.root` から作る） |
 | `scripts/read-results.js` | 送信の進み具合と結果（`file|id|status|same` の行）を読む |
+| `scripts/replace-in-posts.js` | 管理画面のページで動かす。原稿の無い投稿の文字列（古いリンク）を探し（find）、1 回だけ出てくることを確かめて置き換え（replace。既定は dry-run）、結果と元の本文を読む（results） |
 | `scripts/test-kbtool.sh` | kbtool.py のシナリオテスト（ネットワーク・ブラウザー不要） |
+| `scripts/test-replace-in-posts.sh` | replace-in-posts.js のシナリオテスト（Playwright の Chromium。管理画面と REST は `page.route` の偽物。`PLAYWRIGHT_DIR` で playwright の場所を変えられる） |
 
 ## 前提を確かめる
 
@@ -143,10 +145,41 @@ WordPress.com の連携なら `wpcom-content-terms-create`（`taxonomy: saai_cat
 
 `*.md` と `docs/` の下だけの変更なので、ドキュメントの更新として扱える（リポジトリの決まりに従う）。
 
+## 原稿の無い投稿のリンクを直す（URL を変えたとき）
+
+ナレッジの一覧の URL を変えたり、古い固定ページを転送に切り替えたりすると、原稿の無い投稿に古いリンクが残る（WooCommerce の商品の説明・短い説明、固定ページ、投稿など）。
+原稿のある項目は、原稿を直して `payload` で送る。原稿の無い投稿は `scripts/replace-in-posts.js` で、ログイン済みの管理画面のページから直す。
+本文はページの中で読んで置き換えるので、Claude が本文を写さない（連携の `wpcom-content-items-update` に本文を渡すと、一字違いが入りうる）。
+
+ファイルは 3 つの節（`// ---- find ----`・`// ---- replace ----`・`// ---- results ----`）に分かれている。節の行から次の節の行の手前までを `javascript_tool` で実行し、書き換えるのは節の先頭の設定（`NEEDLE`・`PLAN` など）だけにする。
+どの節も、処理をページの中で始めて最大 `WAIT_MS`（25 秒）待つ。終わらなければ `done: false` が返るので、`results` 節を `done` が true になるまで実行する。
+
+1. **探す（find）**: `NEEDLE` に古い文字列（例: `wc4jp-pro.work/kb/`）を書く。`TYPES` が `null` なら、REST に出ている投稿タイプをすべて探す（下書き・非公開・予約投稿も）。返った `hits` の `key`（`product/123` の形）が、計画のキーになる。
+   - `errors` に出たタイプは探せていない（0 件ではない）。`noContent` に出たタイプは本文を読めていない。
+   - `elsewhere` は、サイトの検索には当たったが、本文・抜粋・タイトルにそのままの文字列が無い投稿（大文字と小文字の違いなど）。
+   - `notSearched` のタイプ（メディア・メニューの項目・テンプレート・テンプレートパーツ）は探していない。メニューの画面とサイトエディターで見る。メタ（商品のメタにリンクを持つ拡張など）も探していない（WordPress の検索が見るのはタイトル・抜粋・本文だけ）。
+   - 空白・`"`・`,`・`+` を含む文字列と、`-` で始まる文字列は断る（WordPress の検索が語に分けたり、除外したりする）。それらを含まない一部で探す。
+   - タイトルの中の文字列（`title` の回数）は replace では直さない。管理画面で直す。
+2. **計画を書く**: `PLAN = { "product/123": [ [ "古い文字列", "新しい文字列" ] ] }`。古い文字列は、その投稿の本文と抜粋を合わせて**ちょうど 1 回だけ**出てくるものにする（`https://…/kb/install/` のように行き先ごとに書く）。本文と抜粋の両方にある文字列は、3 つ目に `"content"` か `"excerpt"` を書くと、そのフィールドの中だけで数える。回数は置き換える前の本文で数え、組どうしの範囲が重なると断る。
+3. **dry-run（`APPLY = false`、既定）**: 何も送らない。組ごとに、置き換える前（`was`）と後（`now`）の前後 40 字、**リンクの文字（`linkText`）**、行き先（`hrefBefore` → `hrefAfter`）が返る。
+   - リンクの文字と新しい行き先が合っているかを人が見る。行き先だけを変えると、文字が合わなくなることがある（2026-12-04 の作業では、「API の設定方法」というリンクの行き先がライセンスキーの有効化の記事になった）。
+   - 新しい URL が開くことを、送る前に `curl -sI -A '<ブラウザーの User-Agent>' <URL>` で確かめる。
+   - `skipped` の投稿は送られない（理由は `reasons`）。回数が 0 回・2 回以上の組を 1 つでも含む投稿は、まるごと飛ばす。`leftAfter` が 0 でない投稿は、新しい文字列が古い文字列を含んでいる。
+4. **送る**: dry-run の結果を利用者に見せ、了承を得てから、同じ `PLAN` のまま `APPLY = true` にして実行する。同じページで同じ計画の dry-run をしていないと断る。送る直前に投稿を読み直して数え直すので、dry-run の後に変わった投稿は飛ばす。送るのは変わったフィールド（`content`・`excerpt`）だけで、状態は送らない。
+5. **確かめる**: `lines` の `key|http|状態|same|left` を見る。HTTP が 200、状態が変わっていない（変わると `publish>draft` の形）、`same` が true（返った本文が送ったものと一字も違わない）、`left`（古い文字列の残り）が 0。`failed`・`statusChanged`・`changedByTheSite`・`stillFound` が空であることも確かめる。
+6. **元の本文を控える**: `results` 節を `SHOW = 'originals'` で実行し、返った JSON をそのまま scratchpad のファイル（`originals.json`）に保存して、写し違いが無いことを確かめる。全部が 1 回の答えに収まらないときは、`KEY` で 1 件ずつ取る。
+   ```bash
+   python3 -I -c 'import json,hashlib,sys; [print(o["key"], o["field"], len(o["text"].encode())==o["bytes"] and hashlib.sha256(o["text"].encode()).hexdigest()==o["sha256"]) for o in json.load(open(sys.argv[1]))]' originals.json
+   ```
+   リビジョンを持たない投稿タイプ（商品など）では、これが元に戻す手がかりになる。戻すときは、まず組を逆にした計画（`[ 新しい, 古い ]`）で dry-run → apply する（新しい文字列が 1 回だけなら、これで戻る）。ページを読み込み直すと、結果と元の本文は消える。控えを取るまで読み込み直さない。
+7. **もう一度探す**: find を同じ `NEEDLE` で実行し、`hits` が 0 件（残すと決めたものを除く）で `errors` が空であることを確かめる。公開ページは、キャッシュを避けるクエリ文字列（`?nocache=<時刻>`）を付けて確かめる（付けないと、エッジキャッシュに残った古いページを見る）。
+
 ## 落とし穴
 
 - **`javascript_tool` は 45 秒で打ち切られる**。37 件を 1 回の `await` で送ると途中で戻ってくるが、ページの中の処理は続いている。打ち切られても**やり直さず**、REST で件数を数えるか `read-results.js` で結果を待つ（2026-12-02、jp4wc-pro の初回）。`send-payload.js` はこのため、送信を待たずに戻る。
-- `javascript_tool` の出力は、`a=b&c=d` の形や `3.5.1` のような文字列を「Cookie」「JWT」と見て伏せることがある。結果は `=` を使わない形で返し、版数は `split('.')` して確かめる。
+- `javascript_tool` の出力は、`a=b&c=d` の形や `3.5.1` のような文字列を「Cookie」「JWT」と見て伏せることがある。結果は `=` を使わない形で返し、版数は `split('.')` して確かめる。`replace-in-posts.js` の `was`・`now`・元の本文は HTML なので `=` を含む（伏せられるかはまだ確かめていない）。前後の文字が伏せられたら、`linkText`・`hrefBefore`・`hrefAfter` で確かめるか、利用者に編集画面で見てもらう。元の本文は sha256 で照合できる。
+- `javascript_tool` で `await` を書けるのは、トップレベルと async の関数の中だけ。結果を待つ処理を async でない関数の中に `await` 付きで書くと SyntaxError になり、何も送られない（2026-12-04、商品の説明のリンクを直したとき。やり直しで済んだ）。`replace-in-posts.js` の節は `await ( async () => { … } )();` の形のまま実行する。
+- 送った本文と返った本文は、生の文字列のまま比べる（改行・空白・エンティティをそろえない）。2026-12-04 に直した商品の説明 2 件は、1 件がブロックのコメントの無いクラシックの HTML で改行が `\n`、もう 1 件がブロックのマークアップで改行が `\r\n` だった。そろえて比べると、サイトが改行を変えても `same` が true になる。
 - プレビュー（`/?post_type=…&p=<ID>&preview=true`）はパスが `/` なので、Jetpack Boost の LCP の最適化がトップページの分を当てることがあるとみられる。wc4jp-pro.work では、記事の最初の画像が `resize=864,651`（トップページの LCP 画像は `870,654`）で切り抜かれ、白い四角に見えた（公開済みの PRO の記事の画像には当たっていなかった）。画像の色と幅は、`img` の `src` を元のファイルに差し替えて確かめる（2026-12-05、JP4WC 無料版のナレッジ）。
 - サイトは、ナレッジと FAQ の本文でもショートコードを実行する（コードブロックの中も、リンクの `href` や画像の `src` のような引用符付きの属性の中も）。`kbtool.py` は本文とこれらの属性の `[` を `&#91;` にして送る（エディターのコードブロックが保存するのと同じ形。ブラウザーは属性の `&#91;` を `[` として読む）。これが無かったころは、`` `[jp4wc_law]` `` と書いた説明の場所に、ショートコードの出力（入力されていない項目のお知らせ）が出た（2026-12-06、固定ページで気づき、原稿も直した）。変換を変えても原稿のハッシュは変わらないので、送り直すときは `payload --all` で作り、送る項目だけを残す。
 - 下書きに `date` を付けておくと、公開してもその日時のままになる（FAQ の並びが崩れない）。
