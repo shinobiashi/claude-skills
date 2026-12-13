@@ -13,7 +13,7 @@
   `{sha}` の無い `--test-cmd` は断る。判定は `--expect-exit`（無ければ 1〜125 を捕捉。126・127・128 以上は何も判定しない）と `--expect` で、終了コードは `mutate-check.sh` と同じ。`--dry-run` は sha と `git diff --stat --summary` だけを出す。
   一時 index（`GIT_INDEX_FILE`）は検査のコマンドに渡さない。作者が設定されていなければ固定の名前で書き、`commit.gpgSign` があっても署名しない。
   wcpdf-jp-v1・v2 で手で組んでいた手順（v2 PR #5 の 15 件）から作った。手で組んだとき、`--add` を忘れて HEAD と同じツリーのコミットができ、検査が PASS して「捕まらない」と読んだ件（2 件）と、
-  変異を `git checkout` で戻すスクリプトが未コミットの修正を巻き戻した件を、スクリプトで起きないようにした。`scripts/test-mutate-commit-check.sh` はシナリオテスト 113 件（bash 3.2・Python 3.9 でも通る）
+  変異を `git checkout` で戻すスクリプトが未コミットの修正を巻き戻した件を、スクリプトで起きないようにした。`scripts/test-mutate-commit-check.sh` はシナリオテスト 114 件（bash 3.2・Python 3.9 でも通る）
 - `saai-knowledge-sync`: 新規。リポジトリの Markdown の原稿（`kb/`・`faq/` と `manifest.json`）を、SAAI Knowledge のサイトへ登録・更新する。
   `scripts/kbtool.py` は原稿を検査し（front matter、スラッグの重複、使えない書き方、ナレッジの見出しの有無、NBSP）、ブロックエディターのマークアップ（段落・見出し・リスト・表・コード・画像）に変換し、
   `manifest.json` と比べて新規と変わった項目だけの送信データを作り（新規は下書き。`--all` で全件、`--publish` で下書きの公開だけ）、サイトが返した ID・状態を書き戻す。

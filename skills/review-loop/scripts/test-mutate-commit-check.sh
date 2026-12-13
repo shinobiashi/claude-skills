@@ -379,9 +379,15 @@ check "identity: the caller's author is kept" "$( [ "$(git log -1 --format=%an "
 git config commit.gpgSign true
 git config gpg.program "$W/no-such-gpg"
 run --dry-run --remove license.txt
-check "commit.gpgSign: the commit is not signed" "$( [ "$STATUS" -eq 0 ] && [ -n "$(out_sha)" ] && echo 0 || echo 1 )"
+check "commit.gpgSign: the commit is still written, unsigned" "$( [ "$STATUS" -eq 0 ] && [ -n "$(out_sha)" ] && echo 0 || echo 1 )"
 git config --unset commit.gpgSign
 git config --unset gpg.program
+# commit-tree fails (a date git cannot read): no empty sha reaches the check,
+# which would take it as a usage error, read as CAUGHT.
+rm -f "$MARK"
+OUT="$(GIT_AUTHOR_DATE=garbage "$RUN_BASH" "$SCRIPT" --test-cmd "$MARKED" --remove license.txt 2>&1)"
+STATUS=$?
+check "commit-tree fails: exits 2 before the check runs" "$( [ "$STATUS" -eq 2 ] && [ ! -e "$MARK" ] && has 'could not write the mutated commit' && echo 0 || echo 1 )"
 check "nothing was left behind in the repository" "$(yes_if same_state)"
 check "no tag was ever made" "$( [ -z "$(git tag -l)" ] && echo 0 || echo 1 )"
 

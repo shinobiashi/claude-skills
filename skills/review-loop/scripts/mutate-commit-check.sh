@@ -408,7 +408,8 @@ TREE="$(tgit write-tree)" && [ -n "$TREE" ] || die "could not write the mutated 
 
 # The commit needs an author: the caller's when git knows one, else a fixed
 # name (git would refuse, and the check would get an empty sha). Never signed:
-# commit.gpgSign would ask for a key.
+# commit-tree does not read commit.gpgSign (git 2.54), and --no-gpg-sign keeps
+# it so should that change, rather than ask for a key.
 commit_tree() {
 	if git var GIT_AUTHOR_IDENT >/dev/null 2>&1 && git var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
 		git commit-tree --no-gpg-sign -p "$BASE" -m "mutate-commit-check: $DESC" "$TREE"
