@@ -23,7 +23,8 @@
 #    required (strict-json); --categories needs 2.2.0, which rejects an unknown category.
 # 5. Findings are counted by type and code; every ERROR is listed (--verbose lists the WARNINGs too).
 #    The work directory is removed at the end, also on failure, Ctrl-C, TERM, HUP and a closed output pipe
-#    (--keep keeps it).
+#    (--keep keeps it). A signal stops the host-side processes at once; a command already running in the
+#    container runs until it ends (stopping docker's client does not stop it), its results discarded.
 #    --summarize re-reads saved results (strict-json) without running anything.
 #
 # --ignore-codes is passed to Plugin Check and always printed (for example no_plugin_readme for a

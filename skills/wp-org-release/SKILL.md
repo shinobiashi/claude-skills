@@ -131,7 +131,9 @@ What it does:
 4. Counts the findings by type and code, lists every ERROR (`--verbose`: every WARNING too), and exits
    0 when there is no ERROR, 1 when there is one or the check could not be run or read, 2 on a usage error.
    The work directory is removed at the end, also on failure, Ctrl-C, TERM, HUP and when the output is piped
-   into a reader that stops early (`| head`) (`--keep` keeps it)
+   into a reader that stops early (`| head`) (`--keep` keeps it). A signal stops the build and `npx wp-env run`
+   on the host at once; a command already running in the container is not stopped by it and runs until it
+   ends, its results discarded with the work directory
 
 The first line names the ZIP, the number of files, the main file, the slug, the Plugin Check version and
 the environment; `ignored codes:` and `extra wp plugin check options:` lines follow when those were
