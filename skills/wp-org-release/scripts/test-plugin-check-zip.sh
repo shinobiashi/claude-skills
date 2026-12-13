@@ -444,6 +444,11 @@ export FAKE_PC_VERSION="2.2.0-beta1"
 run --zip "$W/good.zip" -- --categories=security
 rc_is 0 && has "with Plugin Check 2.2.0-beta1 on"
 check "a version with a suffix is compared by its numbers" $?
+reset
+export FAKE_PC_VERSION="1.5-rc7" FAKE_PC_FAIL=1
+run --zip "$W/good.zip"
+rc_is 1 && has "Plugin Check 1.5-rc7 is older than 1.6.0"
+check "a suffix is not read as more digits (1.5-rc7 is older than 1.6.0)" $?
 
 echo "zip checks"
 reset
@@ -554,6 +559,35 @@ if [ ! -f "$W/log/late" ]; then ok "HUP during --build: the build's own children
 reset
 "$BASH" "$SCRIPT" --zip "$W/good.zip" 2>/dev/null </dev/null | true
 if [ "$(left WordPress)" = 0 ]; then ok "output piped into a reader that has exited (SIGPIPE): the work directory is removed"; else bad "output piped into a reader that has exited (SIGPIPE): the work directory is removed"; fi
+
+# A signal during the clean-up of a finished run: ignored, so the clean-up ends and the exit code is the run's.
+mkdir -p "$W/rmbin"
+cat >"$W/rmbin/rm" <<'EOF'
+#!/bin/bash
+case "$*" in
+	*plugin-check-zip.*)
+		: >"$FAKE_LOG/rm-started"
+		i=0
+		while [ ! -f "$FAKE_LOG/rm-release" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+		;;
+esac
+exec /bin/rm "$@"
+EOF
+chmod +x "$W/rmbin/rm"
+reset
+run --zip "$W/good.zip"
+want=$RC
+reset
+PATH="$W/rmbin:$PATH" "$BASH" "$SCRIPT" --zip "$W/good.zip" >"$W/sig-out.txt" 2>&1 </dev/null &
+pid=$!
+i=0
+while [ ! -f "$W/log/rm-started" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+kill -TERM "$pid" 2>/dev/null
+: >"$W/log/rm-release"
+wait "$pid"
+rc=$?
+name="TERM during the clean-up of a finished run: ignored (exit $rc, the run's $want)"
+if [ -f "$W/log/rm-started" ] && [ "$rc" -eq "$want" ] && [ "$(left WordPress)" = 0 ]; then ok "$name"; else bad "$name"; fi
 
 echo ""
 echo "passed: $PASS  failed: $FAIL"

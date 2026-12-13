@@ -87,15 +87,16 @@ value_of() {
 	printf '%s\n' "$2"
 }
 
-# True when version $1 is at least $2 (both x.y.z; a suffix such as -beta1 is ignored).
+# True when version $1 is at least $2 (x.y.z). Each part is read up to its first non-digit, so a suffix
+# such as -beta1 or -rc7 is not read as more digits (1.5-rc7 is 1.5, not 1.57).
 version_at_least() {
 	local have want i h w
-	IFS=. read -r -a have <<<"${1%%[-+]*}"
+	IFS=. read -r -a have <<<"$1"
 	IFS=. read -r -a want <<<"$2"
 	for i in 0 1 2; do
 		h=${have[i]:-0}
 		w=${want[i]:-0}
-		h=${h//[!0-9]/}
+		h=${h%%[!0-9]*}
 		[ "${h:-0}" -gt "$w" ] && return 0
 		[ "${h:-0}" -lt "$w" ] && return 1
 	done
