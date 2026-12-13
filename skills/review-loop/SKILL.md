@@ -411,9 +411,10 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
 ```bash
 C=<Base directory for this skill>/scripts/mutate-commit-check.sh
 
-# 許していないトップのファイルを足す（コミットに無いパスも足せる）
+# 許していないトップのファイルを足す（コミットに無いパスも足せる）。--expect は破った規則を名指す行に絞る
+# （build-zip は `FAIL  <内容>` と出し、失敗のたびに `FAIL  no ZIP written` も出すので、`^FAIL` だけでは何も名指さない）
 "$C" --put extra.txt /path/to/scratchpad/extra.txt \
-     --expect-exit 1 --expect '^FAIL: .*extra\.txt' \
+     --expect-exit 1 --expect '^FAIL  .*extra\.txt' \
      --test-cmd 'bash bin/build-zip.sh --out /path/to/scratchpad/zip {sha}'
 
 # 文字列を差し替える / 行を消す / ファイル・ディレクトリを消す / リンクを置く / モードを変える（組み合わせてよい。書いた順に当たる）
@@ -432,7 +433,8 @@ C=<Base directory for this skill>/scripts/mutate-commit-check.sh
 - `--replace`・`--delete-matching` は、作るコミットの中のファイル（起点の版に、それまでの変異を当てたもの）を読む。作業ツリーの未コミットの内容は混ざらない。
   行末の扱い・正規表現は `mutate-check.sh` と同じ（CRLF は CRLF のまま。`<old>` と正規表現は改行を `\n` として見る。`--delete-matching` は Python の正規表現）。
   内容は書いたまま入れる（`core.autocrlf`・attributes で変えない。CRLF や空のファイルを置く変異が LF に戻らない）。`--put` は、既にあるファイルならそのモードを保ち、
-  新しいパスなら `<src>` の実行ビットで 100755 / 100644
+  新しいパスなら `<src>` の実行ビットで 100755 / 100644。`--chmod` もモードだけを変える（`update-index --chmod` は、`read-tree` で作った一時 index の項目を
+  作業ツリーのファイルから読み直すので使わない。使うと、未コミットの変更や、古い `--base` に対して HEAD 側の中身がコミットに混ざった）
 - **no-op の変異を拒否する**（exit 2。検査は走らない）: 当たらない `--replace`・`--delete-matching`、同じ中身の `--put`、同じモードの `--chmod`、無いパスの `--remove`、
   打ち消し合う組み合わせ（足して消す。最後のツリーが起点のツリーと同じ）。`update-index` は、無いパスの `--force-remove` や同じモードの `--chmod` を何も言わずに exit 0 で終えるので、
   変異ごとに一時 index の項目が変わったかを見る（実績: `--add` を忘れた `update-index` が失敗し、HEAD と同じツリーのコミットで検査が PASS して「捕まらない」と読んだ。wcpdf-jp-v2 PR #5 で 2 件）
@@ -448,7 +450,7 @@ C=<Base directory for this skill>/scripts/mutate-commit-check.sh
 - タグに関わる分岐（「タグのコミットからの ZIP の名前」など）は対象外。タグは作らない（クローンでも許可されない）
 - 呼び出しは `bash` のスクリプトなので、Bash ツールの zsh で `path` を変数名にして PATH を壊す類の事故は起きない。何件も試すときも、ループを書かずに 1 件ずつ呼ぶか、`bash -c` の中で書く
 
-`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（114件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
+`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（122件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 

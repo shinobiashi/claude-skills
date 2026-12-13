@@ -11,9 +11,11 @@
   変異は `--put`・`--replace`・`--delete-matching`・`--remove`（ディレクトリも）・`--symlink`・`--chmod` を書いた順に組み合わせる（パスはコミットの中のパス。`--replace`・`--delete-matching` は作業ツリーでなくコミットの中のファイルを読み、行末は `mutate-check.sh` と同じく保つ）。
   内容は `hash-object --no-filters` で書いたまま入れる（`core.autocrlf` で CRLF の変異が LF に戻らない）。変異ごとと最後のツリーで no-op を断る（`update-index` は無いパスの `--force-remove`・同じモードの `--chmod` を exit 0 で終える）。
   `{sha}` の無い `--test-cmd` は断る。判定は `--expect-exit`（無ければ 1〜125 を捕捉。126・127・128 以上は何も判定しない）と `--expect` で、終了コードは `mutate-check.sh` と同じ。`--dry-run` は sha と `git diff --stat --summary` だけを出す。
+  `--chmod` は `update-index --chmod` を使わず、項目のモードだけを書き換える（`read-tree` で作った一時 index の項目は stat の情報が無く、`--chmod` が作業ツリーのファイルを読み直して、未コミットの中身がコミットに混ざった。review-loop R1）。
+  値を取るオプションの空の値（`--expect-exit ''` など）は断る。`--expect` の照合は出力に NUL があっても行として読む（`grep -a`）。
   一時 index（`GIT_INDEX_FILE`）は検査のコマンドに渡さない。作者が設定されていなければ固定の名前で書き、`commit.gpgSign` があっても署名しない。
   wcpdf-jp-v1・v2 で手で組んでいた手順（v2 PR #5 の 15 件）から作った。手で組んだとき、`--add` を忘れて HEAD と同じツリーのコミットができ、検査が PASS して「捕まらない」と読んだ件（2 件）と、
-  変異を `git checkout` で戻すスクリプトが未コミットの修正を巻き戻した件を、スクリプトで起きないようにした。`scripts/test-mutate-commit-check.sh` はシナリオテスト 114 件（bash 3.2・Python 3.9 でも通る）
+  変異を `git checkout` で戻すスクリプトが未コミットの修正を巻き戻した件を、スクリプトで起きないようにした。`scripts/test-mutate-commit-check.sh` はシナリオテスト 122 件（bash 3.2・Python 3.9 でも通る）
 - `saai-knowledge-sync`: 新規。リポジトリの Markdown の原稿（`kb/`・`faq/` と `manifest.json`）を、SAAI Knowledge のサイトへ登録・更新する。
   `scripts/kbtool.py` は原稿を検査し（front matter、スラッグの重複、使えない書き方、ナレッジの見出しの有無、NBSP）、ブロックエディターのマークアップ（段落・見出し・リスト・表・コード・画像）に変換し、
   `manifest.json` と比べて新規と変わった項目だけの送信データを作り（新規は下書き。`--all` で全件、`--publish` で下書きの公開だけ）、サイトが返した ID・状態を書き戻す。
