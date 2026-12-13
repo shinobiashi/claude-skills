@@ -116,13 +116,19 @@ add_mutation() {
 need() {
 	[ "$1" -gt "$2" ] || die "$3 needs $4"
 }
+# An option whose value is empty: --expect-exit '' or --expect '' (a variable
+# that was never set) silently fell back to the default, and a usage error of
+# the check read as CAUGHT.
+nonempty() {
+	[ -n "$2" ] || die "$1 has an empty value"
+}
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--test-cmd) need $# 1 "$1" '<command>'; TEST_CMD="$2"; shift 2 ;;
-		--base) need $# 1 "$1" '<ref>'; BASE_REF="$2"; shift 2 ;;
-		--expect-exit) need $# 1 "$1" '<n>'; EXPECT_EXIT="$2"; shift 2 ;;
-		--expect) need $# 1 "$1" '<ERE>'; EXPECT="$2"; shift 2 ;;
+		--test-cmd) need $# 1 "$1" '<command>'; nonempty "$1" "$2"; TEST_CMD="$2"; shift 2 ;;
+		--base) need $# 1 "$1" '<ref>'; nonempty "$1" "$2"; BASE_REF="$2"; shift 2 ;;
+		--expect-exit) need $# 1 "$1" '<n>'; nonempty "$1" "$2"; EXPECT_EXIT="$2"; shift 2 ;;
+		--expect) need $# 1 "$1" '<ERE>'; nonempty "$1" "$2"; EXPECT="$2"; shift 2 ;;
 		--dry-run|-n) DRY_RUN=1; shift ;;
 		--quiet|-q) QUIET=1; shift ;;
 		--put) need $# 2 "$1" '<path> <src>'; add_mutation put "$2" "$3"; shift 3 ;;
@@ -384,8 +390,8 @@ while [ "$i" -lt "$N_MUT" ]; do
 			;;
 		chmod)
 			case "$a" in
-				644|100644) flag=-x ;;
-				755|100755) flag=+x ;;
+				644|100644) mode=100644 ;;
+				755|100755) mode=100755 ;;
 				*) die "$label: the mode is 644 or 755, not $a" ;;
 			esac
 			case "$ENTRY_MODE" in
@@ -393,7 +399,11 @@ while [ "$i" -lt "$N_MUT" ]; do
 				'') die "$label: the commit has no file $p" ;;
 				*) die "$label: $p is not a regular file in the commit (mode $ENTRY_MODE)" ;;
 			esac
-			tgit update-index --chmod="$flag" -- "$p" || die "$label: could not change the mode of $p"
+			# Not `update-index --chmod`: it reads the file in the working tree
+			# again first (an entry from read-tree has no stat data), and the
+			# commit got the working tree's content — uncommitted changes, or
+			# HEAD's over an older --base — or refused a path only --put had made.
+			set_entry "$mode" "$ENTRY_SHA" "$p"
 			;;
 	esac
 	# The mutation that matched nothing, put the same bytes, or set the mode
@@ -451,9 +461,11 @@ bash -c "$RUN_CMD" >"$OUT_FILE" 2>&1
 STATUS=$?
 
 # Collected once, without a pipe (pipefail would read grep -q's early exit as
-# a failure), and with -e: a pattern may start with "-".
+# a failure), and with -e: a pattern may start with "-". -a: output with a NUL
+# byte is "binary" to grep, which then prints "Binary file … matches" instead
+# of the line (GNU grep 3.5 and later to stderr, leaving nothing to match).
 MATCHED=""
-[ -z "$EXPECT" ] || MATCHED="$(grep -E -e "$EXPECT" "$OUT_FILE" || true)"
+[ -z "$EXPECT" ] || MATCHED="$(grep -a -E -e "$EXPECT" "$OUT_FILE" || true)"
 
 show_tail() {
 	printf -- '--- the last lines of its output ---\n'

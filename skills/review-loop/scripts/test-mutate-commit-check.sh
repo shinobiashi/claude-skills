@@ -134,6 +134,13 @@ check "dirty tree: the uncommitted text is not in the mutated commit" "$(git sho
 run --dry-run --replace includes/b.php 'b' 'B'
 SHA="$(out_sha)"
 check "dirty tree: the staged content is not in the mutated commit" "$(git show "$SHA:includes/b.php" | grep -q 'staged' && echo 1 || echo 0)"
+printf '#!/bin/sh\necho UNCOMMITTED\n' > bin/run.sh
+run --dry-run --chmod bin/run.sh 644
+SHA="$(out_sha)"
+check "dirty tree: --chmod changes the mode only" "$( [ "$STATUS" -eq 0 ] && [ "$(git rev-parse "$SHA:bin/run.sh")" = "$(git rev-parse "HEAD:bin/run.sh")" ] && [ "$(git ls-tree "$SHA" bin/run.sh | cut -c1-6)" = 100644 ] && echo 0 || echo 1 )"
+run --dry-run --chmod includes/b.php 755
+check "dirty tree: --chmod of a staged file takes the committed content" "$( [ "$STATUS" -eq 0 ] && [ "$(git rev-parse "$(out_sha):includes/b.php")" = "$(git rev-parse "HEAD:includes/b.php")" ] && echo 0 || echo 1 )"
+git checkout -q -- bin/run.sh
 git checkout -q -- plugin.php
 git reset -q -- includes/b.php && git checkout -q -- includes/b.php
 rm -f notes.txt
@@ -198,6 +205,11 @@ check "chain: --replace on a link is refused" "$( [ "$STATUS" -eq 2 ] && has 'is
 run --dry-run --replace docs 'v2' 'x'
 check "replace: a directory is not a file" "$( [ "$STATUS" -eq 2 ] && has 'the commit has no file docs' && echo 0 || echo 1 )"
 
+run --dry-run --put new.sh "$W/alpha.txt" --chmod new.sh 755
+check "chain: put then chmod on a new path" "$( [ "$STATUS" -eq 0 ] && [ "$(git show "$(out_sha):new.sh")" = alpha ] && [ "$(git ls-tree "$(out_sha)" new.sh | cut -c1-6)" = 100755 ] && echo 0 || echo 1 )"
+run --dry-run --put bin/run.sh "$W/alpha.txt" --chmod bin/run.sh 644
+check "chain: put then chmod keeps the put content" "$( [ "$STATUS" -eq 0 ] && [ "$(git show "$(out_sha):bin/run.sh")" = alpha ] && echo 0 || echo 1 )"
+
 # ---- 9. modes of --put
 printf '#!/bin/sh\n' > "$W/exec.sh" && chmod +x "$W/exec.sh"
 run --dry-run --put tool.sh "$W/exec.sh"
@@ -256,6 +268,8 @@ run --test-cmd "$CHECK" --base "$FIRST" --replace docs/readme.md 'v1' 'v0'
 SHA="$(out_sha)"
 check "base: mutates the given commit" "$( [ "$(git show "$SHA:docs/readme.md")" = v0 ] && echo 0 || echo 1 )"
 check "base: it is the parent" "$( [ "$(git rev-parse "$SHA^")" = "$FIRST" ] && echo 0 || echo 1 )"
+run --dry-run --base "$FIRST" --chmod docs/readme.md 755
+check "base: --chmod keeps the base's content" "$( [ "$STATUS" -eq 0 ] && [ "$(git show "$(out_sha):docs/readme.md")" = v1 ] && [ "$(git diff --numstat "$FIRST" "$(out_sha)")" = "$(printf '0\t0\tdocs/readme.md')" ] && echo 0 || echo 1 )"
 run --test-cmd "$CHECK" --base no-such-ref --remove license.txt
 check "base: an unknown ref is refused" "$( [ "$STATUS" -eq 2 ] && has 'not a commit' && echo 0 || echo 1 )"
 
@@ -284,6 +298,12 @@ run --test-cmd "$CHECK" --remove license.txt --expect-exit 0
 check "expect-exit: 0 is refused" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
 run --test-cmd "$CHECK" --remove license.txt --expect-exit x
 check "expect-exit: a non-number is refused" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
+run --test-cmd "$CHECK"' extra-arg' --remove license.txt --expect-exit ''
+check "expect-exit: an empty value is refused, not the default" "$( [ "$STATUS" -eq 2 ] && has '--expect-exit has an empty value' && echo 0 || echo 1 )"
+run --test-cmd "$CHECK" --remove license.txt --expect ''
+check "expect: an empty value is refused" "$( [ "$STATUS" -eq 2 ] && has '--expect has an empty value' && echo 0 || echo 1 )"
+run --test-cmd 'printf "FAIL  binary\0output\n"; echo {sha} >/dev/null; exit 1' --remove license.txt --expect-exit 1 --expect '^FAIL  binary'
+check "expect: a NUL in the output still matches the line" "$( [ "$STATUS" -eq 0 ] && grep -q '^--- matching lines ---$' <<<"$OUT" && has_re '^FAIL  binary' && ! has 'Binary file' && echo 0 || echo 1 )"
 run --test-cmd "$CHECK" --remove license.txt --quiet
 check "quiet: prints only the verdict" "$( [ "$STATUS" -eq 0 ] && [ "$OUT" = 'CAUGHT: the check failed on the mutated commit (exit 1).' ] && echo 0 || echo 1 )"
 
