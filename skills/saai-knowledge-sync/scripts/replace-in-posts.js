@@ -7,7 +7,9 @@
 //   find     - which posts have the string: counts and the text around it
 //   replace  - a plan of [old, new] pairs per post. APPLY = false (the
 //              default) only shows what would change; APPLY = true sends it,
-//              and only after a dry run of the same plan on this page
+//              only after a dry run of the same plan on this page was read,
+//              and only the posts that dry run showed, as they were then. One
+//              dry run allows one apply
 //   results  - the last run again (when it took longer than WAIT_MS), or the
 //              bodies as they were before apply replaced them
 //
@@ -25,7 +27,7 @@
 
 // ---- find ----
 await ( async () => {
-	const NEEDLE = ''; // the string to look for, as stored: no spaces, double quotes, commas or plus signs
+	const NEEDLE = ''; // the string to look for, as stored: no spaces, " , + & < > \ or %xx
 	const TYPES = null; // REST bases to search, e.g. [ 'posts', 'pages', 'product' ]; null: every post type
 	const WAIT_MS = 25000;
 
@@ -51,9 +53,13 @@ await ( async () => {
 	if ( typeof NEEDLE !== 'string' || ! NEEDLE ) {
 		return 'set NEEDLE to the string to look for';
 	}
-	// WordPress search splits the words at these and drops the ones that start with "-".
-	if ( /[\s",+]/.test( NEEDLE ) || NEEDLE.startsWith( '-' ) ) {
-		return 'refused: WordPress search would split NEEDLE into words (a space, a double quote, a comma or a plus sign) or exclude it (a leading "-"): look for a part without them';
+	// WordPress search splits the words at spaces, double quotes, commas and plus signs, and drops
+	// the ones that start with "-". The REST API cleans the search (sanitize_text_field: tags and
+	// %xx octets go) and WP_Query strips backslashes, so a NEEDLE with these would be looked for as
+	// another string and find nothing. Block attributes store & as \u0026 (and " as \u0022), so a
+	// NEEDLE with & would miss the copies there.
+	if ( /[\s",+&<>\\]/.test( NEEDLE ) || /%[0-9a-f]{2}/i.test( NEEDLE ) || NEEDLE.startsWith( '-' ) ) {
+		return 'refused: NEEDLE has a space or one of " , + & < > \\ or a %xx octet, or starts with "-": WordPress search would split, change or exclude it (and block attributes store & as \\u0026). Look for a part without them, such as the path before a percent-encoded slug';
 	}
 	const rest = ( path, query ) => {
 		const url = new URL( api.root + path, location.href );
@@ -94,7 +100,9 @@ await ( async () => {
 			let failed = false;
 			for ( let page = 1, pages = 1; page <= pages; page++ ) {
 				run.progress = base + ' page ' + page;
-				const r = await rest( 'wp/v2/' + base, { search: NEEDLE, status: 'any', context: 'edit', per_page: 100, page, _fields: 'id,slug,status,link,title,content,excerpt' } );
+				// Only the raw fields: asking for "content" whole runs the_content for every post. The
+				// excerpt is still rendered (WordPress builds it whenever any part of it is asked for).
+				const r = await rest( 'wp/v2/' + base, { search: NEEDLE, status: 'any', context: 'edit', per_page: 100, page, _fields: 'id,slug,status,link,title.raw,content.raw,excerpt.raw' } );
 				if ( ! r.ok ) {
 					let code = '';
 					try {
@@ -174,8 +182,14 @@ await ( async () => {
 		return 'set PLAN to { "<rest base>/<id>": [ [ old, new ] ] } (the keys of find)';
 	}
 	const planText = JSON.stringify( PLAN );
-	if ( APPLY === true && state.dryRun !== planText ) {
-		return 'refused: run this PLAN with APPLY = false on this page first, and check every change, link text and destination';
+	const dry = state.dryRun;
+	if ( APPLY === true ) {
+		if ( ! dry || dry.plan !== planText ) {
+			return 'refused: run this PLAN with APPLY = false on this page first, and check every change, link text and destination (one dry run allows one apply)';
+		}
+		if ( ! dry.run.seen ) {
+			return 'refused: the dry run of this PLAN has not been read yet: run the results section, and check every change, link text and destination';
+		}
 	}
 	const rest = ( path, query, init ) => {
 		const url = new URL( api.root + path, location.href );
@@ -314,6 +328,16 @@ await ( async () => {
 
 	const run = { kind: 'replace', apply: APPLY === true, done: false, progress: 'starting' };
 	state.runs.push( run );
+	// The bodies the dry run showed, by key. Apply sends only those posts, only as they were then.
+	// A dry run allows one apply: a second one could replace again (a new string that contains its
+	// old one, or a swap) without anyone seeing it first.
+	const shown = run.apply ? dry.run.texts : null;
+	if ( run.apply ) {
+		state.dryRun = null;
+	} else {
+		run.texts = {};
+	}
+	const UNFILTERED = 'https://api.w.org/action-unfiltered-html';
 	const work = async () => {
 		const view = { kind: 'replace', apply: run.apply, posts: [], skipped: [] };
 		if ( run.apply ) {
@@ -327,15 +351,30 @@ await ( async () => {
 				view.skipped.push( { key, reasons: [ 'the key is not "<rest base>/<id>", like product/123' ] } );
 				continue;
 			}
+			if ( shown && ! shown[ key ] ) {
+				view.skipped.push( { key, reasons: [ 'the dry run did not show this post (it was skipped there): run the dry run again' ] } );
+				continue;
+			}
 			const path = 'wp/v2/' + m[ 1 ] + '/' + m[ 2 ];
-			// Read the post now, also when applying: it may have changed since the dry run.
-			const r = await rest( path, { context: 'edit', _fields: 'id,slug,status,link,content,excerpt' } );
+			// Read the post now, also when applying: it may have changed since the dry run. _links
+			// says whether this user may save unfiltered HTML.
+			const r = await rest( path, { context: 'edit', _fields: 'id,slug,status,link,content.raw,excerpt.raw,_links' } );
 			if ( ! r.ok ) {
 				view.skipped.push( { key, reasons: [ 'could not read the post: HTTP ' + r.status ] } );
 				continue;
 			}
 			const p = await r.json();
 			const text = { content: raw( p.content ), excerpt: raw( p.excerpt ) };
+			if ( ! ( p._links && p._links[ UNFILTERED ] ) ) {
+				// Without unfiltered_html (a multisite's site admin, DISALLOW_UNFILTERED_HTML), saving
+				// runs the whole body through kses: iframes, scripts and more would go, not only the plan.
+				view.skipped.push( { key, reasons: [ 'this user may not save unfiltered HTML: WordPress would filter the whole body (kses) on save. Log in as a user who has unfiltered_html, such as the administrator of a single site' ] } );
+				continue;
+			}
+			if ( shown && ( text.content !== shown[ key ].content || text.excerpt !== shown[ key ].excerpt ) ) {
+				view.skipped.push( { key, reasons: [ 'the post changed since the dry run: run the dry run again and check it' ] } );
+				continue;
+			}
 			const checked = plan( pairs, text );
 			if ( checked.problems ) {
 				view.skipped.push( { key, reasons: checked.problems } );
@@ -348,6 +387,7 @@ await ( async () => {
 			}
 			view.posts.push( post );
 			if ( ! run.apply ) {
+				run.texts[ key ] = text;
 				continue;
 			}
 			// Keep the bodies as they are now before sending: an undo needs them even when the site
@@ -396,7 +436,7 @@ await ( async () => {
 		( view ) => {
 			run.view = view;
 			if ( ! run.apply ) {
-				state.dryRun = planText;
+				state.dryRun = { plan: planText, run };
 			}
 		},
 		( e ) => {
@@ -406,7 +446,11 @@ await ( async () => {
 		run.done = true;
 	} );
 	await Promise.race( [ job, new Promise( ( resolve ) => setTimeout( resolve, WAIT_MS ) ) ] );
-	return run.done ? Object.assign( { done: true }, run.view ) : { done: false, kind: 'replace', apply: run.apply, progress: run.progress, next: 'run the results section until done is true' };
+	if ( ! run.done ) {
+		return { done: false, kind: 'replace', apply: run.apply, progress: run.progress, next: 'run the results section until done is true' };
+	}
+	run.seen = true; // its view is returned now: an apply may follow this dry run
+	return Object.assign( { done: true }, run.view );
 } )();
 
 // ---- results ----
@@ -423,5 +467,9 @@ await ( async () => {
 		return all.length ? all : 'apply has not replaced anything on this page' + ( KEY ? ' for ' + KEY : '' );
 	}
 	const last = state.runs[ state.runs.length - 1 ];
-	return last.done ? Object.assign( { done: true }, last.view ) : { done: false, kind: last.kind, progress: last.progress };
+	if ( ! last.done ) {
+		return { done: false, kind: last.kind, progress: last.progress };
+	}
+	last.seen = true; // a dry run read here may be applied
+	return Object.assign( { done: true }, last.view );
 } )();

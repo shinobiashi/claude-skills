@@ -115,9 +115,28 @@ const makeSite = ( opts = {} ) => {
 		opts,
 	};
 	const find = ( base, id ) => ( site.posts[ base ] || [] ).find( ( p ) => p.id === id );
-	const asJson = ( base, p, edit ) => {
+	// _fields as WordPress reads it: top-level names and "field.sub"; _links only when asked for.
+	const asJson = ( base, p, edit, fields ) => {
 		const field = ( v ) => ( edit && ! ( opts.noRaw || [] ).includes( base ) ? { raw: v, rendered: v } : { rendered: v } );
-		return { id: p.id, slug: p.slug, status: p.status, link: ORIGIN + '/' + base + '/' + p.slug + '/', title: field( p.title ), content: field( p.content ), excerpt: field( p.excerpt ) };
+		const self = [ { href: site.root + 'wp/v2/' + base + '/' + p.id } ];
+		const links = edit && ! opts.noUnfiltered ? { self, 'https://api.w.org/action-unfiltered-html': self } : { self };
+		const data = { id: p.id, slug: p.slug, status: p.status, link: ORIGIN + '/' + base + '/' + p.slug + '/', title: field( p.title ), content: field( p.content ), excerpt: field( p.excerpt ), _links: links };
+		if ( ! fields ) {
+			return data;
+		}
+		const out = {};
+		for ( const f of fields.split( ',' ) ) {
+			const [ top, sub ] = f.split( '.' );
+			if ( ! ( top in data ) ) {
+				continue;
+			}
+			if ( sub === undefined ) {
+				out[ top ] = data[ top ];
+			} else if ( data[ top ] && sub in data[ top ] ) {
+				out[ top ] = Object.assign( out[ top ] || {}, { [ sub ]: data[ top ][ sub ] } );
+			}
+		}
+		return out;
 	};
 	site.handle = async ( route ) => {
 		const req = route.request();
@@ -159,7 +178,7 @@ const makeSite = ( opts = {} ) => {
 			const per = Number( q.per_page || 10 );
 			const page = Number( q.page || 1 );
 			const pages = Math.max( 1, Math.ceil( list.length / per ) );
-			return json( 200, list.slice( ( page - 1 ) * per, page * per ).map( ( p ) => asJson( base, p, q.context === 'edit' ) ), { 'X-WP-Total': String( list.length ), 'X-WP-TotalPages': String( pages ) } );
+			return json( 200, list.slice( ( page - 1 ) * per, page * per ).map( ( p ) => asJson( base, p, q.context === 'edit', q._fields ) ), { 'X-WP-Total': String( list.length ), 'X-WP-TotalPages': String( pages ) } );
 		}
 		m = /^\/wp\/v2\/([a-z0-9_-]+)\/(\d+)$/.exec( restPath );
 		if ( m ) {
@@ -170,10 +189,14 @@ const makeSite = ( opts = {} ) => {
 				return json( 404, { code: 'rest_post_invalid_id' } );
 			}
 			if ( req.method() === 'GET' ) {
+				if ( ( opts.failRead || {} )[ key ] ) {
+					opts.failRead[ key ]--;
+					return json( 503, { code: 'service_unavailable' } );
+				}
 				if ( opts.beforeRead ) {
 					opts.beforeRead( key, p, site );
 				}
-				return json( 200, asJson( base, p, q.context === 'edit' ) );
+				return json( 200, asJson( base, p, q.context === 'edit', q._fields ) );
 			}
 			if ( ( opts.failPost || {} )[ key ] ) {
 				return json( opts.failPost[ key ], { code: 'rest_cannot_edit' } );
@@ -243,6 +266,8 @@ const scenarios = {
 		check( 'find lists a post the site search matched but the exact string is not in', v && v.elsewhere.length === 1 && v.elsewhere[ 0 ].key === 'posts/5' && ! hit( v, 'posts/5' ), v && v.elsewhere );
 		check( 'find adds up the posts and the places', v && v.done === true && v.found === 7 && v.hits.length === 4 && v.searched.join() === 'product,pages,posts', v && { found: v.found, hits: v.hits.length, searched: v.searched } );
 		check( 'find sends nothing', posts( site, 'POST' ).length === 0 );
+		const asked = site.requests.filter( ( r ) => /^\/wp\/v2\/(product|pages|posts)$/.test( r.path ) ).map( ( r ) => ( r.query._fields || '' ).split( ',' ) );
+		check( 'find asks for the raw fields only (asking for content whole renders it)', asked.length === 3 && asked.every( ( f ) => f.includes( 'content.raw' ) && f.includes( 'excerpt.raw' ) && f.includes( 'title.raw' ) && ! f.includes( 'content' ) && ! f.includes( 'title' ) ), asked );
 	},
 
 	async 'find-every-type'() {
@@ -281,13 +306,17 @@ const scenarios = {
 	async 'find-refuses'() {
 		const site = makeSite();
 		const { run } = await open( site );
-		const bad = [ 'href="https://shop.test/kb/', 'kb install', 'a,b', 'a+b', '-kb', '' ];
+		const bad = [ 'href="https://shop.test/kb/', 'kb install', 'a,b', 'a+b', '-kb', '/kb/%e3%82%a4/', '/kb/%E3/', 'a\\b', '<a href', 'kb/>', '?a=1&b=2', '' ];
 		const out = [];
 		for ( const n of bad ) {
 			out.push( await run( 'find', { NEEDLE: n, TYPES: [ 'product' ] } ) );
 		}
-		check( 'find refuses a string WordPress search would split or exclude', out.slice( 0, 5 ).every( ( o ) => typeof o === 'string' && o.startsWith( 'refused' ) ) && typeof out[ 5 ] === 'string' && out[ 5 ].startsWith( 'set NEEDLE' ), out );
+		check( 'find refuses a string WordPress search would split or exclude', out.slice( 0, 5 ).every( ( o ) => typeof o === 'string' && o.startsWith( 'refused' ) ) && typeof out[ 11 ] === 'string' && out[ 11 ].startsWith( 'set NEEDLE' ), out );
+		check( 'find refuses a string the REST API would change (%xx, a backslash, < or >)', out.slice( 5, 10 ).every( ( o ) => typeof o === 'string' && o.startsWith( 'refused' ) ), out.slice( 5, 10 ) );
+		check( 'find refuses &, which block attributes store as \\u0026', typeof out[ 10 ] === 'string' && out[ 10 ].startsWith( 'refused' ) && out[ 10 ].includes( 'u0026' ), out[ 10 ] );
 		check( 'find asks the site nothing for a refused string', site.requests.length === 0, site.requests );
+		const fine = await run( 'find', { NEEDLE: '%/kb/', TYPES: [ 'product' ] } );
+		check( 'find takes a percent sign that is not an octet', fine && fine.done === true, fine );
 	},
 
 	async 'dry-run'() {
@@ -412,6 +441,38 @@ const scenarios = {
 		check( 'a dry run warns when a new string contains its old one', p && p.leftAfter === 1 && typeof p.note === 'string' && p.note.includes( 'still found 1 times' ), p );
 		const a = await run( 'replace', { PLAN: plan, APPLY: true } );
 		check( 'apply counts the old strings the site still has', a && a.lines[ 0 ] === 'product/101|200|publish|true|1' && a.stillFound.join() === 'product/101', a );
+		const again = await run( 'replace', { PLAN: plan, APPLY: true } );
+		check( 'a second apply without a new dry run is refused (it would replace again)', typeof again === 'string' && again.startsWith( 'refused' ) && posts( site, 'POST' ).length === 1 && ! site.posts.product[ 0 ].content.includes( 'v2/v2/' ), again );
+	},
+
+	async 'left-in-excerpt'() {
+		// A pair with no field, found in the excerpt only: what is left is counted there too.
+		const START = 'https://shop.test/kb/start/';
+		const site = makeSite();
+		const { run } = await open( site );
+		const plan = { 'product/101': [ [ START, START + 'v2/' ] ] };
+		const v = await run( 'replace', { PLAN: plan } );
+		const a = await run( 'replace', { PLAN: plan, APPLY: true } );
+		check( 'the old strings left are counted in the excerpt for a pair without a field', post( v, 'product/101' ) && post( v, 'product/101' ).leftAfter === 1 && a && a.lines[ 0 ] === 'product/101|200|publish|true|1', { v, a } );
+	},
+
+	async 'read-failed'() {
+		const site = makeSite( { failRead: { 'product/101': 1 } } );
+		const { run } = await open( site );
+		const plan = { 'product/101': [ [ API_OLD, API_NEW ] ], 'product/102': [ [ INSTALL_OLD, INSTALL_NEW ] ] };
+		const d = await run( 'replace', { PLAN: plan } );
+		const a = await run( 'replace', { PLAN: plan, APPLY: true } );
+		check( 'a post the dry run could not read is not sent by apply', skip( d, 'product/101' ) && skip( d, 'product/101' ).reasons[ 0 ].includes( 'HTTP 503' ) && skip( a, 'product/101' ) && skip( a, 'product/101' ).reasons[ 0 ].includes( 'did not show' ) && posts( site, 'POST' ).map( ( r ) => r.path ).join() === '/wp/v2/product/102', { d, a } );
+	},
+
+	async unfiltered() {
+		const site = makeSite( { noUnfiltered: true } );
+		const { run } = await open( site );
+		const plan = { 'product/101': [ [ API_OLD, API_NEW ] ] };
+		const d = await run( 'replace', { PLAN: plan } );
+		const a = await run( 'replace', { PLAN: plan, APPLY: true } );
+		check( 'a user who may not save unfiltered HTML is stopped at the dry run', skip( d, 'product/101' ) && skip( d, 'product/101' ).reasons[ 0 ].includes( 'unfiltered HTML' ) && d.posts.length === 0, d );
+		check( 'and apply sends nothing', a && a.lines && a.lines.length === 0 && posts( site, 'POST' ).length === 0, a );
 	},
 
 	async 'fields'() {
@@ -453,8 +514,11 @@ const scenarios = {
 		check( 'apply sends no status', sent.every( ( r ) => ! ( 'status' in r.body ) ) );
 		check( 'apply gives http, status, same and the old strings left for each post', a && a.done === true && a.lines.join() === 'product/101|200|publish|true|0,product/102|200|publish|true|0', a && a.lines );
 		check( 'apply has nothing to warn about when the site kept everything', a && a.failed.length === 0 && a.statusChanged.length === 0 && a.changedByTheSite.length === 0 && a.stillFound.length === 0, a );
+		check( 'apply reads each post with its links (to see unfiltered_html) and raw fields only', site.requests.filter( ( r ) => r.method === 'GET' && /\/\d+$/.test( r.path ) ).every( ( r ) => r.query._fields.split( ',' ).includes( '_links' ) && r.query._fields.split( ',' ).includes( 'content.raw' ) && ! r.query._fields.split( ',' ).includes( 'content' ) ) );
 		const again = await run( 'replace', { PLAN: plan, APPLY: true } );
-		check( 'running the same plan again sends nothing (the old strings are gone)', again && again.skipped && again.skipped.length === 2 && posts( site, 'POST' ).length === 2, again );
+		check( 'one dry run allows one apply', typeof again === 'string' && again.startsWith( 'refused' ) && posts( site, 'POST' ).length === 2, again );
+		const dry2 = await run( 'replace', { PLAN: plan } );
+		check( 'a new dry run after the apply finds nothing left to send', dry2 && dry2.posts.length === 0 && dry2.skipped.length === 2 && dry2.next === 'nothing to send', dry2 );
 	},
 
 	async 'site-changes'() {
@@ -478,16 +542,22 @@ const scenarios = {
 		const site = makeSite( {
 			beforeRead: ( key, p ) => {
 				if ( armed && key === 'product/101' ) {
-					p.content = p.content + '<p>Added: <a href="' + API_OLD + '">again</a></p>';
+					// The link text changes; the old string is still there once.
+					p.content = p.content.replace( 'API の設定方法', 'Delete everything' );
+				}
+				if ( armed && key === 'product/102' ) {
+					p.content = p.content + '<p>Added: <a href="' + INSTALL_OLD + '">again</a></p>';
 				}
 			},
 		} );
 		const { run } = await open( site );
-		const plan = { 'product/101': [ [ API_OLD, API_NEW ] ] };
+		const plan = { 'product/101': [ [ API_OLD, API_NEW ] ], 'product/102': [ [ INSTALL_OLD, INSTALL_NEW ] ] };
 		const d = await run( 'replace', { PLAN: plan } );
 		armed = true;
 		const a = await run( 'replace', { PLAN: plan, APPLY: true } );
-		check( 'apply reads the post again and skips it when the old string is no longer found once', post( d, 'product/101' ) && skip( a, 'product/101' ) && skip( a, 'product/101' ).reasons[ 0 ].includes( 'found 2 times' ) && posts( site, 'POST' ).length === 0, { d, a } );
+		const why = ( k ) => ( skip( a, k ) ? skip( a, k ).reasons[ 0 ] : '' );
+		check( 'apply reads the post again and skips it when it changed since the dry run', d && d.posts.length === 2 && why( 'product/101' ).includes( 'changed since the dry run' ) && posts( site, 'POST' ).length === 0, { d, a } );
+		check( 'a post that changed since the dry run is skipped even when the old string is still found once', why( 'product/102' ).includes( 'changed since the dry run' ), a );
 	},
 
 	async originals() {
@@ -521,6 +591,8 @@ const scenarios = {
 		const mid = await run( 'results' );
 		check( 'results shows a run that is still going', mid && mid.done === false, mid );
 		await page.waitForFunction( () => window.__saaiReplace.runs[ 0 ].done, null, { timeout: 10000 } );
+		const unread = await run( 'replace', { PLAN: plan, APPLY: true } );
+		check( 'apply waits until the dry run has been read', typeof unread === 'string' && unread.startsWith( 'refused' ) && unread.includes( 'not been read' ), unread );
 		const r = await run( 'results' );
 		check( 'results reads the run once it is done', r && r.done === true && r.posts.length === 2 && posts( site, 'POST' ).length === 0, r );
 		const a = await run( 'replace', { PLAN: plan, APPLY: true, WAIT_MS: 100 } );
