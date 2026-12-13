@@ -10,9 +10,12 @@
   スラッグは zip の唯一の最上位ディレクトリ（`--slug` は一致を確かめる）。`<slug>/<slug>.php` の決め打ちをやめ、`Plugin Name:` ヘッダーを持つ最上位の PHP を探す。
   展開先は wp-env の install path（10.x は `install-path`、11.x は `status --json`）の `WordPress/`（`--env tests-cli` は `tests-WordPress/`）直下の実行ごとのディレクトリで、コンテナからは `/var/www/html` の下に見える（プロジェクトのマッピングに頼らない）。見えない構成（`core` のローカル指定など）は別のメッセージで止める。
   `--ignore-codes` は既定で無し、指定したら必ず表示する。`--` の後は検査を選ぶ引数（`--checks=`・`--categories=`・`--include-experimental`・`--mode=`）だけを通す許可リストにした（Plugin Check 2.2.0 で増えた `--use-pcpignore` のように、結果を隠す引数が増えても素通りしない。`--ai` も断る）。
-  `Success:` の行は本文が翻訳されうるので前方一致で読み、`--ignore-codes` で全部消えたときの `[]` も 0 件として読む。シンボリックリンクは展開の前に zip の一覧で断る（macOS の unzip は絶対パスへのリンクで展開自体に失敗する）。
+  `Success:` の行は本文が翻訳されうるので前方一致で読み、`--ignore-codes` で全部消えたときの `[]` も 0 件として読む（JSON は 1 つだけ。2 つ以上あると件数を読み違えて ERROR を見落とした。review-loop R1）。シンボリックリンクは展開の前に zip の一覧で断る（macOS の unzip は絶対パスへのリンクで展開自体に失敗する）。
+  同じ名前・大文字小文字だけが違う名前の項目も断り、展開した数を一覧と比べる。unzip は標準入力を `/dev/null` にして呼ぶ（上書きの確認が `$(...)` の中で見えないまま端末の入力を待った。R1）。
+  Plugin Check は 1.6.0 以上（strict-json。古い版では、実行の失敗より先にその旨で止まる）、`--categories` は 2.2.0 以上（それより前は未知のカテゴリーでチェックが 0 件になる）。
+  `npx wp-env run` と `--build` のコマンドは自分のプロセスグループで裏に起動して `wait` で待ち、INT・TERM・HUP ではすぐにグループごと（ビルドの孫まで）止めて片付ける（前面で待つと、コンテナの中の検査が終わるまで trap が走らなかった。R1）。出力を `| head` に流して読む側が先に終わったとき（SIGPIPE）も片付ける（実物で作業ディレクトリが残った）。
   SKILL.md の提出前チェックリスト・Step 2b・`references/review-checklist.md` の Plugin Check の項目をこのスクリプトの案内にし、手順・落とし穴・止まったときの読み方を「3b) Run Plugin Check on the ZIP」に書いた。
-  `scripts/test-plugin-check-zip.sh` は偽の `npx`（wp-env）と `wp` で動くシナリオテスト 105 件（bash 3.2 でも通る）。wcpdf-jp-v2 の wp-env（11.17・Plugin Check 2.2.0）で実際に動かした
+  `scripts/test-plugin-check-zip.sh` は偽の `npx`（wp-env）と `wp` で動くシナリオテスト 117 件（bash 3.2 でも通る）。wcpdf-jp-v2 の wp-env（11.17・Plugin Check 2.2.0）で実際に動かした
 - `review-loop`: `scripts/mutate-commit-check.sh` を追加（issue #4）。`mutate-check.sh` のコミット版で、作業ツリーではなくコミットを読む検査（`git archive` で作る配布 ZIP など）に使う。
   変異を一時 index の上で組み立て（`read-tree` → `update-index --add` → `write-tree` → `commit-tree -p <base>`）、ブランチを動かさないコミットオブジェクトの sha を `--test-cmd` の `{sha}` に入れて走らせる。
   作業ツリー・index・HEAD・ref・タグには触れず、前後で HEAD・ref・index・`git status` を比べる（違えば検査のコマンドが変えたものとして WORK TREE CHANGED、exit 2）。

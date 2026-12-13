@@ -17,11 +17,13 @@
 #    reads it without a copy and nothing is renamed across file systems. It is not under wp-content/plugins/,
 #    where the plugin under development is mounted with the same slug. An .htaccess denies HTTP to it.
 # 4. In the container: `wp plugin check <that directory> --slug=<slug> --format=strict-json` (Plugin Check
-#    1.1.0+ takes a path, and --slug is the expected text domain, so no TextDomainMismatch comes from a
-#    folder name). The results go to a file next to the extracted plugin (wp-env's own output is never
-#    parsed). Anything on stderr stops the run: the results may be incomplete.
+#    takes a path, and --slug is the expected text domain, so no TextDomainMismatch comes from a folder
+#    name). The results go to a file next to the extracted plugin (wp-env's own output is never parsed).
+#    Anything on stderr stops the run: the results may be incomplete. Plugin Check 1.6.0 or later is
+#    required (strict-json); --categories needs 2.2.0, which rejects an unknown category.
 # 5. Findings are counted by type and code; every ERROR is listed (--verbose lists the WARNINGs too).
-#    The work directory is removed at the end, also on failure or Ctrl-C (--keep keeps it).
+#    The work directory is removed at the end, also on failure, Ctrl-C, TERM, HUP and a closed output pipe
+#    (--keep keeps it).
 #    --summarize re-reads saved results (strict-json) without running anything.
 #
 # --ignore-codes is passed to Plugin Check and always printed (for example no_plugin_readme for a
@@ -36,6 +38,8 @@ set -euo pipefail
 SELF_NAME=plugin-check-zip
 CONTAINER_ROOT=/var/www/html
 NOT_VISIBLE_MARK='plugin-check-zip: WORK DIRECTORY NOT VISIBLE'
+PC_MIN=1.6.0
+PC_MIN_CATEGORIES=2.2.0
 
 ZIP=
 SLUG=
@@ -50,6 +54,7 @@ EXTRA=()
 MAIN_OPTS=0
 WORK=
 KEPT_SHOWN=0
+CHILD=
 
 usage() {
 	cat >&2 <<'EOF'
@@ -80,6 +85,35 @@ value_of() {
 	[ $# -ge 2 ] || usage
 	[ -n "$2" ] || usage_error "$1 needs a value"
 	printf '%s\n' "$2"
+}
+
+# True when version $1 is at least $2 (both x.y.z; a suffix such as -beta1 is ignored).
+version_at_least() {
+	local have want i h w
+	IFS=. read -r -a have <<<"${1%%[-+]*}"
+	IFS=. read -r -a want <<<"$2"
+	for i in 0 1 2; do
+		h=${have[i]:-0}
+		w=${want[i]:-0}
+		h=${h//[!0-9]/}
+		[ "${h:-0}" -gt "$w" ] && return 0
+		[ "${h:-0}" -lt "$w" ] && return 1
+	done
+	return 0
+}
+# Runs a command in the background and waits for it, so that a signal runs its trap at once (bash runs a
+# trap only after a foreground child ends); the trap stops the child too (see on_signal). The command gets a
+# process group of its own (set -m), so that the whole of it stops, children included: without job control
+# a background command ignores Ctrl-C, and a build's children would run on.
+run_child() {
+	local rc=0
+	set -m
+	"$@" &
+	CHILD=$!
+	set +m
+	wait "$CHILD" || rc=$?
+	CHILD=
+	return "$rc"
 }
 
 while [ $# -gt 0 ]; do
@@ -153,14 +187,16 @@ summarize() {
 			;;
 	esac
 
-	if ! jq -e 'if type == "array" then all(.[]; type == "object" and (.file | type) == "string" and (.type | type) == "string" and (.code | type) == "string" and (.message | type) == "string") else false end' "$file" >/dev/null 2>&1; then
-		die "could not read the Plugin Check results in ${file} (expected a strict-json array or a 'Success: ' line). It starts with: $(head -c 200 "$file" | tr '\n' ' ')"
+	# Exactly one JSON document (jq would read each of several on its own and count them apart).
+	if ! jq -s -e 'length == 1 and (.[0] | if type == "array" then all(.[]; type == "object" and (.file | type) == "string" and (.type | type) == "string" and (.code | type) == "string" and (.message | type) == "string") else false end)' "$file" >/dev/null 2>&1; then
+		die "could not read the Plugin Check results in ${file} (expected one strict-json array or a 'Success: ' line). It starts with: $(head -c 200 "$file" | tr '\n' ' ')"
 	fi
 	if unknown=$(jq -r '[.[] | select(.type != "ERROR" and .type != "WARNING") | .type] | unique | join(", ")' "$file"); then :; else die "could not read ${file}"; fi
 	[ -z "$unknown" ] || die "unknown result type(s) in ${file}: ${unknown} (expected ERROR or WARNING)"
 
 	if errors=$(jq '[.[] | select(.type == "ERROR")] | length' "$file"); then :; else die "could not count the errors in ${file}"; fi
 	if warnings=$(jq '[.[] | select(.type == "WARNING")] | length' "$file"); then :; else die "could not count the warnings in ${file}"; fi
+	[[ $errors =~ ^[0-9]+$ ]] && [[ $warnings =~ ^[0-9]+$ ]] || die "could not count the results in ${file} (errors: ${errors}, warnings: ${warnings})"
 	echo "ERROR ${errors} / WARNING ${warnings}"
 
 	# Counts per type and code: ERROR first, then the most frequent first.
@@ -278,6 +314,8 @@ WORK_NAME=${WORK##*/}
 # shellcheck disable=SC2329  # called from the EXIT trap
 cleanup() {
 	local rc=$?
+	# A second Ctrl-C must not stop the clean-up half way.
+	trap '' INT TERM HUP PIPE
 	if [ -z "$WORK" ] || [ ! -e "$WORK" ]; then
 		exit "$rc"
 	fi
@@ -294,9 +332,18 @@ cleanup() {
 	fi
 	exit "$rc"
 }
+# shellcheck disable=SC2329  # called from the signal traps
+on_signal() {
+	trap '' INT TERM HUP PIPE
+	[ -z "$CHILD" ] || kill -TERM -- "-$CHILD" 2>/dev/null || kill -TERM "$CHILD" 2>/dev/null || true
+	exit "$1"
+}
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+trap 'on_signal 129' HUP
+# Output piped into `head` that has exited: clean up too (a plain SIGPIPE would end the script without it).
+trap 'on_signal 141' PIPE
 printf 'Require all denied\n' >"${WORK}/.htaccess"
 if others=$(find "$SITE" -mindepth 1 -maxdepth 1 -type d -name 'plugin-check-zip.*' ! -path "$WORK" | sort | tr '\n' ' '); then :; else others=; fi
 [ -z "$others" ] || echo "${SELF_NAME}: note: other work directories exist (an interrupted earlier run, or a run in progress; remove them by hand when no run is active): ${others}"
@@ -313,7 +360,7 @@ if [ "$HAVE_BUILD" = 1 ]; then
 	fi
 	: >"${WORK}/build.stamp"
 	echo "${SELF_NAME}: building: ${BUILD}"
-	if bash -c "$BUILD" </dev/null; then :; else
+	if run_child bash -c "$BUILD" </dev/null; then :; else
 		die "the build command failed (exit $?): ${BUILD}"
 	fi
 	[ -f "$ZIP" ] || die "the build command did not write ${zip_display} (pass --zip the path it writes)"
@@ -358,6 +405,10 @@ else
 fi
 grep -qxF -- "${SLUG}/" <<<"$entries" || grep -q -- "^${SLUG}/." <<<"$entries" || die "${zip_display} has a top-level file '${SLUG}', not a directory"
 nfiles=$(grep -c -v '/$' <<<"$entries" || true)
+# Two entries with the same name, or names that differ only in case (one file on a case-insensitive file
+# system: macOS, Windows): unzip would ask whether to overwrite, and the checked files would not be the ZIP's.
+if dups=$(grep -v '/$' <<<"$entries" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sort | uniq -d); then :; else dups=; fi
+[ -z "$dups" ] || die "${zip_display} has entries with the same name (or names that differ only in case): $(printf '%s\n' "$dups" | head -n 3 | tr '\n' ' ')"
 # Symbolic links could make Plugin Check read files outside the ZIP. They are refused from the listing
 # (zipinfo marks them with an 'l' mode), before extracting: unzip may fail on some of them (macOS's
 # refuses a link to an absolute path), and that is not the reason to report.
@@ -371,10 +422,13 @@ fi
 
 # ---- extract -------------------------------------------------------------------------------------
 mkdir "${WORK}/plugin"
-if unzip_out=$(unzip -q "$ZIP" -d "${WORK}/plugin" 2>&1); then :; else
+# stdin is /dev/null: unzip never waits for an answer (it would ask about overwriting, unseen inside $(...)).
+if unzip_out=$(unzip -q "$ZIP" -d "${WORK}/plugin" 2>&1 </dev/null); then :; else
 	printf '%s\n' "$unzip_out" >&2
 	die "could not extract ${zip_display}"
 fi
+if extracted=$(find "${WORK}/plugin" -type f | wc -l | tr -d ' '); then :; else die "could not count the files extracted from ${zip_display}"; fi
+[ "$extracted" = "$nfiles" ] || die "${zip_display} lists ${nfiles} files, but ${extracted} were extracted"
 # And once more on disk, whatever the listing said.
 if links=$(find "${WORK}/plugin" -type l); then :; else die "could not scan ${zip_display} for symbolic links"; fi
 [ -z "$links" ] || die "${zip_display} contains symbolic links: $(printf '%s\n' "$links" | sed "s#^${WORK}/plugin/##" | head -n 3 | tr '\n' ' ')"
@@ -410,24 +464,37 @@ cd ${cwork_q} 2>/dev/null || { echo ${mark_q}; exit 3; }
 wp plugin get plugin-check --field=version > version.txt
 wp plugin check ${cplugin_q} --slug=${slug_q} --format=strict-json --fields=file,line,column,type,code,message${ignore_q}${extra_q} > results.json 2> stderr.txt
 "
-if run_out=$(npx wp-env run "$ENV_NAME" -- bash -c "$inner" 2>&1 </dev/null); then run_rc=0; else run_rc=$?; fi
-run_out=${run_out//$'\r'/}
+if run_child npx wp-env run "$ENV_NAME" -- bash -c "$inner" >"${WORK}/run.log" 2>&1 </dev/null; then run_rc=0; else run_rc=$?; fi
+if run_out=$(tr -d '\r' <"${WORK}/run.log"); then :; else run_out=; fi
 if grep -qxF -- "$NOT_VISIBLE_MARK" <<<"$run_out"; then
 	die "the work directory ${WORK} is not visible in the ${ENV_NAME} container as ${CONTAINER_ROOT}/${WORK_NAME}: wp-env does not mount ${INSTALL}/${SITE_SUB} at ${CONTAINER_ROOT} here (a local \"core\" in .wp-env.json, or a runtime other than docker)"
+fi
+# The version is read first (it is written before the check runs): an old Plugin Check fails on
+# --format=strict-json, and that is the reason to report, not "did not finish".
+version_re='^[0-9][0-9A-Za-z.+-]*$'
+pc_version=
+if v=$(tr -d '[:space:]' <"${WORK}/version.txt" 2>/dev/null) && [[ $v =~ $version_re ]]; then pc_version=$v; fi
+if [ -n "$pc_version" ]; then
+	version_at_least "$pc_version" "$PC_MIN" || die "Plugin Check ${pc_version} is older than ${PC_MIN}, the first with --format=strict-json; update it (wp plugin update plugin-check, or the plugins of .wp-env.json)"
+	for arg in ${EXTRA[@]+"${EXTRA[@]}"}; do
+		case "$arg" in
+			--categories=*)
+				version_at_least "$pc_version" "$PC_MIN_CATEGORIES" || die "Plugin Check ${pc_version} does not reject an unknown category (${PC_MIN_CATEGORIES} does): a misspelt --categories would run no check and report no errors; update it or leave --categories out"
+				;;
+		esac
+	done
 fi
 if [ "$run_rc" != 0 ]; then
 	printf '%s\n' "$run_out" >&2
 	[ ! -s "${WORK}/stderr.txt" ] || cat "${WORK}/stderr.txt" >&2
-	die "wp plugin check did not finish in the ${ENV_NAME} container (exit ${run_rc}; is wp-env running, with Plugin Check 1.1.0 or later active? npx wp-env start)"
+	die "wp plugin check did not finish in the ${ENV_NAME} container (exit ${run_rc}; is wp-env running, with Plugin Check ${PC_MIN} or later active? npx wp-env start)"
 fi
 # A WP-CLI or PHP warning means the check may have stopped part way (use --keep to look at the files).
 if [ -s "${WORK}/stderr.txt" ]; then
 	cat "${WORK}/stderr.txt" >&2
 	die "wp plugin check printed warnings (above); the results may be incomplete"
 fi
-if pc_version=$(tr -d '[:space:]' <"${WORK}/version.txt" 2>/dev/null) && [[ $pc_version =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then :; else
-	die "could not read the Plugin Check version (${WORK}/version.txt: $(head -c 200 "${WORK}/version.txt" 2>/dev/null | tr '\n' ' '))"
-fi
+[ -n "$pc_version" ] || die "could not read the Plugin Check version (${WORK}/version.txt: $(head -c 200 "${WORK}/version.txt" 2>/dev/null | tr '\n' ' '))"
 
 echo "${SELF_NAME}: ${zip_display} (${nfiles} files, main file ${SLUG}/${main}) checked as ${SLUG} (from ${slug_source}) with Plugin Check ${pc_version} on wp-env ${ENV_NAME}"
 [ -z "$IGNORE_CODES" ] || echo "${SELF_NAME}: ignored codes: ${IGNORE_CODES} (findings with these codes are not counted)"
@@ -435,7 +502,7 @@ echo "${SELF_NAME}: ${zip_display} (${nfiles} files, main file ${SLUG}/${main}) 
 rc=0
 summarize "${WORK}/results.json" || rc=$?
 if [ "$KEEP" = 1 ]; then
-	echo "${SELF_NAME}: kept ${WORK} (plugin/${SLUG}, results.json, stderr.txt, version.txt)"
+	echo "${SELF_NAME}: kept ${WORK} (plugin/${SLUG}, results.json, stderr.txt, version.txt, run.log)"
 	KEPT_SHOWN=1
 fi
 exit "$rc"

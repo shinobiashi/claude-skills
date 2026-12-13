@@ -104,8 +104,9 @@ Run Plugin Check on it (step 3b) and test it by installing on a clean WordPress 
 
 Check the ZIP you will upload, not the source tree: the source holds development files the ZIP leaves
 out, and the ZIP may lack files the source has. `scripts/plugin-check-zip.sh` (in this skill's
-directory) does the whole round trip in the project's wp-env. Plugin Check 1.1.0 or later must be active
-there (`https://downloads.wordpress.org/plugin/plugin-check.zip` in `plugins` of `.wp-env.json`).
+directory) does the whole round trip in the project's wp-env. Plugin Check 1.6.0 or later (the first with
+`--format=strict-json`) must be active there (`https://downloads.wordpress.org/plugin/plugin-check.zip` in
+`plugins` of `.wp-env.json`); the script stops on an older one.
 
 ```bash
 P=<Base directory for this skill>/scripts/plugin-check-zip.sh   # run from the directory that holds .wp-env.json
@@ -118,8 +119,9 @@ P=<Base directory for this skill>/scripts/plugin-check-zip.sh   # run from the d
 What it does:
 
 1. Checks the ZIP's entries: exactly one top-level directory (the slug, or `--slug`, which must match it),
-   no absolute, `..` or backslash names, no symbolic links, and a top-level PHP file with a `Plugin Name:`
-   header
+   no absolute, `..` or backslash names, no two names that differ only in case (one file on macOS and
+   Windows), no symbolic links, and a top-level PHP file with a `Plugin Name:` header. After extracting,
+   the number of files must match the ZIP's
 2. Extracts it on the host into a fresh `<wp-env install path>/WordPress/plugin-check-zip.XXXXXX/`
    (`tests-WordPress/` with `--env tests-cli`). wp-env mounts that directory at `/var/www/html`, so the
    container reads the files where they are. It is not under `wp-content/plugins/`, where the plugin under
@@ -128,7 +130,8 @@ What it does:
    container. Only the static checks run: Plugin Check runs its runtime checks only for an active plugin
 4. Counts the findings by type and code, lists every ERROR (`--verbose`: every WARNING too), and exits
    0 when there is no ERROR, 1 when there is one or the check could not be run or read, 2 on a usage error.
-   The work directory is removed at the end, also on failure and Ctrl-C (`--keep` keeps it)
+   The work directory is removed at the end, also on failure, Ctrl-C, TERM, HUP and when the output is piped
+   into a reader that stops early (`| head`) (`--keep` keeps it)
 
 The first line names the ZIP, the number of files, the main file, the slug, the Plugin Check version and
 the environment; `ignored codes:` and `extra wp plugin check options:` lines follow when those were
@@ -136,6 +139,8 @@ used. Quote them as "the verification you ran" in a review reply (step 2b).
 
 After `--`, only options that select which checks run are passed: `--checks=...`, `--categories=...`,
 `--include-experimental` and `--mode=new|update`, and the output says it is not the default full run.
+`--categories` needs Plugin Check 2.2.0 or later: older versions accept an unknown category and run no
+check, so a misspelt one would report no errors.
 Options that hide or filter findings (`--ignore-errors`, `--ignore-warnings`, `--severity` and its
 variants, `--exclude-*`, `--use-pcpignore`), `--ai` (sends the code to an AI service and does not change
 the strict-json results) and the options the script sets itself are refused. `--ignore-codes` is the

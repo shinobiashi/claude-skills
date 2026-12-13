@@ -76,6 +76,9 @@ case "${1:-}" in
 			*) echo "fake npx: unknown container $env" >&2; exit 1 ;;
 		esac
 		[ -z "${FAKE_MOUNT:-}" ] || site=$FAKE_MOUNT
+		# The command as the container gets it: it may name only container paths.
+		printf '%s\n' "$3" >"$FAKE_LOG/inner-raw.sh"
+		case "$3" in *"$FAKE_INSTALL"*) echo "fake npx: a host path in the container command" >&2; exit 1 ;; esac
 		script=${3//\/var\/www\/html/$site}
 		printf '%s\n' "$script" >"$FAKE_LOG/inner.sh"
 		echo "ℹ Starting 'bash -c' on the $env container."
@@ -104,7 +107,7 @@ case "$1 $2" in
 		if [ -n "${FAKE_PC_HANG:-}" ]; then
 			: >"$FAKE_LOG/started"
 			i=0
-			while [ ! -f "$FAKE_LOG/release" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+			while [ ! -f "$FAKE_LOG/release" ] && [ "$i" -lt 200 ]; do sleep 0.1; i=$((i + 1)); done
 		fi
 		[ -z "${FAKE_PC_STDERR:-}" ] || printf '%s\n' "$FAKE_PC_STDERR" >&2
 		if [ -n "${FAKE_PC_FAIL:-}" ]; then echo "Error: Invalid plugin" >&2; exit 1; fi
@@ -137,6 +140,7 @@ printf 'Success: Checks complete. No errors found.\n' >"$W/success.txt"
 printf 'Success: チェックが完了しました。エラーは見つかりませんでした。\n' >"$W/success-ja.txt"
 printf 'Success: Checks complete.\nWarning: something else\n' >"$W/success-two-lines.txt"
 printf '[]\n' >"$W/empty-array.json"
+printf '[]\n[{"file":"a.php","line":1,"column":1,"type":"ERROR","code":"x","message":"m"}]\n' >"$W/two-docs.json"
 printf 'Error: Plugin with slug my-plugin is not installed.\n' >"$W/not-json.txt"
 printf '[{"file":"a.php","line":1,"column":1,"type":"WARNING","message":"no code"}]\n' >"$W/no-code.json"
 printf '[{"file":"a.php","line":1,"column":1,"type":"NOTICE","code":"x","message":"m"}]\n' >"$W/unknown-type.json"
@@ -145,7 +149,8 @@ printf '{"k":{"file":"a.php","line":1,"column":1,"type":"WARNING","code":"x","me
 
 # ---- zip fixtures (python3's zipfile: `..`, absolute names and symbolic links are hard to make with zip) --
 python3 - "$W" <<'PY'
-import os, sys, zipfile
+import os, sys, warnings, zipfile
+warnings.simplefilter('ignore')
 w = sys.argv[1]
 HEADER = "<?php\n/**\n * Plugin Name: My Plugin\n * Version: 1.0.0\n * Text Domain: my-plugin\n */\n"
 def make(name, entries):
@@ -155,6 +160,8 @@ def make(name, entries):
 make('good.zip', [('my-plugin/', ''), ('my-plugin/my-plugin.php', HEADER), ('my-plugin/readme.txt', '=== My Plugin ===\n'),
                   ('my-plugin/includes/', ''), ('my-plugin/includes/a.php', '<?php\n')])
 make('good2.zip', [('my-plugin/my-plugin.php', HEADER + "// changed\n")])
+make('dup.zip', [('my-plugin/my-plugin.php', HEADER), ('my-plugin/a.php', '<?php\n'), ('my-plugin/a.php', '<?php // 2\n')])
+make('case.zip', [('my-plugin/my-plugin.php', HEADER), ('my-plugin/Readme.txt', 'a\n'), ('my-plugin/readme.txt', 'b\n')])
 make('main-elsewhere.zip', [('my-plugin/a-helper.php', '<?php\n// no header here\n'), ('my-plugin/plugin.php', HEADER)])
 make('no-header.zip', [('my-plugin/my-plugin.php', '<?php\n// Plugin: not a header\n'), ('my-plugin/sub/x.php', HEADER)])
 make('wrong-top.zip', [('other-name/other-name.php', HEADER)])
@@ -199,7 +206,7 @@ check "a translated Success line counts as nothing found" $?
 run --summarize "$W/empty-array.json"
 rc_is 0 && has_line "ERROR 0 / WARNING 0" && has_line "plugin-check-zip: no errors"
 check "an empty array (all findings ignored) counts as nothing found" $?
-for f in success-two-lines.txt not-json.txt no-code.json not-array.json empty.json; do
+for f in success-two-lines.txt not-json.txt no-code.json not-array.json empty.json two-docs.json; do
 	run --summarize "$W/$f"
 	rc_is 1 && has "could not read the Plugin Check results" && ! has "no errors"
 	check "unreadable results stop (fail closed): $f" $?
@@ -282,13 +289,14 @@ grep -qE "^plugin check $W/install/WordPress/plugin-check-zip\.[A-Za-z0-9]{6}/pl
 check "wp plugin check gets the extracted directory by path, --slug and strict-json, nothing else" $?
 in_file "my-plugin.php" "$W/log/plugin-ls" && in_file "includes" "$W/log/plugin-ls" && in_file "readme.txt" "$W/log/plugin-ls"
 check "the extracted plugin is in place when the check runs" $?
-in_file ".htaccess" "$W/log/work-ls" && [ "$(grep -cv '^$' "$W/log/work-ls")" -le 5 ]
+in_file ".htaccess" "$W/log/work-ls" && in_file "plugin" "$W/log/work-ls"
 check "the work directory holds an .htaccess next to the plugin" $?
 in_file "install-path" "$W/log/npx.log" && ! in_file "status" "$W/log/npx.log" && [ "$(cat "$W/log/run-env")" = cli ]
 check "wp-env 10: the install path comes from install-path; the check runs in cli" $?
 if [ "$(left WordPress)" = 0 ]; then ok "the work directory is removed after the run"; else bad "the work directory is removed after the run"; fi
-in_file "cd /var/www/html/plugin-check-zip." "$W/log/inner.sh" || grep -q "cd $W/install/WordPress/plugin-check-zip\." "$W/log/inner.sh"
-check "the in-container command enters the work directory by its container path" $?
+grep -qE '^cd /var/www/html/plugin-check-zip\.[A-Za-z0-9]{6} ' "$W/log/inner-raw.sh" \
+	&& grep -qE '^wp plugin check /var/www/html/plugin-check-zip\.[A-Za-z0-9]{6}/plugin/my-plugin --slug=my-plugin ' "$W/log/inner-raw.sh"
+check "the container command enters the work directory and checks the plugin by their container paths" $?
 
 echo "run (wp-env 11: status --json)"
 reset
@@ -354,7 +362,7 @@ echo "run: --keep"
 reset
 run --zip "$W/good.zip" --keep
 kept=$(find "$W/install/WordPress" -mindepth 1 -maxdepth 1 -name 'plugin-check-zip.*')
-rc_is 0 && [ -n "$kept" ] && has_line "plugin-check-zip: kept $kept (plugin/my-plugin, results.json, stderr.txt, version.txt)" \
+rc_is 0 && [ -n "$kept" ] && has_line "plugin-check-zip: kept $kept (plugin/my-plugin, results.json, stderr.txt, version.txt, run.log)" \
 	&& [ -f "$kept/results.json" ] && [ -f "$kept/plugin/my-plugin/my-plugin.php" ]
 check "--keep keeps the work directory and names it" $?
 run --summarize "$kept/results.json"
@@ -411,6 +419,31 @@ export FAKE_PC_VERSION="Deprecated: something"
 run --zip "$W/good.zip"
 rc_is 1 && has "could not read the Plugin Check version"
 check "a version line that is not a version: exit 1" $?
+reset
+export FAKE_PC_VERSION="1.5.0" FAKE_PC_FAIL=1
+run --zip "$W/good.zip"
+rc_is 1 && has "Plugin Check 1.5.0 is older than 1.6.0" && ! has "did not finish"
+check "Plugin Check older than 1.6.0 (strict-json fails): that is the reason given" $?
+reset
+export FAKE_PC_VERSION="1.6.0"
+run --zip "$W/good.zip"
+rc_is 0 && has "with Plugin Check 1.6.0 on"
+check "Plugin Check 1.6.0 is accepted" $?
+reset
+export FAKE_PC_VERSION="2.1.0"
+run --zip "$W/good.zip" -- --categories=security
+rc_is 1 && has "Plugin Check 2.1.0 does not reject an unknown category"
+check "--categories with Plugin Check older than 2.2.0: exit 1" $?
+reset
+export FAKE_PC_VERSION="2.1.0"
+run --zip "$W/good.zip" -- --checks=late_escaping
+rc_is 0
+check "--checks with Plugin Check 2.1.0: accepted" $?
+reset
+export FAKE_PC_VERSION="2.2.0-beta1"
+run --zip "$W/good.zip" -- --categories=security
+rc_is 0 && has "with Plugin Check 2.2.0-beta1 on"
+check "a version with a suffix is compared by its numbers" $?
 
 echo "zip checks"
 reset
@@ -444,6 +477,12 @@ check "a backslash entry: exit 1" $?
 run --zip "$W/symlink.zip"
 rc_is 1 && has "contains symbolic links" && has "my-plugin/link" && [ "$(left WordPress)" = 0 ] && [ ! -f "$W/log/wp.log" ]
 check "a symbolic link: exit 1 before the check, work directory removed" $?
+run --zip "$W/dup.zip"
+rc_is 1 && has "has entries with the same name" && has "my-plugin/a.php" && [ ! -f "$W/log/wp.log" ] && [ "$(left WordPress)" = 0 ]
+check "two entries with the same name: exit 1 before extracting" $?
+run --zip "$W/case.zip"
+rc_is 1 && has "has entries with the same name (or names that differ only in case)" && has "my-plugin/readme.txt"
+check "names that differ only in case: exit 1" $?
 run --zip "$W/no-header.zip"
 rc_is 1 && has "has no main plugin file" && [ ! -f "$W/log/wp.log" ]
 check "no top-level PHP file with a Plugin Name header: exit 1" $?
@@ -486,14 +525,35 @@ export FAKE_PC_HANG=1
 pid=$!
 i=0
 while [ ! -f "$W/log/started" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
-[ -f "$W/log/started" ] && [ "$(left WordPress)" = 1 ]
-check "TERM: the run is in the check with its work directory in place" $?
+if [ -f "$W/log/started" ] && [ "$(left WordPress)" = 1 ]; then ok "TERM: the run is in the check with its work directory in place"; else bad "TERM: the run is in the check with its work directory in place"; fi
+t0=$(date +%s)
 kill -TERM "$pid" 2>/dev/null
-: >"$W/log/release"
 wait "$pid"
 rc=$?
+t1=$(date +%s)
+: >"$W/log/release"
 [ "$rc" -eq 143 ] && [ "$(left WordPress)" = 0 ] && ! grep -q "no errors" "$W/sig-out.txt"
 check "TERM: exits 143 and removes the work directory (exit $rc)" $?
+if [ $((t1 - t0)) -le 5 ]; then ok "TERM: stops without waiting for the check in the container to end ($((t1 - t0)) s)"; else bad "TERM: stops without waiting for the check in the container to end ($((t1 - t0)) s)"; fi
+reset
+"$BASH" "$SCRIPT" --build "touch '$W/log/started'; sh -c 'sleep 2; touch \"$W/log/late\"'; true" --zip "$W/project/never.zip" >"$W/sig-out.txt" 2>&1 </dev/null &
+pid=$!
+i=0
+while [ ! -f "$W/log/started" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+t0=$(date +%s)
+kill -HUP "$pid" 2>/dev/null
+wait "$pid"
+rc=$?
+t1=$(date +%s)
+name="HUP during --build: exits 129 at once and removes the work directory (exit $rc, $((t1 - t0)) s)"
+if [ "$rc" -eq 129 ] && [ "$(left WordPress)" = 0 ] && [ $((t1 - t0)) -le 5 ]; then ok "$name"; else bad "$name"; fi
+i=0
+while [ ! -f "$W/log/late" ] && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+if [ ! -f "$W/log/late" ]; then ok "HUP during --build: the build's own children are stopped too"; else bad "HUP during --build: the build's own children are stopped too"; fi
+
+reset
+"$BASH" "$SCRIPT" --zip "$W/good.zip" 2>/dev/null </dev/null | true
+if [ "$(left WordPress)" = 0 ]; then ok "output piped into a reader that has exited (SIGPIPE): the work directory is removed"; else bad "output piped into a reader that has exited (SIGPIPE): the work directory is removed"; fi
 
 echo ""
 echo "passed: $PASS  failed: $FAIL"
