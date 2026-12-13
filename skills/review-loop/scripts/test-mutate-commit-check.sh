@@ -420,10 +420,12 @@ git config user.email t@example.com
 git config user.name tester
 run --dry-run --remove license.txt
 check "identity: the caller's author is kept" "$( [ "$(git log -1 --format=%an "$(out_sha)")" = tester ] && echo 0 || echo 1 )"
+# commit-tree does not read commit.gpgSign (git 2.54): this passes without the
+# script's --no-gpg-sign too, which is kept in case that changes.
 git config commit.gpgSign true
 git config gpg.program "$W/no-such-gpg"
 run --dry-run --remove license.txt
-check "commit.gpgSign: the commit is still written, unsigned" "$( [ "$STATUS" -eq 0 ] && [ -n "$(out_sha)" ] && echo 0 || echo 1 )"
+check "commit.gpgSign: the commit can be written while it is set" "$( [ "$STATUS" -eq 0 ] && [ -n "$(out_sha)" ] && echo 0 || echo 1 )"
 git config --unset commit.gpgSign
 git config --unset gpg.program
 # commit-tree fails (a date git cannot read): no empty sha reaches the check,
