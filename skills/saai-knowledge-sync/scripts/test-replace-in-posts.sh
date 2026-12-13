@@ -365,16 +365,18 @@ const scenarios = {
 	},
 
 	async 'counts-in-the-original'() {
-		// Pair 1 makes a second "/docs/license/" for pair 2 to find: counted in the original, pair 2 is
-		// found once, and the new text is built from positions in the original.
+		// Swapping two destinations: after pair 1, pair 2's old string is there twice. Counted in the
+		// post as stored, each pair is found once, and the new text is built from those positions.
+		const LICENSE_OLD = 'https://shop.test/kb/license/';
 		const site = makeSite();
 		const { run } = await open( site );
-		const plan = { 'product/101': [ [ API_OLD, 'https://shop.test/docs/license/' ], [ 'https://shop.test/kb/license/', 'https://shop.test/docs/license/' ] ] };
+		const plan = { 'product/101': [ [ API_OLD, LICENSE_OLD ], [ LICENSE_OLD, API_OLD ] ] };
 		const v = await run( 'replace', { PLAN: plan } );
-		check( 'the pairs are counted in the post as stored, not after the earlier pairs', post( v, 'product/101' ) && v.skipped.length === 0, v );
+		check( 'the pairs are counted in the post as stored, not after the earlier pairs', post( v, 'product/101' ) && v.skipped.length === 0 && post( v, 'product/101' ).leftAfter === 2, v );
 		const a = await run( 'replace', { PLAN: plan, APPLY: true } );
 		const sent = posts( site, 'POST' )[ 0 ];
-		check( 'the new text has both replacements', sent && sent.body.content === CLASSIC.replace( API_OLD, () => 'https://shop.test/docs/license/' ).replace( 'https://shop.test/kb/license/', () => 'https://shop.test/docs/license/' ) && a.lines[ 0 ] === 'product/101|200|publish|true|0', { sent, a } );
+		const swapped = CLASSIC.split( API_OLD ).join( '\u0000' ).split( LICENSE_OLD ).join( API_OLD ).split( '\u0000' ).join( LICENSE_OLD );
+		check( 'two links can swap their destinations', sent && sent.body.content === swapped && a.lines[ 0 ] === 'product/101|200|publish|true|2', { sent, a } );
 	},
 
 	async 'dollar'() {
