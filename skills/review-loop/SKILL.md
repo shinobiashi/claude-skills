@@ -211,7 +211,8 @@ S=<Base directory for this skill>/scripts/snapshot.sh
      (`git stash`/`checkout` で戻さない。未コミット差分を巻き込むため)。テストコマンドは CLAUDE.md の品質チェックに従う
      (実績: PR #61 で R1-1「トートロジーのテスト」の解消を、分岐に 1 行足して当該テストが失敗することで確認できた)。
      独立サブエージェントに検証を渡す場合は、この手順と「実測後に元へ戻す」ことをプロンプトで明示する
-   - **この手順は手書きせず、同梱の `scripts/mutate-check.sh` を使う**(次節。何個もまとめて試すときは `scripts/mutate-batch.py`)
+   - **この手順は手書きせず、同梱の `scripts/mutate-check.sh` を使う**(次節。何個もまとめて試すときは `scripts/mutate-batch.py`)。
+     作業ツリーではなくコミットを読む検査(`git archive` で作る配布 ZIP など)には `scripts/mutate-commit-check.sh` を使う
 2. R1 の修正によって**新たに混入した**問題のみ、新規指摘として [R2-連番] で報告する
    (新規 Medium が見つかった場合、その場で簡単に直せるなら修正してよい。無理に修正せず
    backlog へ送ってもよい。いずれも収束判定には影響しない — 影響するのは新規 Critical/High のみ)
@@ -398,6 +399,58 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
   （ERROR は何も判定していないので 1 より優先）/ `129` SIGHUP / `130` Ctrl-C / `143` SIGTERM。`--verbose` で各件の `mutate-check.sh` の出力も出す
 
 `bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（186件）が走る。
+
+### コミットから作る検査（`scripts/mutate-commit-check.sh`）
+
+作業ツリーではなく**コミットを読む検査**（`git archive <commit>` で作る配布 ZIP の検査。`.distignore` の除外・版の一致・トップのファイル・
+リンク・そのまま配るファイルの blob など）は、作業ツリーを壊しても入力が変わらないので `mutate-check.sh` では試せない。
+`mutate-commit-check.sh` は、変異を**ブランチを動かさない一時的なコミットオブジェクト**として作り（一時 index の上で `read-tree` →
+`update-index --add` → `write-tree` → `commit-tree -p <base>`）、その sha を検査に渡して判定する。作業ツリー・index・HEAD・ブランチ・タグには触れない
+（コミットはどの ref からも辿れず、書いた blob と一緒に gc で消える）。手で組み立てる手順には戻さない。
+
+```bash
+C=<Base directory for this skill>/scripts/mutate-commit-check.sh
+
+# 許していないトップのファイルを足す（コミットに無いパスも足せる）。--expect は破った規則を名指す行に絞る
+# （build-zip は `FAIL  <内容>` と出し、失敗のたびに `FAIL  no ZIP written` も出すので、`^FAIL` だけでは何も名指さない）
+"$C" --put extra.txt /path/to/scratchpad/extra.txt \
+     --expect-exit 1 --expect '^FAIL  .*extra\.txt' \
+     --test-cmd 'bash bin/build-zip.sh --out /path/to/scratchpad/zip {sha}'
+
+# 文字列を差し替える / 行を消す / ファイル・ディレクトリを消す / リンクを置く / モードを変える（組み合わせてよい。書いた順に当たる）
+"$C" --replace readme.txt 'Stable tag: 2.0.9' 'Stable tag: 2.0.8' ...
+"$C" --delete-matching includes/foo.php 'current_user_can' ...
+"$C" --remove license.txt ...           # ディレクトリなら配下すべて
+"$C" --symlink includes/link.php ../wc-am-client.php ...
+"$C" --chmod bin/run.sh 644 ...
+
+# 起点を変える / コミットを作って sha と差分の要約だけ出す（検査は走らせない）
+"$C" --base v2.0.0 ... ; "$C" --dry-run --remove license.txt
+```
+
+- パスは**コミットの中のパス**（リポジトリの最上位から。今いるディレクトリによらない）。`--put` の `<src>` だけは今いるディレクトリからのパス。
+  `./` は落とし、絶対パスと `..` は断る。git のコマンドはパスを glob ではなく文字どおりに読む（`[ab].php` が `a.php` に当たらない）
+- `--replace`・`--delete-matching` は、作るコミットの中のファイル（起点の版に、それまでの変異を当てたもの）を読む。作業ツリーの未コミットの内容は混ざらない。
+  行末の扱い・正規表現は `mutate-check.sh` と同じ（CRLF は CRLF のまま。`<old>` と正規表現は改行を `\n` として見る。`--delete-matching` は Python の正規表現）。
+  内容は書いたまま入れる（`core.autocrlf`・attributes で変えない。CRLF や空のファイルを置く変異が LF に戻らない）。`--put` は、既にあるファイルならそのモードを保ち、
+  新しいパスなら `<src>` の実行ビットで 100755 / 100644。`--chmod` もモードだけを変える（`update-index --chmod` は、`read-tree` で作った一時 index の項目を
+  作業ツリーのファイルから読み直すので使わない。使うと、未コミットの変更や、古い `--base` に対して HEAD 側の中身がコミットに混ざった）
+- **no-op の変異を拒否する**（exit 2。検査は走らない）: 当たらない `--replace`・`--delete-matching`、同じ中身の `--put`、同じモードの `--chmod`、無いパスの `--remove`、
+  打ち消し合う組み合わせ（足して消す。最後のツリーが起点のツリーと同じ）。`update-index` は、無いパスの `--force-remove` や同じモードの `--chmod` を何も言わずに exit 0 で終えるので、
+  変異ごとに一時 index の項目が変わったかを見る（実績: `--add` を忘れた `update-index` が失敗し、HEAD と同じツリーのコミットで検査が PASS して「捕まらない」と読んだ。wcpdf-jp-v2 PR #5 で 2 件）
+- `--test-cmd` の `{sha}` をすべて変異のコミットの sha に置き換えて `bash -c` で走らせる。`{sha}` の無い `--test-cmd` は断る（起点のまま検査して何も証明しない）。
+  一時 index（`GIT_INDEX_FILE`）は検査のコマンドに渡さない
+- 判定（終了コードは `mutate-check.sh` と同じ: `0` 捕捉 / `1` 捕捉できない / `2` セットアップの失敗・何も判定していない）:
+  - **`--expect-exit <n>` を付ける**（配布 ZIP の検査は FAIL が 1、使い方の誤りが 2。付けないと 1〜125 を捕捉と数えるので、`--out` の誤りなどの exit 2 も CAUGHT になる）。
+    126・127（実行できない）と 128 以上（シグナルで死んだ）は、`--expect-exit` と一致しない限り exit 2
+  - `--expect <ERE>` で、破った規則を名指す FAIL の行が出力にあることも求める（無ければ NOT CAUGHT BY THE EXPECTED LINE）。`grep -E` で読めなければ走らせる前に exit 2
+- 実行の前後で HEAD・ref（タグを含む）・index・`git status`（未追跡を含む）を比べる。このスクリプトは変えないので、違えば検査のコマンド（か同時に動いた何か）が変えたもので、
+  判定の後に WORK TREE CHANGED と差を出して exit 2（実績: 変異を `git checkout` で戻すスクリプトが、まだコミットしていない修正まで巻き戻した。wcpdf-jp-v2 PR #5 の R1）
+- コミットの作者は git の設定のもの。無ければ固定の名前（`mutate-commit-check`）を使う。`commit.gpgSign` があっても署名しない
+- タグに関わる分岐（「タグのコミットからの ZIP の名前」など）は対象外。タグは作らない（クローンでも許可されない）
+- 呼び出しは `bash` のスクリプトなので、Bash ツールの zsh で `path` を変数名にして PATH を壊す類の事故は起きない。何件も試すときも、ループを書かずに 1 件ずつ呼ぶか、`bash -c` の中で書く
+
+`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（122件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 
