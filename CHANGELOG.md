@@ -5,6 +5,15 @@
 ## [Unreleased]
 
 ### Added
+- `review-loop`: `scripts/mutate-commit-check.sh` を追加（issue #4）。`mutate-check.sh` のコミット版で、作業ツリーではなくコミットを読む検査（`git archive` で作る配布 ZIP など）に使う。
+  変異を一時 index の上で組み立て（`read-tree` → `update-index --add` → `write-tree` → `commit-tree -p <base>`）、ブランチを動かさないコミットオブジェクトの sha を `--test-cmd` の `{sha}` に入れて走らせる。
+  作業ツリー・index・HEAD・ref・タグには触れず、前後で HEAD・ref・index・`git status` を比べる（違えば検査のコマンドが変えたものとして WORK TREE CHANGED、exit 2）。
+  変異は `--put`・`--replace`・`--delete-matching`・`--remove`（ディレクトリも）・`--symlink`・`--chmod` を書いた順に組み合わせる（パスはコミットの中のパス。`--replace`・`--delete-matching` は作業ツリーでなくコミットの中のファイルを読み、行末は `mutate-check.sh` と同じく保つ）。
+  内容は `hash-object --no-filters` で書いたまま入れる（`core.autocrlf` で CRLF の変異が LF に戻らない）。変異ごとと最後のツリーで no-op を断る（`update-index` は無いパスの `--force-remove`・同じモードの `--chmod` を exit 0 で終える）。
+  `{sha}` の無い `--test-cmd` は断る。判定は `--expect-exit`（無ければ 1〜125 を捕捉。126・127・128 以上は何も判定しない）と `--expect` で、終了コードは `mutate-check.sh` と同じ。`--dry-run` は sha と `git diff --stat --summary` だけを出す。
+  一時 index（`GIT_INDEX_FILE`）は検査のコマンドに渡さない。作者が設定されていなければ固定の名前で書き、`commit.gpgSign` があっても署名しない。
+  wcpdf-jp-v1・v2 で手で組んでいた手順（v2 PR #5 の 15 件）から作った。手で組んだとき、`--add` を忘れて HEAD と同じツリーのコミットができ、検査が PASS して「捕まらない」と読んだ件（2 件）と、
+  変異を `git checkout` で戻すスクリプトが未コミットの修正を巻き戻した件を、スクリプトで起きないようにした。`scripts/test-mutate-commit-check.sh` はシナリオテスト 109 件（bash 3.2・Python 3.9 でも通る）
 - `saai-knowledge-sync`: 新規。リポジトリの Markdown の原稿（`kb/`・`faq/` と `manifest.json`）を、SAAI Knowledge のサイトへ登録・更新する。
   `scripts/kbtool.py` は原稿を検査し（front matter、スラッグの重複、使えない書き方、ナレッジの見出しの有無、NBSP）、ブロックエディターのマークアップ（段落・見出し・リスト・表・コード・画像）に変換し、
   `manifest.json` と比べて新規と変わった項目だけの送信データを作り（新規は下書き。`--all` で全件、`--publish` で下書きの公開だけ）、サイトが返した ID・状態を書き戻す。
