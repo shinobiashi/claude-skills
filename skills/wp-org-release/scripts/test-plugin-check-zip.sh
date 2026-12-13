@@ -98,6 +98,7 @@ printf '%s\n' "$*" >>"$FAKE_LOG/wp.log"
 case "$1 $2" in
 	"plugin get")
 		if [ -n "${FAKE_PC_MISSING:-}" ]; then echo "Error: The 'plugin-check' plugin could not be found." >&2; exit 1; fi
+		[ -z "${FAKE_PC_GET_STDERR:-}" ] || printf '%s\n' "$FAKE_PC_GET_STDERR" >&2
 		printf '%s\n' "${FAKE_PC_VERSION-2.2.0}"
 		;;
 	"plugin check")
@@ -123,7 +124,7 @@ export PATH="$W/bin:$PATH" FAKE_LOG="$W/log" FAKE_INSTALL="$W/install" FAKE_WPBI
 # Clears the logs and the fake switches before a scenario.
 reset() {
 	rm -f "$W"/log/*
-	unset FAKE_WPENV FAKE_NO_INSTALL FAKE_MOUNT FAKE_PC_MISSING FAKE_PC_VERSION FAKE_PC_HANG FAKE_PC_STDERR FAKE_PC_FAIL
+	unset FAKE_WPENV FAKE_NO_INSTALL FAKE_MOUNT FAKE_PC_MISSING FAKE_PC_VERSION FAKE_PC_HANG FAKE_PC_STDERR FAKE_PC_GET_STDERR FAKE_PC_FAIL
 	export FAKE_PC_RESULTS="$W/warnings.json"
 	rm -rf "$W"/install/WordPress/plugin-check-zip.* "$W"/install/tests-WordPress/plugin-check-zip.*
 }
@@ -405,6 +406,11 @@ export FAKE_PC_STDERR="PHP Warning: Undefined variable \$x"
 run --zip "$W/good.zip"
 rc_is 1 && has "printed warnings" && has "PHP Warning: Undefined variable" && ! has "no errors" && [ "$(left WordPress)" = 0 ]
 check "anything on stderr stops: the results may be incomplete" $?
+reset
+export FAKE_PC_GET_STDERR="PHP Deprecated: from the version lookup"
+run --zip "$W/good.zip"
+rc_is 1 && has "printed warnings" && has "PHP Deprecated: from the version lookup" && ! has "no errors" && [ "$(left WordPress)" = 0 ]
+check "a warning from the version lookup (wp plugin get) stops too" $?
 reset
 export FAKE_PC_RESULTS="$W/not-json.txt"
 run --zip "$W/good.zip"

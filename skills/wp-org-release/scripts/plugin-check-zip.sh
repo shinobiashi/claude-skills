@@ -19,7 +19,7 @@
 # 4. In the container: `wp plugin check <that directory> --slug=<slug> --format=strict-json` (Plugin Check
 #    takes a path, and --slug is the expected text domain, so no TextDomainMismatch comes from a folder
 #    name). The results go to a file next to the extracted plugin (wp-env's own output is never parsed).
-#    Anything on stderr stops the run: the results may be incomplete. Plugin Check 1.6.0 or later is
+#    Anything either command prints on stderr stops the run: the results may be incomplete. Plugin Check 1.6.0 or later is
 #    required (strict-json); --categories needs 2.2.0, which rejects an unknown category.
 # 5. Findings are counted by type and code; every ERROR is listed (--verbose lists the WARNINGs too).
 #    The work directory is removed at the end, also on failure, Ctrl-C, TERM, HUP and a closed output pipe
@@ -487,8 +487,8 @@ slug_q=$(printf '%q' "$SLUG")
 mark_q=$(printf '%q' "$NOT_VISIBLE_MARK")
 inner="set -euo pipefail
 cd ${cwork_q} 2>/dev/null || { echo ${mark_q}; exit 3; }
-wp plugin get plugin-check --field=version > version.txt
-wp plugin check ${cplugin_q} --slug=${slug_q} --format=strict-json --fields=file,line,column,type,code,message${ignore_q}${extra_q} > results.json 2> stderr.txt
+wp plugin get plugin-check --field=version > version.txt 2> stderr.txt
+wp plugin check ${cplugin_q} --slug=${slug_q} --format=strict-json --fields=file,line,column,type,code,message${ignore_q}${extra_q} > results.json 2>> stderr.txt
 "
 if run_child npx wp-env run "$ENV_NAME" -- bash -c "$inner" >"${WORK}/run.log" 2>&1 </dev/null; then run_rc=0; else run_rc=$?; fi
 if run_out=$(tr -d '\r' <"${WORK}/run.log"); then :; else run_out=; fi
@@ -518,7 +518,7 @@ fi
 # A WP-CLI or PHP warning means the check may have stopped part way (use --keep to look at the files).
 if [ -s "${WORK}/stderr.txt" ]; then
 	cat "${WORK}/stderr.txt" >&2
-	die "wp plugin check printed warnings (above); the results may be incomplete"
+	die "wp plugin get or wp plugin check printed warnings (above); the results may be incomplete"
 fi
 [ -n "$pc_version" ] || die "could not read the Plugin Check version (${WORK}/version.txt: $(head -c 200 "${WORK}/version.txt" 2>/dev/null | tr '\n' ' '))"
 

@@ -121,7 +121,7 @@ What it does:
 1. Checks the ZIP's entries: exactly one top-level directory (the slug, or `--slug`, which must match it),
    no absolute, `..` or backslash names, no two names that differ only in case (one file on macOS and
    Windows), no symbolic links, and a top-level PHP file with a `Plugin Name:` header. After extracting,
-   the number of files must match the ZIP's
+   the number of extracted files must match the number of file entries in the ZIP
 2. Extracts it on the host into a fresh `<wp-env install path>/WordPress/plugin-check-zip.XXXXXX/`
    (`tests-WordPress/` with `--env tests-cli`). wp-env mounts that directory at `/var/www/html`, so the
    container reads the files where they are. It is not under `wp-content/plugins/`, where the plugin under
