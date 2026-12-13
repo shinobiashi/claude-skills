@@ -490,12 +490,14 @@ say "--- running: $RUN_CMD ---"
 bash -c "$RUN_CMD" >"$OUT_FILE" 2>&1
 STATUS=$?
 
-# Collected once, without a pipe (pipefail would read grep -q's early exit as
-# a failure), and with -e: a pattern may start with "-". -a: output with a NUL
-# byte is "binary" to grep, which then prints "Binary file … matches" instead
-# of the line (GNU grep 3.5 and later to stderr, leaving nothing to match).
+# Collected once, not with grep -q in a pipe (pipefail would read its early
+# exit as a failure), and with -e: a pattern may start with "-". -a: output
+# with a NUL byte is "binary" to grep, which then prints "Binary file …
+# matches" instead of the line (GNU grep 3.5 and later to stderr, leaving
+# nothing to match). The NUL bytes are then dropped: a $( ) that meets one
+# warns "ignored null byte in input" (bash 4.4 and later).
 MATCHED=""
-[ -z "$EXPECT" ] || MATCHED="$(grep -a -E -e "$EXPECT" "$OUT_FILE" || true)"
+[ -z "$EXPECT" ] || MATCHED="$(grep -a -E -e "$EXPECT" "$OUT_FILE" | tr -d '\0' || true)"
 
 show_tail() {
 	printf -- '--- the last lines of its output ---\n'

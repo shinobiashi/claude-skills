@@ -304,6 +304,8 @@ run --test-cmd "$CHECK" --remove license.txt --expect ''
 check "expect: an empty value is refused" "$( [ "$STATUS" -eq 2 ] && has '--expect has an empty value' && echo 0 || echo 1 )"
 run --test-cmd 'printf "FAIL  binary\0output\n"; echo {sha} >/dev/null; exit 1' --remove license.txt --expect-exit 1 --expect '^FAIL  binary'
 check "expect: a NUL in the output still matches the line" "$( [ "$STATUS" -eq 0 ] && grep -q '^--- matching lines ---$' <<<"$OUT" && has_re '^FAIL  binary' && ! has 'Binary file' && echo 0 || echo 1 )"
+# bash 4.4 and later warn of a NUL byte a $( ) meets (bash 3.2 never does).
+check "expect: no warning about the NUL byte" "$(has 'ignored null byte' && echo 1 || echo 0)"
 run --test-cmd "$CHECK" --remove license.txt --quiet
 check "quiet: prints only the verdict" "$( [ "$STATUS" -eq 0 ] && [ "$OUT" = 'CAUGHT: the check failed on the mutated commit (exit 1).' ] && echo 0 || echo 1 )"
 
