@@ -182,6 +182,7 @@ noop --chmod bin/run.sh 755
 check "no-op: --chmod to the mode it has" $?
 noop --remove no-such-file.txt
 check "no-op: --remove of a path the commit lacks" $?
+check "no-op: says the commit has no such path" "$(yes_if has 'the commit has no file or directory no-such-file.txt')"
 noop --put extra.txt "$W/extra.txt" --remove extra.txt
 check "no-op: mutations that cancel out" $?
 check "no-op: says the tree is the base's" "$(yes_if has 'changed nothing: the mutated commit would have the tree of HEAD')"
@@ -194,6 +195,8 @@ run --dry-run --put new.txt "$W/alpha.txt" --replace new.txt 'alpha' 'beta'
 check "chain: put then replace on one path" "$( [ "$STATUS" -eq 0 ] && [ "$(git show "$(out_sha):new.txt")" = beta ] && echo 0 || echo 1 )"
 run --dry-run --symlink lnk plugin.php --replace lnk 'plugin' 'x'
 check "chain: --replace on a link is refused" "$( [ "$STATUS" -eq 2 ] && has 'is not a regular file' && echo 0 || echo 1 )"
+run --dry-run --replace docs 'v2' 'x'
+check "replace: a directory is not a file" "$( [ "$STATUS" -eq 2 ] && has 'the commit has no file docs' && echo 0 || echo 1 )"
 
 # ---- 9. modes of --put
 printf '#!/bin/sh\n' > "$W/exec.sh" && chmod +x "$W/exec.sh"
@@ -239,9 +242,9 @@ check "path starting with -" "$( [ "$(git diff --name-only "$HEAD_SHA" "$(out_sh
 run --dry-run --replace ./plugin.php 'Version: 1.0' 'x'
 check "a leading ./ is dropped" "$( [ "$STATUS" -eq 0 ] && [ "$(git diff --name-only "$HEAD_SHA" "$(out_sha)")" = plugin.php ] && echo 0 || echo 1 )"
 run --dry-run --remove /plugin.php
-check "an absolute path is refused" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
+check "an absolute path is refused" "$( [ "$STATUS" -eq 2 ] && has 'from the top of the repository, not absolute' && echo 0 || echo 1 )"
 run --dry-run --remove includes/../plugin.php
-check "a path with .. is refused" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
+check "a path with .. is refused" "$( [ "$STATUS" -eq 2 ] && has "cannot hold '.', '..'" && echo 0 || echo 1 )"
 OUT="$(cd includes && "$RUN_BASH" "$SCRIPT" --dry-run --replace plugin.php 'Version: 1.0' 'x' --put docs/readme.md ./a.php 2>&1)"
 STATUS=$?
 SHA="$(out_sha)"
@@ -297,7 +300,10 @@ rm -f "$MARK"
 run --test-cmd 'touch '"$MARK"'; '"$W"'/check.sh HEAD' --remove license.txt
 check "no {sha}: refused before anything runs" "$( [ "$STATUS" -eq 2 ] && [ ! -e "$MARK" ] && has 'has no {sha}' && echo 0 || echo 1 )"
 run --test-cmd "$CHECK"
-check "no mutation: refused" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
+check "no mutation: refused" "$( [ "$STATUS" -eq 2 ] && has 'a mutation is required' && echo 0 || echo 1 )"
+SEEN2="$W/seen2.txt"
+run --test-cmd 'echo {sha} > '"$SEEN2"'; echo {sha} >> '"$SEEN2"'; '"$CHECK" --remove license.txt
+check "every {sha} becomes the sha" "$( [ "$(sort -u "$SEEN2")" = "$(git rev-parse "$(out_sha)")" ] && [ "$(wc -l < "$SEEN2" | tr -d ' ')" = 2 ] && echo 0 || echo 1 )"
 run --remove license.txt
 check "no --test-cmd without --dry-run: refused" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
 run --test-cmd "$CHECK" --put license.txt
@@ -341,6 +347,14 @@ rm -f dirty.txt
 run --test-cmd 'git add license.txt && git update-index --chmod=+x license.txt; '"$CHECK" --remove license.txt
 check "index changed: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && echo 0 || echo 1 )"
 git update-index --chmod=-x license.txt
+# An index change git status cannot show: staged and unstaged both before
+# ("MM") and after, with another blob staged.
+printf 'staged one\n' > license.txt && git add license.txt && printf 'worktree\n' > license.txt
+printf 'staged two\n' > "$W/staged-two.txt"
+TWO="$(git hash-object -w "$W/staged-two.txt")"
+run --test-cmd 'git update-index --cacheinfo 100644,'"$TWO"',license.txt; '"$CHECK" --remove includes/a.php
+check "index changed under the same status: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && echo 0 || echo 1 )"
+git reset -q -- license.txt && git checkout -q -- license.txt
 run --test-cmd 'git branch mutate-test-branch; '"$CHECK" --remove license.txt
 check "refs changed: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has 'refs/heads/mutate-test-branch' && echo 0 || echo 1 )"
 git branch -q -D mutate-test-branch
