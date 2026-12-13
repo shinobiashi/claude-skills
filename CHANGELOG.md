@@ -503,7 +503,8 @@
   本文の `@@JBCC error=` の行で exit 2 になる件は、PR #10 の c2e4fb3 で直っていたので、回帰テストだけを足した。
   `head-report.py` は `media` を大文字小文字・空白を問わず `not all` と比べる。CSS が 1 つも無いページでも、判定がすべて `--absent` なら警告を出して判定する。
   `test-render.sh` は php が無いと `SKIPPED` を出して exit 77 で終わる（exit 0 で合格に見えた）。SKILL.md に、wp-env の例が未検証であることを書いた。
-  シナリオテストは `test-head-report.sh` 49 件、`test-run.sh` 77 件、`test-render.sh` 90 件（bash 3.2・Python 3.9 でも通る）
+  3 本のテストの判定は、出力をパイプではなく here-string で渡す（`set -o pipefail` の下で `grep -q` が先にパイプを閉じると、書き手が SIGPIPE で死に、一致を不一致と読む。出力が 300 KB では 200 回すべて取りこぼした）。
+  シナリオテストは `test-head-report.sh` 49 件、`test-run.sh` 84 件、`test-render.sh` 90 件（bash 3.2・Python 3.9 でも通る）
 - `review-loop`: `mutate-commit-check.sh` の残り（issue #44 の 8 件。PR #43 のレビューで直さなかった指摘）。
   `.git/` の下に書くのをオブジェクトだけにした。前後の確認の `git status` を `--no-optional-locks` で走らせる（更新した stat の情報を `.git/index` に書き戻していた）。
   一時 index は `core.splitIndex` を切って書く（`core.splitIndex=true` のリポジトリで、書くたびに `.git/sharedindex.<sha>` が残っていた）。

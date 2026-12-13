@@ -11,8 +11,10 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 status() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (exit $RC, expected $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
-has() { if printf '%s\n' "$OUT" | grep -qE -- "$2"; then ok "$1"; else bad "$1 (no line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
-hasnt() { if printf '%s\n' "$OUT" | grep -qE -- "$2"; then bad "$1 (unexpected line matching '$2')"; else ok "$1"; fi }
+# A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
+# writer with SIGPIPE, and a match reads as none (hasnt would pass).
+has() { if grep -qE -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (no line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
+hasnt() { if grep -qE -- "$2" <<<"$OUT"; then bad "$1 (unexpected line matching '$2')"; else ok "$1"; fi }
 run() { OUT="$(python3 -I "$SCRIPT" "$@" 2>&1)"; RC=$?; }
 
 # What Boost produces with Critical CSS and concatenation on, the theme CSS inline after global styles.

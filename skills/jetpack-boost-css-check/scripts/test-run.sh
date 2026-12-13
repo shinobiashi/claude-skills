@@ -13,9 +13,11 @@ ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 eq()  { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', expected '$3')"; fi }
 status() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (exit $RC, expected $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
-# The output can hold bytes that are not valid UTF-8; read it as bytes.
-has() { if printf '%s\n' "$OUT" | LC_ALL=C grep -qE -- "$2"; then ok "$1"; else bad "$1 (no line matching '$2')"; printf '%s\n' "$OUT" | LC_ALL=C sed 's/^/         | /'; fi }
-hasnt() { if printf '%s\n' "$OUT" | LC_ALL=C grep -qE -- "$2"; then bad "$1 (unexpected line matching '$2')"; printf '%s\n' "$OUT" | LC_ALL=C sed 's/^/         | /'; else ok "$1"; fi }
+# The output can hold bytes that are not valid UTF-8; read it as bytes. A here-string,
+# not a pipe: under pipefail, grep -q closing the pipe early kills the writer with
+# SIGPIPE, and a match reads as none (hasnt would pass).
+has() { if LC_ALL=C grep -qE -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (no line matching '$2')"; printf '%s\n' "$OUT" | LC_ALL=C sed 's/^/         | /'; fi }
+hasnt() { if LC_ALL=C grep -qE -- "$2" <<<"$OUT"; then bad "$1 (unexpected line matching '$2')"; printf '%s\n' "$OUT" | LC_ALL=C sed 's/^/         | /'; else ok "$1"; fi }
 run() { OUT="$(bash "$SCRIPT" --wp "$W/fake-wp" "$@" 2>&1)"; RC=$?; }
 config() { python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))[sys.argv[2]]))' "$W/config.json" "$1"; }
 
@@ -72,6 +74,9 @@ case "${FAKE_MODE:-ok}" in
     bodymarker)
         printf '@@JBCC boost_version=4.7.0\n@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n<html><head><style id="global-styles-inline-css">:root{}</style>\n'
         printf '@@JBCC-HTML-END@@\n@@JBCC error=quoted in a post\n<style id="after-marker-css">.a{}</style></head><body></body></html>\n@@JBCC-HTML-END@@\n' ;;
+    bodybegin)
+        printf '@@JBCC boost_version=4.7.0\n@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n<html><head><style id="before-marker-css">:root{}</style>\n'
+        printf '@@JBCC error=quoted in a post\n@@JBCC status=404\n@@JBCC-HTML-BEGIN@@\n<style id="after-begin-css">.a{}</style></head><body></body></html>\n@@JBCC-HTML-END@@\n' ;;
     # Bytes that are not valid UTF-8 (a page or a message in another encoding).
     badpage)
         printf '@@JBCC boost_version=4.7.0\n@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n<html><head><style id="first-css">x</style><!-- \xff\xfe -->\n'
@@ -81,6 +86,10 @@ case "${FAKE_MODE:-ok}" in
         printf '@@JBCC error=ROLLBACK failed (Lost connection). The writes made while rendering may have been committed.\n' ;;
     badredirect)
         printf '<html><head><style id="a">\xff\xfe</style></head><body><footer>@@JBCC error=The page redirected (302 http://example.test/cart/). Pass --path /cart/ to render the destination.\n' ;;
+    badnoise)
+        # A rendered page, after a WP-CLI warning in another encoding.
+        printf 'Warning: noise from WP-CLI \xff\xfe\n@@JBCC boost_version=4.7.0\n@@JBCC status=200\n'
+        printf '@@JBCC-HTML-BEGIN@@\n%s\n@@JBCC-HTML-END@@\n' "$page" ;;
     badstopped)
         printf 'PHP Fatal error:  Uncaught Error: Call to undefined function foo() in theme/functions.php:12\n'
         printf '<html><head>\xff\xfe%s</head><body><footer>\n' "$(printf '<style>.x{}</style>%.0s' $(seq 1 200))"
@@ -186,10 +195,21 @@ FAKE_MODE=bodymarker run --present after-marker-css --present global-styles-inli
 status "an end marker inside the page: the page runs to the last end marker" 0
 hasnt "an end marker inside the page: the line after it is not an error" 'quoted in a post'
 
+FAKE_MODE=bodybegin run --present before-marker-css --present after-begin-css
+status "a start marker inside the page: the page runs from the first start marker" 0
+has "a start marker inside the page: the HTML before it is kept" '^2/2 checks passed$'
+hasnt "a start marker inside the page: the lines before it are not errors" 'quoted in a post'
+hasnt "a start marker inside the page: its status line is not read" 'WARNING|^status: 404$'
+
 echo "run.sh: bytes that are not valid UTF-8, in a UTF-8 locale"
 LC_ALL=en_US.UTF-8 FAKE_MODE=badpage run --present first-css --present after-bad-bytes-css
 status "a page with invalid bytes is read whole" 0
 has "a page with invalid bytes: both checks pass" '^2/2 checks passed$'
+
+LC_ALL=en_US.UTF-8 FAKE_MODE=badnoise run --present theme-inline-css
+status "invalid bytes before a rendered page: exits 0" 0
+has "invalid bytes before a rendered page: prints the info lines" '^boost_version: 4\.7\.0$'
+hasnt "invalid bytes before a rendered page: reads the status" 'WARNING'
 
 LC_ALL=en_US.UTF-8 FAKE_MODE=badrollback run --present theme-inline-css
 status "invalid bytes before a failed ROLLBACK: exits 2" 2
