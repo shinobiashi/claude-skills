@@ -301,7 +301,7 @@ const scenarios = {
 		} );
 		const p = post( v, 'product/101' );
 		const c = p && p.changes[ 0 ];
-		check( 'a dry run sends nothing', posts( site, 'POST' ).length === 0 && v && v.done === true && v.apply === false && ! v.lines, v );
+		check( 'a dry run sends nothing', posts( site, 'POST' ).length === 0 && v && v.done === true && v.apply === false && ! v.error && v.posts.length === 2 && ! v.lines, v );
 		check( 'a dry run shows the text before and after', c && c.field === 'content' && c.was.includes( API_OLD + '">API' ) && c.now.includes( API_NEW + '">API' ) && ! c.now.includes( API_OLD ), c );
 		check( 'a dry run shows the link text and both destinations', c && c.linkText === 'API の設定方法' && c.hrefBefore === API_OLD && c.hrefAfter === API_NEW, c );
 		check( 'a dry run shows every pair of a post, in order', post( v, 'product/102' ) && post( v, 'product/102' ).changes.map( ( x ) => x.pair + ':' + x.linkText ).join() === '1:インストール,2:the guide', post( v, 'product/102' ) );
