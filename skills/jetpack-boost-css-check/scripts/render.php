@@ -27,8 +27,10 @@ $jbcc_info = static function ( $key, $value ) {
 	echo '@@JBCC ' . $key . '=' . str_replace( array( "\r", "\n" ), ' ', (string) $value ) . "\n";
 };
 
-// An active Boost already rewrites the page; render it normally instead.
-if ( function_exists( 'jetpack_boost_page_optimize_generate_concat_path' ) ) {
+// An active Boost already rewrites the page; render it normally instead. Its main
+// file defines the version constant first thing; the minify helper it loads later
+// stays as a second sign, in case a version does without the constant.
+if ( defined( 'JETPACK_BOOST_VERSION' ) || function_exists( 'jetpack_boost_page_optimize_generate_concat_path' ) ) {
 	$jbcc_info( 'error', 'Jetpack Boost is active on this site. Open the page itself instead of using this script.' );
 	return;
 }
@@ -82,6 +84,16 @@ if ( preg_match( '#^([a-z][a-z0-9+.-]*:)?//#i', $jbcc_path ) ) {
 }
 $jbcc_path = '/' . ltrim( $jbcc_path, '/' );
 
+// WordPress made its URLs while it loaded, with the scheme is_ssl() gave then (http
+// unless WP-CLI's --url was https). On an https site that differs from production:
+// Boost's concatenation takes only URLs that start with site_url(), scheme included,
+// so root-relative core styles (/wp-includes/..., made https by home_url()) are left
+// out. Setting HTTPS here would not help: the URLs made while loading stay http.
+if ( 'https' === strtolower( $jbcc_home['scheme'] ?? '' ) && ! is_ssl() ) {
+	$jbcc_info( 'error', 'The site is https, but WordPress was loaded without HTTPS, so Boost would concatenate other stylesheets than in production. Pass WP-CLI\'s --url, e.g. --wp "wp --url=' . home_url( '/' ) . '" (Studio: --wp "studio wp --url=' . home_url( '/' ) . '").' );
+	return;
+}
+
 global $wpdb, $wp, $wp_styles;
 
 // From here on, every database write is rolled back, up to the end of the process.
@@ -102,6 +114,7 @@ $GLOBALS['jbcc_state'] = array(
 	'done'          => false, // The page, or an error, has been printed.
 	'redirect'      => null,
 	'redirect_path' => null,
+	'status'        => null, // The last HTTP status the page set (status_header()).
 	'ob_level'      => ob_get_level(),
 );
 register_shutdown_function(
@@ -167,16 +180,31 @@ foreach ( array( $jbcc_concat_class, $jbcc_critical_class ) as $jbcc_class ) {
 
 $jbcc_version = get_file_data( $jbcc_dir . '/jetpack-boost.php', array( 'Version' => 'Version' ) );
 
-// The request. WP::parse_request() reads REQUEST_URI and $_GET.
+// The request, as WP-CLI's --url sets it. WP::parse_request() reads REQUEST_URI and
+// $_GET; QUERY_STRING is for plugins that read it. SERVER_PORT is left alone: 443
+// would turn is_ssl() on halfway (see the https check above).
 $_SERVER['SERVER_NAME']    = $jbcc_home['host'];
 $_SERVER['HTTP_HOST']      = $jbcc_home['host'] . ( isset( $jbcc_home['port'] ) ? ':' . $jbcc_home['port'] : '' );
 $_SERVER['REQUEST_METHOD'] = 'GET';
 $_SERVER['REQUEST_URI']    = rtrim( $jbcc_home['path'] ?? '', '/' ) . $jbcc_path;
 $_GET                      = array();
-$jbcc_query                = wp_parse_url( $jbcc_path, PHP_URL_QUERY );
-if ( $jbcc_query ) {
+$jbcc_query                = (string) wp_parse_url( $jbcc_path, PHP_URL_QUERY );
+$_SERVER['QUERY_STRING']   = $jbcc_query;
+if ( '' !== $jbcc_query ) {
 	parse_str( $jbcc_query, $_GET );
 }
+
+// The status the page answers with: WP::handle_404() sets 200 or 404, and a theme
+// or plugin may set another (403, 503) later. WordPress passes each to this filter.
+add_filter(
+	'status_header',
+	static function ( $status_header, $code ) {
+		$GLOBALS['jbcc_state']['status'] = (int) $code;
+		return $status_header;
+	},
+	PHP_INT_MAX,
+	2
+);
 
 // The shutdown function names the destination of a redirect, and the --path for it.
 add_filter(
@@ -190,24 +218,33 @@ add_filter(
 	2
 );
 
-if ( ! defined( 'WP_USE_THEMES' ) ) {
-	define( 'WP_USE_THEMES', true );
-}
-$wp->main();
-
 if ( $jbcc_config['concat'] ) {
-	// Same as Boost's Minify_CSS::init_minify().
+	// Same as Boost's Minify_CSS::init_minify(), which runs at "init" (long past
+	// under WP-CLI), so before WP::main() and its "wp" action at least.
 	$wp_styles                         = new $jbcc_concat_class( wp_styles() ); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
 	$wp_styles->allow_gzip_compression = true;
 }
 if ( '' !== (string) $jbcc_config['critical_css'] ) {
-	// Same hooks as Boost's Critical_CSS and Cloud_CSS modules. Boost 4.7 hooks
+	// Same hooks as Boost's Critical_CSS and Cloud_CSS modules, added where they add
+	// them: in the "wp" action at priority 10, so that the filters other plugins add
+	// in that action keep their order around Boost's. Boost 4.7 hooks
 	// display_critical_css() at priority 0; newer versions use HEAD_PRIORITY (7).
-	$jbcc_display  = new $jbcc_critical_class( (string) $jbcc_config['critical_css'] );
-	$jbcc_priority = $jbcc_critical_class . '::HEAD_PRIORITY';
-	add_filter( 'style_loader_tag', array( $jbcc_display, 'asynchronize_stylesheets' ), 10, 4 );
-	add_action( 'wp_head', array( $jbcc_display, 'display_critical_css' ), defined( $jbcc_priority ) ? constant( $jbcc_priority ) : 0 );
+	add_action(
+		'wp',
+		static function () use ( $jbcc_critical_class, $jbcc_config ) {
+			$display  = new $jbcc_critical_class( (string) $jbcc_config['critical_css'] );
+			$priority = $jbcc_critical_class . '::HEAD_PRIORITY';
+			add_filter( 'style_loader_tag', array( $display, 'asynchronize_stylesheets' ), 10, 4 );
+			add_action( 'wp_head', array( $display, 'display_critical_css' ), defined( $priority ) ? constant( $priority ) : 0 );
+		},
+		10
+	);
 }
+
+if ( ! defined( 'WP_USE_THEMES' ) ) {
+	define( 'WP_USE_THEMES', true );
+}
+$wp->main();
 
 ob_start();
 $jbcc_ob_level = ob_get_level();
@@ -226,7 +263,7 @@ $GLOBALS['jbcc_state']['done'] = true;
 
 $jbcc_info( 'boost_version', $jbcc_version['Version'] );
 $jbcc_info( 'request', $_SERVER['REQUEST_URI'] );
-$jbcc_info( 'status', is_404() ? '404' : '200' );
+$jbcc_info( 'status', $GLOBALS['jbcc_state']['status'] ?? ( is_404() ? 404 : 200 ) );
 $jbcc_info( 'concat', $jbcc_config['concat'] ? 'on' : 'off' );
 $jbcc_info( 'critical_css', '' !== (string) $jbcc_config['critical_css'] ? 'on' : 'off' );
 echo "@@JBCC-HTML-BEGIN@@\n" . $jbcc_html . "\n@@JBCC-HTML-END@@\n"; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped

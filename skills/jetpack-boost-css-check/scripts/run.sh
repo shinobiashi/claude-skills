@@ -6,7 +6,8 @@
 #   bash run.sh [options] [checks]
 #
 # Options:
-#   --wp CMD            WP-CLI command, split on spaces (default: "wp"; Studio: "studio wp")
+#   --wp CMD            WP-CLI command, split on spaces (default: "wp"; Studio: "studio wp");
+#                       for an https site add --url=<home URL> ("wp --url=https://example.test")
 #   --cwd DIR           run WP-CLI from DIR (a Studio site directory, a wp-env project, ...)
 #   --path PATH         page to render, relative to the site root (default: /)
 #   --boost-dir DIR     Boost's plugin directory, absolute or relative to WP_PLUGIN_DIR
@@ -26,7 +27,9 @@
 #   --not-async ID  no matching <link> is async, and none has a <noscript> twin
 #
 # Exit codes: 0 rendered and every check passed, 1 a check failed,
-#             2 could not render (Boost missing or active, redirect, fatal error, no HTML).
+#             2 could not render (Boost missing or active, an https site without --url,
+#               redirect, fatal error, no HTML).
+# A page that answers with another status than 200 (404, 503, ...) is rendered with a warning.
 
 set -uo pipefail
 
@@ -44,23 +47,25 @@ CHECKS=()
 
 die() { echo "run.sh: $*" >&2; exit 2; }
 need() { [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
-# The WP-CLI output outside the rendered page: all but the lines between the HTML
-# markers (all of it when there is no end marker).
+# The text tools that read the WP-CLI output run with LC_ALL=C, reading bytes: in a
+# UTF-8 locale, macOS's awk, sed and cut stop at a byte that is not valid UTF-8 (a
+# page or a message in another encoding) and its grep does not match such a line,
+# so an error printed after one went unseen. WP-CLI and python3 keep the locale.
+#
+# The WP-CLI output outside the rendered page, which run.sh takes its errors and
+# info lines from: all but the lines PAGE_FIRST..PAGE_LAST (all of it without a page).
 outside_page() {
-    awk -v closed="$(grep -c '^@@JBCC-HTML-END@@$' "$OUT")" '
-        closed && /^@@JBCC-HTML-BEGIN@@$/ { html = 1 }
-        !html { print }
-        /^@@JBCC-HTML-END@@$/ { html = 0 }' "$OUT"
+    LC_ALL=C awk -v b="$PAGE_FIRST" -v e="$PAGE_LAST" '!b || NR < b || NR > e' "$OUT"
 }
 # That output without the @@JBCC lines, kept short: the first PHP fatal error (its
 # message can sit above a long stack trace, or at the end of a long line), then the
-# last $1 lines, each cut to 300 characters (a half-rendered page can be one line).
+# last $1 lines, each cut to 300 bytes (a half-rendered page can be one line).
 show_output() {
-    outside_page | grep -v '@@JBCC' | grep -v '^[[:space:]]*$' >"$TMP/rest.txt"
+    outside_page | LC_ALL=C grep -v '@@JBCC' | LC_ALL=C grep -v '^[[:space:]]*$' >"$TMP/rest.txt"
     {
-        grep -m 1 -oE '(Fatal|Parse) error.*' "$TMP/rest.txt"
-        tail -n "$1" "$TMP/rest.txt"
-    } | cut -c 1-300 | sed 's/^/  | /' >&2
+        LC_ALL=C grep -m 1 -oE '(Fatal|Parse) error.*' "$TMP/rest.txt"
+        LC_ALL=C tail -n "$1" "$TMP/rest.txt"
+    } | LC_ALL=C cut -c 1-300 | LC_ALL=C sed 's/^/  | /' >&2
 }
 
 while [ "$#" -gt 0 ]; do
@@ -113,11 +118,19 @@ else
 fi
 WP_RC=$?
 
+# The rendered page's lines: from the first begin marker to the last end marker, as
+# the page itself may hold a line that looks like a marker (or like an error or an
+# info line, which must not count). "0 0" when there is no whole page.
+read -r PAGE_FIRST PAGE_LAST <<<"$(LC_ALL=C awk '
+    /^@@JBCC-HTML-BEGIN@@$/ && !b { b = NR }
+    /^@@JBCC-HTML-END@@$/ { e = NR }
+    END { if (b && e > b) print b, e; else print 0, 0 }' "$OUT")"
+
 # render.php prints each error on a line of its own (a failed ROLLBACK comes after
 # the page); still find one after output that did not end with a newline.
-ERRORS="$(outside_page | sed -n 's/^.*@@JBCC error=//p')"
+ERRORS="$(outside_page | LC_ALL=C sed -n 's/^.*@@JBCC error=//p')"
 if [ -n "$ERRORS" ]; then
-    printf '%s\n' "$ERRORS" | sed 's/^/run.sh: /' >&2
+    printf '%s\n' "$ERRORS" | LC_ALL=C sed 's/^/run.sh: /' >&2
     case "$ERRORS" in
         *"The page stopped"*)
             echo "run.sh: the WP-CLI output (exit $WP_RC) ends with:" >&2
@@ -125,7 +138,7 @@ if [ -n "$ERRORS" ]; then
     esac
     exit 2
 fi
-if ! grep -q '^@@JBCC-HTML-BEGIN@@$' "$OUT" || ! grep -q '^@@JBCC-HTML-END@@$' "$OUT"; then
+if [ "$PAGE_FIRST" -eq 0 ]; then
     echo "run.sh: no rendered page in the WP-CLI output (exit $WP_RC). Last lines:" >&2
     show_output 15
     exit 2
@@ -138,11 +151,15 @@ if [ "$WP_RC" -ne 0 ]; then
     exit 2
 fi
 
-awk '/^@@JBCC-HTML-END@@$/{f=0} f{print} /^@@JBCC-HTML-BEGIN@@$/{f=1}' "$OUT" >"$HTML"
-sed -n 's/^@@JBCC \([a-z_]*\)=/\1: /p' "$OUT"
-if grep -q '^@@JBCC status=404$' "$OUT"; then
-    echo "run.sh: WARNING: the page is a 404 (a draft or a wrong --path?)" >&2
-fi
+LC_ALL=C awk -v b="$PAGE_FIRST" -v e="$PAGE_LAST" 'NR > b && NR < e' "$OUT" >"$HTML"
+outside_page | LC_ALL=C sed -n 's/^@@JBCC \([a-z_]*\)=/\1: /p'
+STATUS="$(outside_page | LC_ALL=C sed -n 's/^@@JBCC status=//p')"
+STATUS="${STATUS%%$'\n'*}"
+case "$STATUS" in
+    200) ;;
+    404) echo "run.sh: WARNING: the page is a 404 (a draft or a wrong --path?)" >&2 ;;
+    *) echo "run.sh: WARNING: the page answered with status ${STATUS:-unknown}, not 200 (an error or maintenance page?)" >&2 ;;
+esac
 if [ -n "$SAVE_HTML" ]; then
     cp "$HTML" "$SAVE_HTML" || die "could not write $SAVE_HTML"
     echo "html: $SAVE_HTML"

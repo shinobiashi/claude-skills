@@ -13,8 +13,9 @@ ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 eq()  { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', expected '$3')"; fi }
 status() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (exit $RC, expected $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
-has() { if printf '%s\n' "$OUT" | grep -qE -- "$2"; then ok "$1"; else bad "$1 (no line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
-hasnt() { if printf '%s\n' "$OUT" | grep -qE -- "$2"; then bad "$1 (unexpected line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; else ok "$1"; fi }
+# The output can hold bytes that are not valid UTF-8; read it as bytes.
+has() { if printf '%s\n' "$OUT" | LC_ALL=C grep -qE -- "$2"; then ok "$1"; else bad "$1 (no line matching '$2')"; printf '%s\n' "$OUT" | LC_ALL=C sed 's/^/         | /'; fi }
+hasnt() { if printf '%s\n' "$OUT" | LC_ALL=C grep -qE -- "$2"; then bad "$1 (unexpected line matching '$2')"; printf '%s\n' "$OUT" | LC_ALL=C sed 's/^/         | /'; else ok "$1"; fi }
 run() { OUT="$(bash "$SCRIPT" --wp "$W/fake-wp" "$@" 2>&1)"; RC=$?; }
 config() { python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))[sys.argv[2]]))' "$W/config.json" "$1"; }
 
@@ -61,6 +62,30 @@ case "${FAKE_MODE:-ok}" in
         printf '@@JBCC error=ROLLBACK failed (Lost connection). The writes made while rendering may have been committed.\n' ;;
     truncated)
         printf '@@JBCC-HTML-BEGIN@@\n<html><head><style id="x">\n' ;;
+    status503)
+        printf '@@JBCC boost_version=4.7.0\n@@JBCC status=503\n@@JBCC-HTML-BEGIN@@\n%s\n@@JBCC-HTML-END@@\n' "$page" ;;
+    # The page itself holds lines that look like render.php's own (a post quoting them).
+    bodyerror)
+        printf '@@JBCC boost_version=4.7.0\n@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n%s\n@@JBCC error=quoted in a post\n@@JBCC-HTML-END@@\n' "$page" ;;
+    bodyinfo)
+        printf '@@JBCC boost_version=4.7.0\n@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n%s\n@@JBCC status=404\n@@JBCC boost_version=9.9\n@@JBCC-HTML-END@@\n' "$page" ;;
+    bodymarker)
+        printf '@@JBCC boost_version=4.7.0\n@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n<html><head><style id="global-styles-inline-css">:root{}</style>\n'
+        printf '@@JBCC-HTML-END@@\n@@JBCC error=quoted in a post\n<style id="after-marker-css">.a{}</style></head><body></body></html>\n@@JBCC-HTML-END@@\n' ;;
+    # Bytes that are not valid UTF-8 (a page or a message in another encoding).
+    badpage)
+        printf '@@JBCC boost_version=4.7.0\n@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n<html><head><style id="first-css">x</style><!-- \xff\xfe -->\n'
+        printf '<style id="after-bad-bytes-css">.a{}</style></head><body></body></html>\n@@JBCC-HTML-END@@\n' ;;
+    badrollback)
+        printf '@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n%s\n@@JBCC-HTML-END@@\nprinted by a shutdown hook \xff\xfe\n' "$page"
+        printf '@@JBCC error=ROLLBACK failed (Lost connection). The writes made while rendering may have been committed.\n' ;;
+    badredirect)
+        printf '<html><head><style id="a">\xff\xfe</style></head><body><footer>@@JBCC error=The page redirected (302 http://example.test/cart/). Pass --path /cart/ to render the destination.\n' ;;
+    badstopped)
+        printf 'PHP Fatal error:  Uncaught Error: Call to undefined function foo() in theme/functions.php:12\n'
+        printf '<html><head>\xff\xfe%s</head><body><footer>\n' "$(printf '<style>.x{}</style>%.0s' $(seq 1 200))"
+        printf '@@JBCC error=The page stopped before it finished rendering (exit, die or a fatal error).\n'
+        exit 255 ;;
 esac
 FAKE
 chmod +x "$W/fake-wp"
@@ -142,6 +167,46 @@ has "shows the error after the page" '^run\.sh: ROLLBACK failed \(Lost connectio
 FAKE_MODE=truncated run
 status "output without the end marker exits 2" 2
 
+FAKE_MODE=status503 run --present theme-inline-css
+status "a page that answered 503 still renders" 0
+has "warns about a status other than 200" '^run\.sh: WARNING: the page answered with status 503, not 200'
+hasnt "does not call a 503 a 404" 'is a 404'
+
+FAKE_MODE=bodyerror run --present theme-inline-css
+status "an error line inside the page is not an error" 0
+hasnt "does not report the page's error line" 'quoted in a post'
+
+FAKE_MODE=bodyinfo run
+status "info lines inside the page: renders" 0
+has "prints render.php's own info line" '^boost_version: 4\.7\.0$'
+hasnt "does not print the page's info lines" '^boost_version: 9\.9$|^status: 404$'
+hasnt "does not warn about the page's status line" 'WARNING'
+
+FAKE_MODE=bodymarker run --present after-marker-css --present global-styles-inline-css
+status "an end marker inside the page: the page runs to the last end marker" 0
+hasnt "an end marker inside the page: the line after it is not an error" 'quoted in a post'
+
+echo "run.sh: bytes that are not valid UTF-8, in a UTF-8 locale"
+LC_ALL=en_US.UTF-8 FAKE_MODE=badpage run --present first-css --present after-bad-bytes-css
+status "a page with invalid bytes is read whole" 0
+has "a page with invalid bytes: both checks pass" '^2/2 checks passed$'
+
+LC_ALL=en_US.UTF-8 FAKE_MODE=badrollback run --present theme-inline-css
+status "invalid bytes before a failed ROLLBACK: exits 2" 2
+has "invalid bytes before a failed ROLLBACK: reports it" '^run\.sh: ROLLBACK failed \(Lost connection\)'
+
+LC_ALL=en_US.UTF-8 FAKE_MODE=badredirect run
+status "invalid bytes before a redirect error: exits 2" 2
+has "invalid bytes before a redirect error: reports it" '^run\.sh: The page redirected \(302 http://example\.test/cart/\)'
+
+LC_ALL=en_US.UTF-8 FAKE_MODE=badstopped run
+status "invalid bytes in a page that stopped: exits 2" 2
+has "invalid bytes in a page that stopped: says so" '^run\.sh: The page stopped before it finished rendering'
+has "invalid bytes in a page that stopped: shows PHP's fatal error" '^  \| Fatal error: +Uncaught Error: Call to undefined function foo\(\)'
+has "invalid bytes in a page that stopped: shows the half page" '^  \| <html><head>'
+if printf '%s\n' "$OUT" | LC_ALL=C awk 'length > 310 { bad = 1 } END { exit bad }'; then ok "invalid bytes: still cuts long lines"; else bad "invalid bytes: still cuts long lines"; fi
+hasnt "cut does not complain" 'Illegal byte sequence|illegal byte sequence|multibyte conversion'
+
 run --bogus
 status "an unknown option exits 2" 2
 
@@ -152,7 +217,9 @@ OUT="$(bash "$SCRIPT" --help 2>&1)"; RC=$?
 status "--help exits 0" 0
 has "--help shows the options" '--no-critical'
 has "--help says B comes after A for --after A:B" '^  --after A:B +every A comes before the first B \(B is after A\)$'
-has "--help shows the exit codes to the end" 'could not render \(Boost missing or active, redirect, fatal error, no HTML\)\.$'
+has "--help shows the exit codes" 'could not render \(Boost missing or active, an https site without --url,$'
+has "--help shows the exit codes to the end" '^ +redirect, fatal error, no HTML\)\.$'
+has "--help says how to render an https site" 'for an https site add --url=<home URL>'
 
 echo
 echo "$PASS passed, $FAIL failed"
