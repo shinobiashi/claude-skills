@@ -5,6 +5,14 @@
 ## [Unreleased]
 
 ### Added
+- `wp-org-release`（1.2.0）: `scripts/plugin-check-zip.sh` を追加（issue #1）。配布 zip に wordpress.org の Plugin Check を掛け、見つかったものを種類・コードごとに数える（ERROR があれば exit 1）。
+  cart-bridge-jp の `bin/plugin-check-zip.sh`（artisanworkshop/cart-bridge-jp#141）を一般化したもの。`--zip` は必須で、`--build <コマンド>` で先に作れる（zip を書き直さなかったビルドは断り、古い zip を検査しない）。
+  スラッグは zip の唯一の最上位ディレクトリ（`--slug` は一致を確かめる）。`<slug>/<slug>.php` の決め打ちをやめ、`Plugin Name:` ヘッダーを持つ最上位の PHP を探す。
+  展開先は wp-env の install path（10.x は `install-path`、11.x は `status --json`）の `WordPress/`（`--env tests-cli` は `tests-WordPress/`）直下の実行ごとのディレクトリで、コンテナからは `/var/www/html` の下に見える（プロジェクトのマッピングに頼らない）。見えない構成（`core` のローカル指定など）は別のメッセージで止める。
+  `--ignore-codes` は既定で無し、指定したら必ず表示する。`--` の後は検査を選ぶ引数（`--checks=`・`--categories=`・`--include-experimental`・`--mode=`）だけを通す許可リストにした（Plugin Check 2.2.0 で増えた `--use-pcpignore` のように、結果を隠す引数が増えても素通りしない。`--ai` も断る）。
+  `Success:` の行は本文が翻訳されうるので前方一致で読み、`--ignore-codes` で全部消えたときの `[]` も 0 件として読む。シンボリックリンクは展開の前に zip の一覧で断る（macOS の unzip は絶対パスへのリンクで展開自体に失敗する）。
+  SKILL.md の提出前チェックリスト・Step 2b・`references/review-checklist.md` の Plugin Check の項目をこのスクリプトの案内にし、手順・落とし穴・止まったときの読み方を「3b) Run Plugin Check on the ZIP」に書いた。
+  `scripts/test-plugin-check-zip.sh` は偽の `npx`（wp-env）と `wp` で動くシナリオテスト 105 件（bash 3.2 でも通る）。wcpdf-jp-v2 の wp-env（11.17・Plugin Check 2.2.0）で実際に動かした
 - `review-loop`: `scripts/mutate-commit-check.sh` を追加（issue #4）。`mutate-check.sh` のコミット版で、作業ツリーではなくコミットを読む検査（`git archive` で作る配布 ZIP など）に使う。
   変異を一時 index の上で組み立て（`read-tree` → `update-index --add` → `write-tree` → `commit-tree -p <base>`）、ブランチを動かさないコミットオブジェクトの sha を `--test-cmd` の `{sha}` に入れて走らせる。
   作業ツリー・index・HEAD・ref・タグには触れず、前後で HEAD・ref・index・`git status` を比べる（違えば検査のコマンドが変えたものとして WORK TREE CHANGED、exit 2）。
