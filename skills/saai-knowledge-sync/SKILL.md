@@ -179,8 +179,9 @@ WordPress.com の連携なら `wpcom-content-terms-create`（`taxonomy: saai_cat
 5. **確かめる**: `lines` の `key|http|状態|same|left` を見る。HTTP が 200、状態が変わっていない（変わると `publish>draft` の形）、`same` が true（返った本文が送ったものと一字も違わない）、`left`（古い文字列の残り）が 0。`failed`・`statusChanged`・`changedByTheSite`・`stillFound` が空であることも確かめる。
 6. **元の本文を控える**: `results` 節を `SHOW = 'originals'` で実行し、返った JSON をそのまま scratchpad のファイル（`originals.json`）に保存して、写し違いが無いことを確かめる。apply がまだ送っている間は `done: false` が返る（途中までの控えは返さない）ので、終わるまで実行し直す。全部が 1 回の答えに収まらないときは、`KEY` で 1 件ずつ取る。
    ```bash
-   python3 -I -c 'import json,hashlib,sys; [print(o["key"], o["field"], len(o["text"].encode())==o["bytes"] and hashlib.sha256(o["text"].encode()).hexdigest()==o["sha256"]) for o in json.load(open(sys.argv[1]))]' originals.json
+   python3 -I -c 'import json,hashlib,sys; [print(o["apply"], o["key"], o["field"], len(o["text"].encode())==o["bytes"] and hashlib.sha256(o["text"].encode()).hexdigest()==o["sha256"]) for o in json.load(open(sys.argv[1]))]' originals.json
    ```
+   各項目の `apply` は、このページで何回目の apply の控えか。同じ投稿を 2 回送ると 2 つ並び、番号の小さいものほど古い（最初の apply の控えが、手を入れる前の本文）。
    リビジョンを持たない投稿タイプ（商品など）では、これが元に戻す手がかりになる。戻すときは、まず組を逆にした計画（`[ 新しい, 古い ]`）で dry-run → apply する（新しい文字列が 1 回だけなら、これで戻る）。ページを読み込み直すと、結果と元の本文は消える。控えを取るまで読み込み直さない。
 7. **もう一度探す**: find を同じ `NEEDLE` で実行し、`hits` が 0 件（残すと決めたものを除く）で `errors` が空であることを確かめる。公開ページは、キャッシュを避けるクエリ文字列（`?nocache=<時刻>`）を付けて確かめる（付けないと、エッジキャッシュに残った古いページを見る）。
 

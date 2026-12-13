@@ -596,6 +596,11 @@ const scenarios = {
 		check( 'originals can give one post', Array.isArray( one ) && one.length === 1 && one[ 0 ].text === BLOCKS, one );
 		const s = await run( 'results' );
 		check( 'results gives the last run again', s && s.done === true && s.kind === 'replace' && s.apply === true && s.lines.length === 2, s );
+		const back = { 'product/101': [ [ API_NEW, API_OLD ] ] };
+		await run( 'replace', { PLAN: back } );
+		await run( 'replace', { PLAN: back, APPLY: true } );
+		const two = await run( 'results', { SHOW: 'originals', KEY: 'product/101' } );
+		check( 'the originals of a post sent twice are numbered by the apply they come from', Array.isArray( two ) && two.length === 2 && two[ 0 ].apply === 1 && two[ 0 ].text === CLASSIC && two[ 1 ].apply === 2 && two[ 1 ].text !== CLASSIC && two[ 1 ].text.includes( API_NEW ), two );
 	},
 
 	async background() {

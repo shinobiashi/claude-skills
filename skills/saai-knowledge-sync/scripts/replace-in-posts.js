@@ -329,6 +329,9 @@ await ( async () => {
 
 	const run = { kind: 'replace', apply: APPLY === true, done: false, progress: 'starting' };
 	state.runs.push( run );
+	// The originals of each apply carry its number on this page, so that a post sent twice has two
+	// entries that can be told apart (the one with the lowest number holds the body before any apply).
+	const applyNo = state.runs.filter( ( r ) => r.kind === 'replace' && r.apply ).length;
 	// The bodies the dry run showed, by key. Apply sends only those posts, only as they were then.
 	// A dry run allows one apply: a second one could replace again (a new string that contains its
 	// old one, or a swap) without anyone seeing it first.
@@ -396,7 +399,7 @@ await ( async () => {
 			// Keep the bodies as they are now before sending: an undo needs them even when the site
 			// changes what it is sent.
 			for ( const field of Object.keys( checked.next ) ) {
-				run.originals.push( { key, field, bytes: new TextEncoder().encode( text[ field ] ).length, sha256: await sha256( text[ field ] ), text: text[ field ] } );
+				run.originals.push( { apply: applyNo, key, field, bytes: new TextEncoder().encode( text[ field ] ).length, sha256: await sha256( text[ field ] ), text: text[ field ] } );
 			}
 			let w;
 			let j = null;
