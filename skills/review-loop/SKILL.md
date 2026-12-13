@@ -329,7 +329,7 @@ null の参照や型エラーは、ガードを外して正当に起きるので
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）
 
-`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（149件）が走る
+`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（150件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
 
 ### 何個もまとめて試す（`scripts/mutate-batch.py`）
@@ -451,14 +451,16 @@ C=<Base directory for this skill>/scripts/mutate-commit-check.sh
 - 実行の前後で HEAD・ref（タグを含む）・index・`git status`（未追跡を含む）を比べる。このスクリプトは変えないので、違えば検査のコマンド（か同時に動いた何か）が変えたもので、
   判定の後に WORK TREE CHANGED と差を出して exit 2（実績: 変異を `git checkout` で戻すスクリプトが、まだコミットしていない修正まで巻き戻した。wcpdf-jp-v2 PR #5 の R1）。
   index は skip-worktree・assume-unchanged のフラグも比べる（`ls-files -v`。`--stage` にも `git status` にも出ない）。`git status` に出ているファイル
-  （変更のあるもの・未追跡のもの）は中身も比べる（`cksum`。リンクは行き先。さらに書き換えても status の行は変わらない）。`touch` だけなら変化と見なさない。
-  そのため、検査のコマンドが ignore されていない未追跡のファイルを書き換えても WORK TREE CHANGED になる（issue #44）
+  （変更のあるもの・未追跡のもの）は中身も比べる（`cksum`。リンクは行き先。さらに書き換えても status の行は変わらない。`touch` だけなら変化と見なさない）。
+  そのため、検査のコマンドが ignore されていない未追跡のファイルを書き換えても WORK TREE CHANGED になる（issue #44）。
+  **このスクリプトの出力は、作業ツリーの外か ignore されたパスに書く**（`> mut.log` のように作業ツリーの未追跡のファイルへ送ると、自分の出力でその中身が変わり、
+  `--dry-run` でも WORK TREE CHANGED になる。macOS では出力先のファイルを `/dev/stdout` から見分けられないので、比較から外せない）
 - コミットの作者は git の設定のもの。無ければ固定の名前（`mutate-commit-check`）を使う。`commit.gpgSign` が設定されていてもコミットを書ける
   （git 2.54 の `commit-tree` は `commit.gpgSign` を読まない。`--no-gpg-sign` は、git が変わったときのために付けている）
 - タグに関わる分岐（「タグのコミットからの ZIP の名前」など）は対象外。タグは作らない（クローンでも許可されない）
 - 呼び出しは `bash` のスクリプトなので、Bash ツールの zsh で `path` を変数名にして PATH を壊す類の事故は起きない。何件も試すときも、ループを書かずに 1 件ずつ呼ぶか、`bash -c` の中で書く
 
-`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（135件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
+`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（136件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 

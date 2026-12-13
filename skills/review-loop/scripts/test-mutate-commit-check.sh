@@ -399,6 +399,13 @@ run --test-cmd 'touch -t 200001010000 includes/b.php loose.txt; '"$CHECK" --remo
 check "the files only touched: not reported" "$( [ "$STATUS" -eq 0 ] && ! has 'WORK TREE CHANGED' && echo 0 || echo 1 )"
 git checkout -q -- includes/b.php
 rm -f loose.txt loose-link
+# The run's own output sent into an untracked file of the work tree changes
+# its content too (--dry-run included): reported, and the message says so.
+"$RUN_BASH" "$SCRIPT" --dry-run --remove license.txt > mut.log 2>&1
+STATUS=$?
+OUT="$(cat mut.log)"
+rm -f mut.log
+check "own output sent into the work tree: reported, with the way out" "$( [ "$STATUS" -eq 2 ] && has 'send it outside, or to an ignored path' && has_re '^> [0-9]+ [0-9]+ \./mut\.log$' && echo 0 || echo 1 )"
 run --test-cmd 'git branch mutate-test-branch; '"$CHECK" --remove license.txt
 check "refs changed: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has 'refs/heads/mutate-test-branch' && echo 0 || echo 1 )"
 git branch -q -D mutate-test-branch

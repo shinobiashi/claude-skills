@@ -463,14 +463,17 @@ commit_tree() {
 SHA="$(commit_tree)" && [ -n "$SHA" ] || die "could not write the mutated commit"
 
 # HEAD, the refs, the index, git status and the files it lists as before the
-# run. Nothing here changed them; if they differ, the test command did (or
-# something else running at the same time).
+# run. Nothing here changed them; if they differ, the test command did, or
+# something else running at the same time. That includes this script's own
+# output sent into an untracked file of the work tree (> mut.log): it changes
+# the content compared, and the file cannot be told apart (on macOS, neither
+# /dev/stdout nor /dev/fd/1 is the same file as the one written to).
 TREE_CHANGED=0
 check_unchanged() {
 	snapshot "$WORK_DIR/after.txt"
 	cmp -s -- "$WORK_DIR/before.txt" "$WORK_DIR/after.txt" && return 0
 	TREE_CHANGED=1
-	printf 'WORK TREE CHANGED: HEAD, the refs, the index, git status or the content of a file it lists differ from before the run. This script writes only objects, so the test command (or something running at the same time) changed them:\n'
+	printf 'WORK TREE CHANGED: HEAD, the refs, the index, git status or the content of a file it lists differ from before the run. This script writes only objects, so the test command, something running at the same time, or the output of this script sent into a file of the work tree (send it outside, or to an ignored path) changed them:\n'
 	diff -- "$WORK_DIR/before.txt" "$WORK_DIR/after.txt" | head -40
 }
 
