@@ -276,6 +276,8 @@ M=<Base directory for this skill>/scripts/mutate-check.sh
 `--expect` が照合する「失敗の見出し」は、既定で PHPUnit（`1) Class::test`）・Vitest（`× name` /
 `FAIL  file > suite > name`）・Jest（`✕ name` / `● Suite › name`）。Jest がファイルごとに出す `FAIL <パス>` 行はテスト名を含まないので数えない
 （以前は数えていたため、狙ったテストだけが落ちても `--only` が「NOT CAUGHT CLEANLY」と誤判定した）。それ以外のランナーは `--failure-line <ERE>` で渡す。
+テストの出力に NUL のバイトがあっても、失敗の見出しと BROKEN の行は行として読む（`grep -a` の後に NUL を落とす。以前は grep が出力をバイナリとみなして
+`Binary file … matches` だけを返し〔GNU grep 3.5 以降は何も返さない〕、捕まえた変異が NOT CAUGHT BY THE NAMED TEST になり、壊れた実行が BROKEN にならなかった。issue #44）。
 
 終了コード: `0` 捕捉できた（ガードは本当にテストされている） / `1` 捕捉できなかった
 （テストが通ってしまった、`--expect` と違うテストが落ちた、変異がコードを壊した〔BROKEN〕、
@@ -327,7 +329,7 @@ null の参照や型エラーは、ガードを外して正当に起きるので
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）
 
-`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（145件）が走る
+`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（150件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
 
 ### 何個もまとめて試す（`scripts/mutate-batch.py`）
@@ -406,7 +408,9 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
 リンク・そのまま配るファイルの blob など）は、作業ツリーを壊しても入力が変わらないので `mutate-check.sh` では試せない。
 `mutate-commit-check.sh` は、変異を**ブランチを動かさない一時的なコミットオブジェクト**として作り（一時 index の上で `read-tree` →
 `update-index --add` → `write-tree` → `commit-tree -p <base>`）、その sha を検査に渡して判定する。作業ツリー・index・HEAD・ブランチ・タグには触れない
-（コミットはどの ref からも辿れず、書いた blob と一緒に gc で消える）。手で組み立てる手順には戻さない。
+（コミットはどの ref からも辿れず、書いた blob と一緒に gc で消える）。`.git/` の下に書くのはオブジェクトだけ: 一時 index は `core.splitIndex` を切って書き
+（切らないと、書くたびに `.git/sharedindex.<sha>` が残った）、前後の確認の `git status` は `--no-optional-locks` で走らせる（付けないと、更新した stat の情報を
+`.git/index` に書き戻した）。手で組み立てる手順には戻さない。
 
 ```bash
 C=<Base directory for this skill>/scripts/mutate-commit-check.sh
@@ -436,7 +440,7 @@ C=<Base directory for this skill>/scripts/mutate-commit-check.sh
   新しいパスなら `<src>` の実行ビットで 100755 / 100644。`--chmod` もモードだけを変える（`update-index --chmod` は、`read-tree` で作った一時 index の項目を
   作業ツリーのファイルから読み直すので使わない。使うと、未コミットの変更や、古い `--base` に対して HEAD 側の中身がコミットに混ざった）
 - **no-op の変異を拒否する**（exit 2。検査は走らない）: 当たらない `--replace`・`--delete-matching`、同じ中身の `--put`、同じモードの `--chmod`、無いパスの `--remove`、
-  打ち消し合う組み合わせ（足して消す。最後のツリーが起点のツリーと同じ）。`update-index` は、無いパスの `--force-remove` や同じモードの `--chmod` を何も言わずに exit 0 で終えるので、
+  打ち消し合う組み合わせ（足して消す。最後のツリーが起点のツリーと同じ）。`update-index` は、無いパスの `--force-remove` や、今と同じ項目を書く `--cacheinfo`（同じ中身の `--put`・同じモードの `--chmod`）を何も言わずに exit 0 で終えるので、
   変異ごとに一時 index の項目が変わったかを見る（実績: `--add` を忘れた `update-index` が失敗し、HEAD と同じツリーのコミットで検査が PASS して「捕まらない」と読んだ。wcpdf-jp-v2 PR #5 で 2 件）
 - `--test-cmd` の `{sha}` をすべて変異のコミットの sha に置き換えて `bash -c` で走らせる。`{sha}` の無い `--test-cmd` は断る（起点のまま検査して何も証明しない）。
   一時 index（`GIT_INDEX_FILE`）は検査のコマンドに渡さない
@@ -445,12 +449,18 @@ C=<Base directory for this skill>/scripts/mutate-commit-check.sh
     126・127（実行できない）と 128 以上（シグナルで死んだ）は、`--expect-exit` と一致しない限り exit 2
   - `--expect <ERE>` で、破った規則を名指す FAIL の行が出力にあることも求める（無ければ NOT CAUGHT BY THE EXPECTED LINE）。`grep -E` で読めなければ走らせる前に exit 2
 - 実行の前後で HEAD・ref（タグを含む）・index・`git status`（未追跡を含む）を比べる。このスクリプトは変えないので、違えば検査のコマンド（か同時に動いた何か）が変えたもので、
-  判定の後に WORK TREE CHANGED と差を出して exit 2（実績: 変異を `git checkout` で戻すスクリプトが、まだコミットしていない修正まで巻き戻した。wcpdf-jp-v2 PR #5 の R1）
-- コミットの作者は git の設定のもの。無ければ固定の名前（`mutate-commit-check`）を使う。`commit.gpgSign` があっても署名しない
+  判定の後に WORK TREE CHANGED と差を出して exit 2（実績: 変異を `git checkout` で戻すスクリプトが、まだコミットしていない修正まで巻き戻した。wcpdf-jp-v2 PR #5 の R1）。
+  index は skip-worktree・assume-unchanged のフラグも比べる（`ls-files -v`。`--stage` にも `git status` にも出ない）。`git status` に出ているファイル
+  （変更のあるもの・未追跡のもの）は中身も比べる（`cksum`。リンクは行き先。さらに書き換えても status の行は変わらない。`touch` だけなら変化と見なさない）。
+  そのため、検査のコマンドが ignore されていない未追跡のファイルを書き換えても WORK TREE CHANGED になる（issue #44）。
+  **このスクリプトの出力は、作業ツリーの外か ignore されたパスに書く**（`> mut.log` のように作業ツリーの未追跡のファイルへ送ると、自分の出力でその中身が変わり、
+  `--dry-run` でも WORK TREE CHANGED になる。macOS では出力先のファイルを `/dev/stdout` から見分けられないので、比較から外せない）
+- コミットの作者は git の設定のもの。無ければ固定の名前（`mutate-commit-check`）を使う。`commit.gpgSign` が設定されていてもコミットを書ける
+  （git 2.54 の `commit-tree` は `commit.gpgSign` を読まない。`--no-gpg-sign` は、git が変わったときのために付けている）
 - タグに関わる分岐（「タグのコミットからの ZIP の名前」など）は対象外。タグは作らない（クローンでも許可されない）
 - 呼び出しは `bash` のスクリプトなので、Bash ツールの zsh で `path` を変数名にして PATH を壊す類の事故は起きない。何件も試すときも、ループを書かずに 1 件ずつ呼ぶか、`bash -c` の中で書く
 
-`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（122件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
+`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（136件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 

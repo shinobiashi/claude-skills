@@ -89,7 +89,7 @@ state() {
 		git rev-parse HEAD
 		git symbolic-ref HEAD
 		git for-each-ref --format='%(objectname) %(refname)'
-		git ls-files --stage
+		git ls-files -v --stage
 		git status --porcelain=v1 --untracked-files=all
 	} 2>&1
 }
@@ -304,6 +304,8 @@ run --test-cmd "$CHECK" --remove license.txt --expect ''
 check "expect: an empty value is refused" "$( [ "$STATUS" -eq 2 ] && has '--expect has an empty value' && echo 0 || echo 1 )"
 run --test-cmd 'printf "FAIL  binary\0output\n"; echo {sha} >/dev/null; exit 1' --remove license.txt --expect-exit 1 --expect '^FAIL  binary'
 check "expect: a NUL in the output still matches the line" "$( [ "$STATUS" -eq 0 ] && grep -q '^--- matching lines ---$' <<<"$OUT" && has_re '^FAIL  binary' && ! has 'Binary file' && echo 0 || echo 1 )"
+# bash 4.4 and later warn of a NUL byte a $( ) meets (bash 3.2 never does).
+check "expect: no warning about the NUL byte" "$(has 'ignored null byte' && echo 1 || echo 0)"
 run --test-cmd "$CHECK" --remove license.txt --quiet
 check "quiet: prints only the verdict" "$( [ "$STATUS" -eq 0 ] && [ "$OUT" = 'CAUGHT: the check failed on the mutated commit (exit 1).' ] && echo 0 || echo 1 )"
 
@@ -375,6 +377,35 @@ TWO="$(git hash-object -w "$W/staged-two.txt")"
 run --test-cmd 'git update-index --cacheinfo 100644,'"$TWO"',license.txt; '"$CHECK" --remove includes/a.php
 check "index changed under the same status: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && echo 0 || echo 1 )"
 git reset -q -- license.txt && git checkout -q -- license.txt
+# A flag on an index entry: neither ls-files --stage nor git status shows it.
+run --test-cmd 'git update-index --skip-worktree license.txt; '"$CHECK" --remove includes/a.php
+check "skip-worktree set: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> S .*	license\.txt$' && echo 0 || echo 1 )"
+git update-index --no-skip-worktree license.txt
+run --test-cmd 'git update-index --assume-unchanged license.txt; '"$CHECK" --remove includes/a.php
+check "assume-unchanged set: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> h .*	license\.txt$' && echo 0 || echo 1 )"
+git update-index --no-assume-unchanged license.txt
+# A file already modified, or untracked, keeps its status line however much
+# more it changes: its content is compared too. A touch alone is no change.
+printf 'modified\n' >> includes/b.php
+printf 'loose\n' > loose.txt
+ln -s license.txt loose-link
+run --test-cmd 'printf more >> includes/b.php; '"$CHECK" --remove license.txt
+check "a modified file changed further: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> [0-9]+ [0-9]+ \./includes/b\.php$' && echo 0 || echo 1 )"
+run --test-cmd 'printf more >> loose.txt; '"$CHECK" --remove license.txt
+check "an untracked file changed further: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> [0-9]+ [0-9]+ \./loose\.txt$' && echo 0 || echo 1 )"
+run --test-cmd 'ln -sfn plugin.php loose-link; '"$CHECK" --remove license.txt
+check "an untracked link given another target: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has '> link loose-link -> plugin.php' && echo 0 || echo 1 )"
+run --test-cmd 'touch -t 200001010000 includes/b.php loose.txt; '"$CHECK" --remove license.txt
+check "the files only touched: not reported" "$( [ "$STATUS" -eq 0 ] && ! has 'WORK TREE CHANGED' && echo 0 || echo 1 )"
+git checkout -q -- includes/b.php
+rm -f loose.txt loose-link
+# The run's own output sent into an untracked file of the work tree changes
+# its content too (--dry-run included): reported, and the message says so.
+"$RUN_BASH" "$SCRIPT" --dry-run --remove license.txt > mut.log 2>&1
+STATUS=$?
+OUT="$(cat mut.log)"
+rm -f mut.log
+check "own output sent into the work tree: reported, with the way out" "$( [ "$STATUS" -eq 2 ] && has 'send it outside, or to an ignored path' && has_re '^> [0-9]+ [0-9]+ \./mut\.log$' && echo 0 || echo 1 )"
 run --test-cmd 'git branch mutate-test-branch; '"$CHECK" --remove license.txt
 check "refs changed: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has 'refs/heads/mutate-test-branch' && echo 0 || echo 1 )"
 git branch -q -D mutate-test-branch
@@ -396,10 +427,12 @@ git config user.email t@example.com
 git config user.name tester
 run --dry-run --remove license.txt
 check "identity: the caller's author is kept" "$( [ "$(git log -1 --format=%an "$(out_sha)")" = tester ] && echo 0 || echo 1 )"
+# commit-tree does not read commit.gpgSign (git 2.54): this passes without the
+# script's --no-gpg-sign too, which is kept in case that changes.
 git config commit.gpgSign true
 git config gpg.program "$W/no-such-gpg"
 run --dry-run --remove license.txt
-check "commit.gpgSign: the commit is still written, unsigned" "$( [ "$STATUS" -eq 0 ] && [ -n "$(out_sha)" ] && echo 0 || echo 1 )"
+check "commit.gpgSign: the commit can be written while it is set" "$( [ "$STATUS" -eq 0 ] && [ -n "$(out_sha)" ] && echo 0 || echo 1 )"
 git config --unset commit.gpgSign
 git config --unset gpg.program
 # commit-tree fails (a date git cannot read): no empty sha reaches the check,
@@ -410,6 +443,35 @@ STATUS=$?
 check "commit-tree fails: exits 2 before the check runs" "$( [ "$STATUS" -eq 2 ] && [ ! -e "$MARK" ] && has 'could not write the mutated commit' && echo 0 || echo 1 )"
 check "nothing was left behind in the repository" "$(yes_if same_state)"
 check "no tag was ever made" "$( [ -z "$(git tag -l)" ] && echo 0 || echo 1 )"
+
+# ---- 20. nothing under .git but objects: the git status of the checks before
+#      and after does not write the stat data it refreshes back to .git/index.
+#      A modified and an untracked file are there too, for what the checks
+#      read of them. No state() between the touch and the run: its git status
+#      would refresh the index first.
+printf 'modified\n' >> includes/a.php
+printf 'untracked\n' > loose.txt
+touch -t 200001010000 license.txt
+INDEX_SUM="$(cksum < .git/index)"
+run --dry-run --remove includes/b.php
+check "no index refresh: the run exits 0" "$( [ "$STATUS" -eq 0 ] && echo 0 || echo 1 )"
+check "no index refresh: .git/index is byte for byte as before" "$( [ "$(cksum < .git/index)" = "$INDEX_SUM" ] && echo 0 || echo 1 )"
+git checkout -q -- includes/a.php
+rm -f loose.txt
+check "fixture restored after the index refresh" "$(yes_if same_state)"
+
+# ---- 21. core.splitIndex: the temporary index is written whole, and no
+#      .git/sharedindex.* is left behind
+git config core.splitIndex true
+git update-index --split-index
+shared() { find .git -maxdepth 1 -name 'sharedindex.*' | sort; }
+SHARED0="$(shared)"
+run --dry-run --remove includes/b.php
+check "split index: the run exits 0" "$( [ "$STATUS" -eq 0 ] && echo 0 || echo 1 )"
+check "split index: no new .git/sharedindex.* file" "$( [ -n "$SHARED0" ] && [ "$(shared)" = "$SHARED0" ] && echo 0 || echo 1 )"
+git update-index --no-split-index
+git config --unset core.splitIndex
+check "fixture restored after the split index" "$(yes_if same_state)"
 
 echo
 echo "passed: $PASS  failed: $FAIL"

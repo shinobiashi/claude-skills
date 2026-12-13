@@ -62,10 +62,13 @@
 #                      (--test-cmd is then optional)
 #   --quiet            only print the verdict
 #
-# Afterwards HEAD, the refs, the index and `git status` are compared with
-# their state before the run. This script changes none of them; when they
-# differ, the test command (or something running at the same time) did, and
-# that is reported after the verdict with exit 2.
+# Afterwards HEAD, the refs, the index (its skip-worktree and assume-unchanged
+# flags too), `git status` and the content of each file it lists (a modified
+# or untracked file keeps its status line however much more it changes) are
+# compared with their state before the run. This script changes none of them,
+# and writes nothing under .git but objects; when they differ, the test command
+# (or something running at the same time) did, and that is reported after the
+# verdict with exit 2.
 #
 # Exit codes (as mutate-check.sh):
 #   0  the mutation was caught
@@ -190,11 +193,12 @@ norm_path() {
 
 # Only the commands below see the temporary index (and run from the top, where
 # paths in the commit are paths). It is never exported: the test command runs
-# with the caller's environment, index included.
+# with the caller's environment, index included. It is written whole: with
+# core.splitIndex, each write left a .git/sharedindex.<sha> behind.
 WORK_DIR="$(mktemp -d)" && [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ] || die "could not make a temporary directory"
 INDEX="$WORK_DIR/index"
 OUT_FILE="$WORK_DIR/out.txt"
-tgit() { GIT_INDEX_FILE="$INDEX" GIT_LITERAL_PATHSPECS=1 command git -C "$TOP" "$@"; }
+tgit() { GIT_INDEX_FILE="$INDEX" GIT_LITERAL_PATHSPECS=1 command git -c core.splitIndex=false -C "$TOP" "$@"; }
 
 # shellcheck disable=SC2329  # called from the traps below
 cleanup() {
@@ -217,25 +221,55 @@ say() { [ "$QUIET" -eq 1 ] || printf '%s\n' "$1"; }
 
 # What the run must leave as it found: HEAD, the refs (tags included), the
 # index and git status (untracked files too). Written to a file: the -z output
-# has NUL bytes, which a shell variable cannot hold.
+# has NUL bytes, which a shell variable cannot hold. git status takes no
+# optional lock: with one, it writes the stat data it refreshes back to
+# .git/index, and this script would change the index it says it leaves alone.
+# The index with -v: --stage alone shows no skip-worktree or assume-unchanged
+# flag, and a check that set one changed nothing git status shows either.
 snapshot() {
 	{
 		printf 'HEAD %s\n' "$(git -C "$TOP" rev-parse --verify --quiet HEAD)"
 		printf 'symbolic HEAD %s\n' "$(git -C "$TOP" symbolic-ref --quiet HEAD)"
 		printf -- '--- refs\n'
 		git -C "$TOP" for-each-ref --format='%(objectname) %(refname)'
-		printf -- '--- index\n'
-		git -C "$TOP" ls-files --stage -z | tr '\0' '\n'
+		printf -- '--- index (S: skip-worktree, lower case: assume-unchanged)\n'
+		git -C "$TOP" ls-files -v --stage -z | tr '\0' '\n'
 		printf -- '--- status\n'
-		git -C "$TOP" status --porcelain=v1 -z --untracked-files=all | tr '\0' '\n'
+		git --no-optional-locks -C "$TOP" status --porcelain=v1 -z --untracked-files=all >"$WORK_DIR/status"
+		tr '\0' '\n' <"$WORK_DIR/status"
+		printf -- '--- the content of each file it lists\n'
+		listed_contents "$WORK_DIR/status"
 	} >"$1" 2>&1
+}
+# A file that is already modified, or untracked, keeps its status line however
+# much more it changes: the content of each file git status lists, as cksum
+# lines (a link: its target). No git command here, so nothing writes the index.
+# Directories (a submodule, a nested repository) and deleted files are skipped.
+listed_contents() {
+	local entry p
+	: >"$WORK_DIR/listed"
+	while IFS= read -r -d '' entry; do
+		p="${entry:3}"
+		# A rename or copy is followed by the path it came from.
+		case "${entry:0:2}" in *[RC]*) IFS= read -r -d '' _ ;; esac
+		if [ -L "$TOP/$p" ]; then
+			printf 'link %s -> %s\n' "$p" "$(readlink "$TOP/$p")"
+		elif [ -f "$TOP/$p" ]; then
+			printf './%s\0' "$p" >>"$WORK_DIR/listed"
+		fi
+	done <"$1"
+	# Not xargs -r: GNU xargs runs cksum once on empty input without it, and an
+	# older BSD xargs may not take it. An empty list runs nothing.
+	[ -s "$WORK_DIR/listed" ] || return 0
+	(cd "$TOP" && xargs -0 cksum <"$WORK_DIR/listed")
 }
 snapshot "$WORK_DIR/before.txt"
 
 # The temporary index's entries for a path (a file, or every file under a
 # directory), one "mode sha stage<TAB>path" a line. Compared before and after
 # each mutation: update-index says nothing when --force-remove finds no such
-# path, or --chmod finds the mode already set.
+# path, or --cacheinfo writes the entry that is already there (the same bytes
+# put, the mode already set).
 entries() {
 	tgit ls-files --stage -z -- "$1" | tr '\0' '\n'
 }
@@ -431,15 +465,18 @@ commit_tree() {
 }
 SHA="$(commit_tree)" && [ -n "$SHA" ] || die "could not write the mutated commit"
 
-# HEAD, the refs, the index and git status as before the run. Nothing here
-# changed them; if they differ, the test command did (or something else
-# running at the same time).
+# HEAD, the refs, the index, git status and the files it lists as before the
+# run. Nothing here changed them; if they differ, the test command did, or
+# something else running at the same time. That includes this script's own
+# output sent into an untracked file of the work tree (> mut.log): it changes
+# the content compared, and the file cannot be told apart (on macOS, neither
+# /dev/stdout nor /dev/fd/1 is the same file as the one written to).
 TREE_CHANGED=0
 check_unchanged() {
 	snapshot "$WORK_DIR/after.txt"
 	cmp -s -- "$WORK_DIR/before.txt" "$WORK_DIR/after.txt" && return 0
 	TREE_CHANGED=1
-	printf 'WORK TREE CHANGED: HEAD, the refs, the index or git status differ from before the run. This script writes only objects, so the test command (or something running at the same time) changed them:\n'
+	printf 'WORK TREE CHANGED: HEAD, the refs, the index, git status or the content of a file it lists differ from before the run. This script writes only objects, so the test command, something running at the same time, or the output of this script sent into a file of the work tree (send it outside, or to an ignored path) changed them:\n'
 	diff -- "$WORK_DIR/before.txt" "$WORK_DIR/after.txt" | head -40
 }
 
@@ -460,12 +497,14 @@ say "--- running: $RUN_CMD ---"
 bash -c "$RUN_CMD" >"$OUT_FILE" 2>&1
 STATUS=$?
 
-# Collected once, without a pipe (pipefail would read grep -q's early exit as
-# a failure), and with -e: a pattern may start with "-". -a: output with a NUL
-# byte is "binary" to grep, which then prints "Binary file … matches" instead
-# of the line (GNU grep 3.5 and later to stderr, leaving nothing to match).
+# Collected once, not with grep -q in a pipe (pipefail would read its early
+# exit as a failure), and with -e: a pattern may start with "-". -a: output
+# with a NUL byte is "binary" to grep, which then prints "Binary file …
+# matches" instead of the line (GNU grep 3.5 and later to stderr, leaving
+# nothing to match). The NUL bytes are then dropped: a $( ) that meets one
+# warns "ignored null byte in input" (bash 4.4 and later).
 MATCHED=""
-[ -z "$EXPECT" ] || MATCHED="$(grep -a -E -e "$EXPECT" "$OUT_FILE" || true)"
+[ -z "$EXPECT" ] || MATCHED="$(grep -a -E -e "$EXPECT" "$OUT_FILE" | tr -d '\0' || true)"
 
 show_tail() {
 	printf -- '--- the last lines of its output ---\n'
