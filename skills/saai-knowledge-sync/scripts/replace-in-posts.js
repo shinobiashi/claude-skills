@@ -337,7 +337,9 @@ await ( async () => {
 	} else {
 		run.texts = {};
 	}
-	const UNFILTERED = 'https://api.w.org/action-unfiltered-html';
+	// WordPress gives the api.w.org link relations as "wp:" CURIEs; the full URI is for a site where a
+	// filter took the CURIE away.
+	const UNFILTERED = [ 'wp:action-unfiltered-html', 'https://api.w.org/action-unfiltered-html' ];
 	const work = async () => {
 		const view = { kind: 'replace', apply: run.apply, posts: [], skipped: [] };
 		if ( run.apply ) {
@@ -365,7 +367,7 @@ await ( async () => {
 			}
 			const p = await r.json();
 			const text = { content: raw( p.content ), excerpt: raw( p.excerpt ) };
-			if ( ! ( p._links && p._links[ UNFILTERED ] ) ) {
+			if ( ! ( p._links && UNFILTERED.some( ( rel ) => p._links[ rel ] ) ) ) {
 				// Without unfiltered_html (a multisite's site admin, DISALLOW_UNFILTERED_HTML), saving
 				// runs the whole body through kses: iframes, scripts and more would go, not only the plan.
 				view.skipped.push( { key, reasons: [ 'this user may not save unfiltered HTML: WordPress would filter the whole body (kses) on save. Log in as a user who has unfiltered_html, such as the administrator of a single site' ] } );

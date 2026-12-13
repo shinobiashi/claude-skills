@@ -28,7 +28,7 @@
   送るのは dry-run が見せた投稿だけで、送る直前に読み直して、dry-run のときと一字でも違う投稿は飛ばす。1 回の dry-run で送れるのは 1 回だけ（新しい文字列が古い文字列を含む計画を、見ないまま二重にかけないため）。
   `unfiltered_html` を持たないユーザーでは、保存のときに本文全体が kses を通るので、dry-run の時点で飛ばす。
   送った後は投稿ごとに HTTP・状態・`same`（改行をそろえずに比べる）・古い文字列の残りの件数を返し、置き換える前の本文をバイト数と sha256 付きで返す。
-  `scripts/test-replace-in-posts.sh` は Playwright の Chromium で動かすシナリオテスト 88 件（管理画面と REST は `page.route` の偽物。`\r\n` の本文と、ブロックのコメントの無い本文を含む）。
+  `scripts/test-replace-in-posts.sh` は Playwright の Chromium で動かすシナリオテスト 91 件（管理画面と REST は `page.route` の偽物。`\r\n` の本文と、ブロックのコメントの無い本文を含む）。
   2026-12-04 に wc4jp-pro.work の `/kb/` を `/docs/` に変えたとき、商品の説明 2 件をその場で書いたコードで直した手順から作った。実際のサイトではまだ動かしていない。
 - `wc-am-register-version`: 新規。WooCommerce API Manager の商品に新しい版を登録する。zip は商品の画面のファイル選択から上げ（`woocommerce_uploads/` に入る。メディアライブラリに置くと URL から誰でも取れる）、
   ダウンロードファイルを先に差し替えて読み直し、最後に「ライセンス管理」タブのバージョンと最終更新日を変える（逆の順だと、新しい版を案内して古い zip を配る）。

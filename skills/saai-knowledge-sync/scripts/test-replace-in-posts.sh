@@ -118,8 +118,17 @@ const makeSite = ( opts = {} ) => {
 	// _fields as WordPress reads it: top-level names and "field.sub"; _links only when asked for.
 	const asJson = ( base, p, edit, fields ) => {
 		const field = ( v ) => ( edit && ! ( opts.noRaw || [] ).includes( base ) ? { raw: v, rendered: v } : { rendered: v } );
+		// WordPress compacts the api.w.org relations to "wp:" CURIEs (WP_REST_Server::get_compact_response_links).
 		const self = [ { href: site.root + 'wp/v2/' + base + '/' + p.id } ];
-		const links = edit && ! opts.noUnfiltered ? { self, 'https://api.w.org/action-unfiltered-html': self } : { self };
+		const links = { self };
+		if ( edit && ! opts.noUnfiltered ) {
+			if ( opts.fullRels ) {
+				links[ 'https://api.w.org/action-unfiltered-html' ] = self;
+			} else {
+				links[ 'wp:action-unfiltered-html' ] = self;
+				links.curies = [ { name: 'wp', href: 'https://api.w.org/{rel}', templated: true } ];
+			}
+		}
 		const data = { id: p.id, slug: p.slug, status: p.status, link: ORIGIN + '/' + base + '/' + p.slug + '/', title: field( p.title ), content: field( p.content ), excerpt: field( p.excerpt ), _links: links };
 		if ( ! fields ) {
 			return data;
@@ -306,7 +315,7 @@ const scenarios = {
 	async 'find-refuses'() {
 		const site = makeSite();
 		const { run } = await open( site );
-		const bad = [ 'href="https://shop.test/kb/', 'kb install', 'a,b', 'a+b', '-kb', '/kb/%e3%82%a4/', '/kb/%E3/', 'a\\b', '<a href', 'kb/>', '?a=1&b=2', '' ];
+		const bad = [ 'href="https://shop.test/kb/', 'kb install', 'a,b', 'a+b', '-kb', '/kb/%e3%82%a4/', '/kb/%E3/', 'a\\b', 'kb/<a', 'kb/>', '?a=1&b=2', '' ];
 		const out = [];
 		for ( const n of bad ) {
 			out.push( await run( 'find', { NEEDLE: n, TYPES: [ 'product' ] } ) );
@@ -473,6 +482,9 @@ const scenarios = {
 		const a = await run( 'replace', { PLAN: plan, APPLY: true } );
 		check( 'a user who may not save unfiltered HTML is stopped at the dry run', skip( d, 'product/101' ) && skip( d, 'product/101' ).reasons[ 0 ].includes( 'unfiltered HTML' ) && d.posts.length === 0, d );
 		check( 'and apply sends nothing', a && a.lines && a.lines.length === 0 && posts( site, 'POST' ).length === 0, a );
+		const full = makeSite( { fullRels: true } );
+		const f = await ( await open( full ) ).run( 'replace', { PLAN: plan } );
+		check( 'the unfiltered_html link is also read under its full URI', f && f.posts && f.posts.length === 1 && f.skipped.length === 0, f );
 	},
 
 	async 'fields'() {
@@ -548,16 +560,20 @@ const scenarios = {
 				if ( armed && key === 'product/102' ) {
 					p.content = p.content + '<p>Added: <a href="' + INSTALL_OLD + '">again</a></p>';
 				}
+				if ( armed && key === 'pages/7' ) {
+					p.excerpt = 'A new excerpt.';
+				}
 			},
 		} );
 		const { run } = await open( site );
-		const plan = { 'product/101': [ [ API_OLD, API_NEW ] ], 'product/102': [ [ INSTALL_OLD, INSTALL_NEW ] ] };
+		const plan = { 'product/101': [ [ API_OLD, API_NEW ] ], 'product/102': [ [ INSTALL_OLD, INSTALL_NEW ] ], 'pages/7': [ [ 'Nothing here', 'Something here' ] ] };
 		const d = await run( 'replace', { PLAN: plan } );
 		armed = true;
 		const a = await run( 'replace', { PLAN: plan, APPLY: true } );
 		const why = ( k ) => ( skip( a, k ) ? skip( a, k ).reasons[ 0 ] : '' );
-		check( 'apply reads the post again and skips it when it changed since the dry run', d && d.posts.length === 2 && why( 'product/101' ).includes( 'changed since the dry run' ) && posts( site, 'POST' ).length === 0, { d, a } );
-		check( 'a post that changed since the dry run is skipped even when the old string is still found once', why( 'product/102' ).includes( 'changed since the dry run' ), a );
+		check( 'apply reads the post again and skips it when it changed since the dry run', d && d.posts.length === 3 && why( 'product/102' ).includes( 'changed since the dry run' ) && posts( site, 'POST' ).length === 0, { d, a } );
+		check( 'a post that changed since the dry run is skipped even when the old string is still found once', why( 'product/101' ).includes( 'changed since the dry run' ), a );
+		check( 'a post whose excerpt alone changed since the dry run is skipped', why( 'pages/7' ).includes( 'changed since the dry run' ), a );
 	},
 
 	async originals() {
@@ -596,7 +612,10 @@ const scenarios = {
 		const r = await run( 'results' );
 		check( 'results reads the run once it is done', r && r.done === true && r.posts.length === 2 && posts( site, 'POST' ).length === 0, r );
 		const a = await run( 'replace', { PLAN: plan, APPLY: true, WAIT_MS: 100 } );
-		await page.waitForFunction( () => window.__saaiReplace.runs[ 1 ].done, null, { timeout: 10000 } );
+		check( 'apply starts once the dry run was read in results', a && typeof a === 'object' && a.done === false, a );
+		if ( a && a.done === false ) {
+			await page.waitForFunction( () => window.__saaiReplace.runs[ 1 ].done, null, { timeout: 10000 } );
+		}
 		const ra = await run( 'results' );
 		check( 'apply goes on in the page after the section returned', a && a.done === false && ra && ra.lines && ra.lines.length === 2 && posts( site, 'POST' ).length === 2, ra );
 	},
