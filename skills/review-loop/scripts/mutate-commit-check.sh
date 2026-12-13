@@ -62,10 +62,13 @@
 #                      (--test-cmd is then optional)
 #   --quiet            only print the verdict
 #
-# Afterwards HEAD, the refs, the index and `git status` are compared with
-# their state before the run. This script changes none of them; when they
-# differ, the test command (or something running at the same time) did, and
-# that is reported after the verdict with exit 2.
+# Afterwards HEAD, the refs, the index (its skip-worktree and assume-unchanged
+# flags too), `git status` and the content of each file it lists (a modified
+# or untracked file keeps its status line however much more it changes) are
+# compared with their state before the run. This script changes none of them,
+# and writes nothing under .git but objects; when they differ, the test command
+# (or something running at the same time) did, and that is reported after the
+# verdict with exit 2.
 #
 # Exit codes (as mutate-check.sh):
 #   0  the mutation was caught
@@ -232,8 +235,30 @@ snapshot() {
 		printf -- '--- index (S: skip-worktree, lower case: assume-unchanged)\n'
 		git -C "$TOP" ls-files -v --stage -z | tr '\0' '\n'
 		printf -- '--- status\n'
-		git --no-optional-locks -C "$TOP" status --porcelain=v1 -z --untracked-files=all | tr '\0' '\n'
+		git --no-optional-locks -C "$TOP" status --porcelain=v1 -z --untracked-files=all >"$WORK_DIR/status"
+		tr '\0' '\n' <"$WORK_DIR/status"
+		printf -- '--- the content of each file it lists\n'
+		listed_contents "$WORK_DIR/status"
 	} >"$1" 2>&1
+}
+# A file that is already modified, or untracked, keeps its status line however
+# much more it changes: the content of each file git status lists, as cksum
+# lines (a link: its target). No git command here, so nothing writes the index.
+# Directories (a submodule, a nested repository) and deleted files are skipped.
+listed_contents() {
+	local entry p
+	: >"$WORK_DIR/listed"
+	while IFS= read -r -d '' entry; do
+		p="${entry:3}"
+		# A rename or copy is followed by the path it came from.
+		case "${entry:0:2}" in *[RC]*) IFS= read -r -d '' _ ;; esac
+		if [ -L "$TOP/$p" ]; then
+			printf 'link %s -> %s\n' "$p" "$(readlink "$TOP/$p")"
+		elif [ -f "$TOP/$p" ]; then
+			printf './%s\0' "$p" >>"$WORK_DIR/listed"
+		fi
+	done <"$1"
+	(cd "$TOP" && xargs -0 -r cksum <"$WORK_DIR/listed")
 }
 snapshot "$WORK_DIR/before.txt"
 
@@ -436,15 +461,15 @@ commit_tree() {
 }
 SHA="$(commit_tree)" && [ -n "$SHA" ] || die "could not write the mutated commit"
 
-# HEAD, the refs, the index and git status as before the run. Nothing here
-# changed them; if they differ, the test command did (or something else
-# running at the same time).
+# HEAD, the refs, the index, git status and the files it lists as before the
+# run. Nothing here changed them; if they differ, the test command did (or
+# something else running at the same time).
 TREE_CHANGED=0
 check_unchanged() {
 	snapshot "$WORK_DIR/after.txt"
 	cmp -s -- "$WORK_DIR/before.txt" "$WORK_DIR/after.txt" && return 0
 	TREE_CHANGED=1
-	printf 'WORK TREE CHANGED: HEAD, the refs, the index or git status differ from before the run. This script writes only objects, so the test command (or something running at the same time) changed them:\n'
+	printf 'WORK TREE CHANGED: HEAD, the refs, the index, git status or the content of a file it lists differ from before the run. This script writes only objects, so the test command (or something running at the same time) changed them:\n'
 	diff -- "$WORK_DIR/before.txt" "$WORK_DIR/after.txt" | head -40
 }
 

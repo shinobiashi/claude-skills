@@ -382,6 +382,21 @@ git update-index --no-skip-worktree license.txt
 run --test-cmd 'git update-index --assume-unchanged license.txt; '"$CHECK" --remove includes/a.php
 check "assume-unchanged set: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> h .*	license\.txt$' && echo 0 || echo 1 )"
 git update-index --no-assume-unchanged license.txt
+# A file already modified, or untracked, keeps its status line however much
+# more it changes: its content is compared too. A touch alone is no change.
+printf 'modified\n' >> includes/b.php
+printf 'loose\n' > loose.txt
+ln -s license.txt loose-link
+run --test-cmd 'printf more >> includes/b.php; '"$CHECK" --remove license.txt
+check "a modified file changed further: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> [0-9]+ [0-9]+ \./includes/b\.php$' && echo 0 || echo 1 )"
+run --test-cmd 'printf more >> loose.txt; '"$CHECK" --remove license.txt
+check "an untracked file changed further: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> [0-9]+ [0-9]+ \./loose\.txt$' && echo 0 || echo 1 )"
+run --test-cmd 'ln -sfn plugin.php loose-link; '"$CHECK" --remove license.txt
+check "an untracked link given another target: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has '> link loose-link -> plugin.php' && echo 0 || echo 1 )"
+run --test-cmd 'touch -t 200001010000 includes/b.php loose.txt; '"$CHECK" --remove license.txt
+check "the files only touched: not reported" "$( [ "$STATUS" -eq 0 ] && ! has 'WORK TREE CHANGED' && echo 0 || echo 1 )"
+git checkout -q -- includes/b.php
+rm -f loose.txt loose-link
 run --test-cmd 'git branch mutate-test-branch; '"$CHECK" --remove license.txt
 check "refs changed: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has 'refs/heads/mutate-test-branch' && echo 0 || echo 1 )"
 git branch -q -D mutate-test-branch
