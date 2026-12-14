@@ -7,8 +7,9 @@
 #   bash install.sh --check                # report drift between skills/ and ~/.claude/skills/ (no changes)
 #   bash install.sh --check dev-cycle      # compare only the named skills (no "Installed but not in this repo" list)
 #
-# Each name must be a directory directly under skills/. If any name is not, the script
-# lists every such name and exits 1 before it installs or compares anything.
+# Each name must be a directory directly under skills/ (one trailing slash is dropped).
+# If any name is not, the script lists every such name and exits 1 before it installs
+# or compares anything.
 #
 # ~/.claude/skills/ is treated as a build output of this repository:
 # edit skills here, run install.sh, and never hand-edit the installed copies.
@@ -33,28 +34,28 @@ add_name() {
     NAMES+=("$1")
 }
 
+# Check every name before changing anything. A name must be a skill directory directly
+# under skills/: "..", "." or "" would make the rsync --delete below write over
+# ~/.claude or the whole of ~/.claude/skills. One trailing slash is dropped
+# ("dev-cycle/" from shell completion is "dev-cycle"); a bad name is listed as given.
+bad=()
 for arg in "$@"; do
     case "$arg" in
         --check) MODE="check" ;;
         -h|--help) usage; exit 0 ;;
         -*) echo "install.sh: unknown option: ${arg} (see --help)" >&2; exit 1 ;;
-        *) add_name "$arg" ;;
+        *)
+            name="${arg%/}"
+            case "$name" in
+                ''|.|..|*/*) bad+=("$arg") ;;
+                *) if [ -d "${SKILLS_DIR}/${name}" ]; then add_name "$name"; else bad+=("$arg"); fi ;;
+            esac
+            ;;
     esac
-done
-
-# Check every name before changing anything. A name must be a skill directory directly
-# under skills/: "..", "." or "" would make the rsync --delete below write over
-# ~/.claude or the whole of ~/.claude/skills.
-bad=()
-for name in ${NAMES[@]+"${NAMES[@]}"}; do
-    case "$name" in
-        ''|.|..|*/*) bad+=("$name"); continue ;;
-    esac
-    [ -d "${SKILLS_DIR}/${name}" ] || bad+=("$name")
 done
 if [ "${#bad[@]}" -gt 0 ]; then
     echo "install.sh: not a skill in skills/ (nothing was installed or compared):" >&2
-    for name in "${bad[@]}"; do echo "  '${name}'" >&2; done
+    for arg in "${bad[@]}"; do echo "  '${arg}'" >&2; done
     exit 1
 fi
 

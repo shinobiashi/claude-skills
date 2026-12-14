@@ -100,6 +100,13 @@ status "a name twice: exit 0" 0
 count "a name twice: installed once" 1 "] alpha"
 
 reset
+run alpha/ alpha
+status "a trailing slash: exit 0" 0
+count "a trailing slash: the same skill, installed once" 1 "] alpha"
+present "a trailing slash: alpha in the target" "$T/alpha/SKILL.md"
+absent "a trailing slash: not nested" "$T/alpha/alpha"
+
+reset
 run
 status "no names: exit 0" 0
 has "no names: alpha" "[install] alpha"
@@ -124,7 +131,7 @@ status "two unknown names: exit 1" 1
 has "two unknown names: the first is named" "'zzz'"
 has "two unknown names: the second is named" "'yyy'"
 
-for name in .. . '' alpha/../beta; do
+for name in .. . '' ../ ./ / alpha/../beta; do
 	reset
 	run "$name"
 	status "path-like name '$name': exit 1" 1
@@ -172,7 +179,7 @@ hasnt "check one name: beta not compared" "] beta"
 hasnt "check one name: no extra list" "Installed but not in this repo"
 hasnt "check one name: no extra skill" "extra-skill"
 
-run alpha --check
+run alpha/ --check
 status "check after the name: exit 0" 0
 has "check after the name: compared" "[ok]      alpha"
 hasnt "check after the name: no extra list" "Installed but not in this repo"
