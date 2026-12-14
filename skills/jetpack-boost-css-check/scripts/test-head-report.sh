@@ -11,8 +11,10 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 status() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (exit $RC, expected $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
-has() { if printf '%s\n' "$OUT" | grep -qE -- "$2"; then ok "$1"; else bad "$1 (no line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
-hasnt() { if printf '%s\n' "$OUT" | grep -qE -- "$2"; then bad "$1 (unexpected line matching '$2')"; else ok "$1"; fi }
+# A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
+# writer with SIGPIPE, and a match reads as none (hasnt would pass).
+has() { if grep -qE -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (no line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
+hasnt() { if grep -qE -- "$2" <<<"$OUT"; then bad "$1 (unexpected line matching '$2')"; else ok "$1"; fi }
 run() { OUT="$(python3 -I "$SCRIPT" "$@" 2>&1)"; RC=$?; }
 
 # What Boost produces with Critical CSS and concatenation on, the theme CSS inline after global styles.
@@ -104,6 +106,19 @@ status "--async fails for media=\"not all\" without data-media" 1
 run "$W/half-async.html" --not-async data-media-only-css --not-async not-all-only-css
 status "--not-async passes for a link with only one half of Boost's markup" 0
 
+# A media query is case-insensitive, and its spacing is free.
+cat >"$W/media-case.html" <<'HTML'
+<html><head>
+<link rel="stylesheet" id="upper-css" href="/u.css" media="NOT ALL" data-media="all">
+<link rel="stylesheet" id="spaced-css" href="/s.css" media=" not  all " data-media="all">
+</head><body></body></html>
+HTML
+run "$W/media-case.html"
+has "media=\"NOT ALL\" with data-media is marked async" '^  0  head   link   upper-css +async$'
+has "media=\" not  all \" with data-media is marked async" '^  1  head   link   spaced-css +async$'
+run "$W/media-case.html" --async upper-css --async spaced-css
+status "--async passes for media in another case or spacing" 0
+
 cat >"$W/noscript-only.html" <<'HTML'
 <html><head><noscript><link rel="stylesheet" id="only-css" href="/x.css"></noscript></head><body></body></html>
 HTML
@@ -120,6 +135,13 @@ hasnt "a preload link is not listed" 'font-preload'
 printf '<html><head><title>x</title></head><body><p>no css</p></body></html>\n' >"$W/none.html"
 run "$W/none.html"
 status "a page without stylesheets exits 2" 2
+run "$W/none.html" --absent theme-css --absent 'all-css-*'
+status "a page without stylesheets passes --absent checks alone" 0
+has "--absent alone: warns that the page has no stylesheet" 'WARNING: no <link rel=stylesheet> or <style> in the page'
+has "--absent alone: runs the checks" '^2/2 checks passed$'
+run "$W/none.html" --absent theme-css --present theme-inline-css
+status "a page without stylesheets exits 2 when another check comes with --absent" 2
+hasnt "another check with --absent: runs no check" 'checks passed'
 
 run "$W/missing.html"
 status "an unreadable file exits 2" 2

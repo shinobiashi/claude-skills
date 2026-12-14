@@ -10,9 +10,11 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RENDER="${1:-$HERE/render.php}"
 RUN="${2:-$HERE/run.sh}"
+# Without php nothing here runs: exit 77 (the usual "skipped" code), not 0, so that a
+# caller does not read it as passed.
 if ! command -v php >/dev/null 2>&1; then
-    echo "test-render.sh: php is not installed; skipped"
-    exit 0
+    echo "test-render.sh: SKIPPED, not passed: php is not installed, so render.php was not run"
+    exit 77
 fi
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
@@ -21,8 +23,10 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 status() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (exit $RC, expected $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
-has() { if printf '%s\n' "$OUT" | grep -qE -- "$2"; then ok "$1"; else bad "$1 (no line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
-hasnt() { if printf '%s\n' "$OUT" | grep -qE -- "$2"; then bad "$1 (unexpected line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; else ok "$1"; fi }
+# A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
+# writer with SIGPIPE, and a match reads as none (hasnt would pass).
+has() { if grep -qE -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (no line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
+hasnt() { if grep -qE -- "$2" <<<"$OUT"; then bad "$1 (unexpected line matching '$2')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; else ok "$1"; fi }
 # What WP-CLI printed (render.php's own output), before run.sh read it.
 raw_has() { if grep -qE -- "$2" "$W/raw.txt" 2>/dev/null; then ok "$1"; else bad "$1 (no line matching '$2' in the WP-CLI output)"; sed 's/^/         | /' "$W/raw.txt" 2>/dev/null; fi }
 raw_hasnt() { if grep -qE -- "$2" "$W/raw.txt" 2>/dev/null; then bad "$1 (unexpected line matching '$2' in the WP-CLI output)"; sed 's/^/         | /' "$W/raw.txt"; else ok "$1"; fi }
@@ -156,10 +160,38 @@ add_action(
 );
 
 class WP_Styles {}
+// WP::main() ends with handle_404(), which sets the status, and the "wp" action.
 class Jbcc_Test_WP {
 	public function main() {
 		jbcc_test_write( 'written_by_wp_main' );
+		if ( ! getenv( 'FAKE_NO_STATUS' ) ) {
+			status_header( getenv( 'FAKE_404' ) ? 404 : 200 );
+		}
+		do_action( 'wp', $this );
 	}
+}
+// What $wp_styles is when the "wp" action runs (Boost swaps it at "init", before).
+add_action(
+	'wp',
+	static function () {
+		$GLOBALS['jbcc_test_styles_at_wp'] = is_object( $GLOBALS['wp_styles'] ) ? get_class( $GLOBALS['wp_styles'] ) : 'none';
+	}
+);
+// A plugin that adds its own style_loader_tag filter in the "wp" action, after Boost
+// (priority 20): it sees the tags Boost has already made async.
+if ( getenv( 'FAKE_LATE_FILTER' ) ) {
+	add_action(
+		'wp',
+		static function () {
+			add_filter(
+				'style_loader_tag',
+				static function ( $html ) {
+					return $html . '<!-- late filter saw: ' . ( false !== strpos( $html, "media='not all'" ) ? 'async' : 'sync' ) . " -->\n";
+				}
+			);
+		},
+		20
+	);
 }
 function wp_styles() {
 	global $wp_styles;
@@ -190,8 +222,22 @@ function wp_redirect( $location, $status = 302 ) {
 	apply_filters( 'wp_redirect', $location, $status );
 	return true;
 }
-if ( getenv( 'FAKE_ACTIVE' ) ) {
-	// Defined by an active Boost.
+// Like WordPress's status_header(), which passes the code to the filter.
+function status_header( $code ) {
+	apply_filters( 'status_header', "HTTP/1.1 {$code} Fake", $code, 'Fake', 'HTTP/1.1' );
+}
+function is_ssl() {
+	return isset( $_SERVER['HTTPS'] ) && ( 'on' === strtolower( $_SERVER['HTTPS'] ) || '1' === (string) $_SERVER['HTTPS'] );
+}
+// WP-CLI's --url=https://... sets HTTPS before WordPress loads.
+if ( getenv( 'FAKE_SSL' ) ) {
+	$_SERVER['HTTPS'] = 'on';
+}
+if ( 'constant' === getenv( 'FAKE_ACTIVE' ) ) {
+	// Defined by an active Boost's main file, whichever modules are on.
+	define( 'JETPACK_BOOST_VERSION', '4.7.0' );
+} elseif ( getenv( 'FAKE_ACTIVE' ) ) {
+	// Defined by an active Boost's minify helpers.
 	function jetpack_boost_page_optimize_generate_concat_path() {}
 }
 
@@ -240,6 +286,12 @@ $jbcc_test_link( 'theme-css', 'theme', 'http://localhost:8881/theme.css' );
 echo "<style id='global-styles-inline-css'>:root{}</style>\n";
 echo '<!-- excludes: ' . json_encode( jetpack_boost_ds_get( 'minify_css_excludes' ) ) . ' other: ' . json_encode( jetpack_boost_ds_get( 'minify_js_excludes' ) ) . " -->\n";
 echo '<!-- host: ' . $_SERVER['HTTP_HOST'] . ' name: ' . $_SERVER['SERVER_NAME'] . ' get: ' . json_encode( $_GET ) . " -->\n";
+echo '<!-- qs: ' . ( $_SERVER['QUERY_STRING'] ?? '(unset)' ) . " -->\n";
+echo '<!-- styles at wp: ' . ( $GLOBALS['jbcc_test_styles_at_wp'] ?? '(no wp action)' ) . " -->\n";
+if ( getenv( 'FAKE_STATUS' ) ) {
+	// A theme or plugin that answers with another status (a maintenance page, say).
+	status_header( (int) getenv( 'FAKE_STATUS' ) );
+}
 echo '</head><body><footer>';
 switch ( getenv( 'FAKE_PAGE' ) ) {
 	case 'redirect':
@@ -358,6 +410,9 @@ raw_has "jetpack_boost_ds_get() falls back to Boost 4.7's defaults without Minif
 FAKE_HOME="http://example.test:8080/sub/" run --path 'shop/?orderby=price&x=1'
 has "requests the path under the site's home" '^request: /sub/shop/\?orderby=price&x=1$'
 raw_has "sets the host and the query" 'host: example\.test:8080 name: example\.test get: \{"orderby":"price","x":"1"\}'
+raw_has "sets QUERY_STRING like WP-CLI's --url" '<!-- qs: orderby=price&x=1 -->'
+run
+raw_has "sets an empty QUERY_STRING for a path without a query" '<!-- qs:  -->'
 
 FAKE_HOME="http://example.test:8080/sub/" run --path 'HTTPS://Example.test:8080/sub/shop/?orderby=price&x=1'
 has "an absolute --path on this site becomes its path and query" '^request: /sub/shop/\?orderby=price&x=1$'
@@ -376,6 +431,16 @@ FAKE_404=1 run
 has "reports a 404" '^status: 404$'
 has "run.sh warns about the 404" 'WARNING: the page is a 404'
 
+run
+has "reports the 200 that WP::handle_404() set" '^status: 200$'
+hasnt "no warning for a 200" 'WARNING'
+FAKE_STATUS=503 run --present theme-css
+status "a page that answers 503 still renders" 0
+has "reports the status the page set last" '^status: 503$'
+has "run.sh warns about a status other than 200" 'WARNING: the page answered with status 503, not 200'
+FAKE_NO_STATUS=1 FAKE_404=1 run
+has "without a status from WordPress, falls back to is_404()" '^status: 404$'
+
 FAKE_REWRITE=1 run --present rewritten-css --absent theme-css --present jetpack-boost-critical-css
 status "a buffer left open by a plugin: keeps its output and the page before it" 0
 
@@ -383,6 +448,15 @@ run --after 'jetpack-boost-critical-css:early-inline-css'
 status "Boost 4.7: prints the Critical CSS at wp_head priority 0" 0
 FAKE_HEAD_PRIORITY=1 run --after 'early-inline-css:jetpack-boost-critical-css'
 status "a newer Boost: prints the Critical CSS at Display_Critical_CSS::HEAD_PRIORITY" 0
+
+FAKE_LATE_FILTER=1 run --async theme-css
+status "a filter another plugin adds in the wp action after Boost: renders" 0
+raw_has "hooks Boost's filters in the wp action, so a later plugin's filter runs after them" 'late filter saw: async'
+raw_hasnt "the later plugin's filter does not run before Boost's" 'late filter saw: sync'
+run
+raw_has "swaps \$wp_styles before the wp action, as Boost does at init" 'styles at wp: .*Concatenate_CSS'
+run --no-concat
+raw_hasnt "--no-concat leaves \$wp_styles alone" 'styles at wp: .*Concatenate_CSS'
 
 echo "render.php: a page that does not finish"
 FAKE_PAGE=redirect run
@@ -439,12 +513,26 @@ status "a failed ROLLBACK after an exit exits 2" 2
 has "reports the exit" '^run\.sh: The page stopped before it finished rendering'
 has "and the failed ROLLBACK" '^run\.sh: ROLLBACK failed'
 
+echo "render.php: an https site"
+FAKE_HOME="https://example.test/" run
+status "an https site loaded without HTTPS exits 2" 2
+has "says to pass WP-CLI's --url" "^run\\.sh: The site is https, but WordPress was loaded without HTTPS.*Pass WP-CLI's --url, e\\.g\\. --wp \"wp --url=https://example\\.test/\""
+queries "an https site without HTTPS: no transaction, nothing rendered" "$PLUGIN_AT_SHUTDOWN"
+raw_hasnt "an https site without HTTPS: no page" '@@JBCC-HTML-BEGIN@@'
+FAKE_HOME="https://example.test/" FAKE_SSL=1 run --present theme-css
+status "an https site loaded with HTTPS (WP-CLI's --url) renders" 0
+queries "an https site with HTTPS: rendered and rolled back" "$RENDERED"
+
 echo "render.php: Boost missing, active or too old"
 FAKE_ACTIVE=1 run
 status "an active Boost exits 2" 2
 has "says Boost is active" '^run\.sh: Jetpack Boost is active on this site'
 queries "an active Boost: no transaction, nothing rendered" "$PLUGIN_AT_SHUTDOWN"
 raw_hasnt "an active Boost: no page" '@@JBCC-HTML-BEGIN@@'
+FAKE_ACTIVE=constant run
+status "an active Boost known by JETPACK_BOOST_VERSION alone exits 2" 2
+has "JETPACK_BOOST_VERSION: says Boost is active" '^run\.sh: Jetpack Boost is active on this site'
+queries "JETPACK_BOOST_VERSION: no transaction, nothing rendered" "$PLUGIN_AT_SHUTDOWN"
 
 run --boost-dir "$W/nowhere"
 status "a missing Boost exits 2" 2

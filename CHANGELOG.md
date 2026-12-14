@@ -491,6 +491,20 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `jetpack-boost-css-check`: 描画と判定の残り（issue #13 の 10 件。PR #10 のレビューで直さなかった Low）。
+  https のサイトは、WP-CLI の `--url` 無しでは描画せずに exit 2 にし、`--wp "wp --url=<home>"` を案内する（Boost は読み込まず、何も書かない）。
+  `--url` が無いと WordPress は URL を http で作り、Boost の連結はスキームまで `site_url()` と同じ URL だけを取るので、`/wp-includes/` の相対 src のコア CSS（`wp-block-library` など）が連結から外れた（Studio で `--url` ありと比べて確認）。
+  描画の途中で `$_SERVER['HTTPS']` を立てる直し方は、読み込みの間に作った http の URL と食い違い、WooCommerce・ブロックの CSS まで連結から外れたので採らない。
+  `QUERY_STRING` は WP-CLI の `--url` と同じく設定する。有効な Boost は、メインファイルが最初に定義する `JETPACK_BOOST_VERSION` でも見分ける（minify のヘルパーの関数だけに頼らない。ヘルパーの置き場所や読み込み方が変わっても見落とさない）。
+  `$wp_styles` の差し替えと Critical CSS のフックを `WP::main()` の前に移した。フックは Boost と同じく `wp` アクション（優先度 10）の中で掛ける（後から掛けていたので、ほかのプラグインが `wp` で足す `style_loader_tag` のフィルターとの順序が逆になった）。
+  `status:` は `status_header` フィルターで、ページが最後に設定したステータスを出す（`is_404()` だけを見ていたので、403・503 も 200 と出た）。`run.sh` は 200 以外を警告する。
+  `run.sh` は WP-CLI の出力を `LC_ALL=C` で読む。UTF-8 のロケールでは、macOS の `awk`・`sed`・`cut` が UTF-8 として正しくないバイトで止まり、ページの後の ROLLBACK の失敗を見落として exit 0 になった（`cut` だけではなかった）。
+  ページは「最初の開始の印から最後の終わりの印まで」とし、情報行と status はページの外だけから読む（本文の `@@JBCC status=404` の行で 404 の警告が出た。本文に終わりの印の行があると exit 2 になった）。
+  本文の `@@JBCC error=` の行で exit 2 になる件は、PR #10 の c2e4fb3 で直っていたので、回帰テストだけを足した。
+  `head-report.py` は `media` を大文字小文字・空白を問わず `not all` と比べる。CSS が 1 つも無いページでも、判定がすべて `--absent` なら警告を出して判定する。
+  `test-render.sh` は php が無いと `SKIPPED` を出して exit 77 で終わる（exit 0 で合格に見えた）。SKILL.md に、wp-env の例が未検証であることを書いた。
+  3 本のテストの判定は、出力をパイプではなく here-string で渡す（`set -o pipefail` の下で `grep -q` が先にパイプを閉じると、書き手が SIGPIPE で死に、一致を不一致と読む。出力が 300 KB では 200 回すべて取りこぼした）。
+  シナリオテストは `test-head-report.sh` 49 件、`test-run.sh` 84 件、`test-render.sh` 90 件（bash 3.2・Python 3.9 でも通る）
 - `review-loop`: `mutate-commit-check.sh` の残り（issue #44 の 8 件。PR #43 のレビューで直さなかった指摘）。
   `.git/` の下に書くのをオブジェクトだけにした。前後の確認の `git status` を `--no-optional-locks` で走らせる（更新した stat の情報を `.git/index` に書き戻していた）。
   一時 index は `core.splitIndex` を切って書く（`core.splitIndex=true` のリポジトリで、書くたびに `.git/sharedindex.<sha>` が残っていた）。

@@ -5,7 +5,8 @@ Reads an HTML file (run.sh saves the page rendered through Jetpack Boost) and
 prints every <link rel="stylesheet"> and <style>, with where it sits (head or
 body), whether it is inside <noscript>, and what Boost did to it:
 
-  async   media="not all" with data-media (Boost's Critical CSS async loading)
+  async   media="not all" (any case and spacing) with data-media (Boost's
+          Critical CSS async loading)
   concat  href under /_jb_static/ or /boost-cache/static/ (Boost's concatenation)
 
 Checks (IDs may be shell-style globs, e.g. "all-css-*"; elements inside
@@ -18,7 +19,8 @@ Checks (IDs may be shell-style globs, e.g. "all-css-*"; elements inside
   --not-async ID   no matching <link> is async, and none has a <noscript> twin
 
 Exit codes: 0 all checks pass (or no checks), 1 a check failed,
-2 the file is unreadable or has no stylesheet at all.
+2 the file is unreadable or has no stylesheet at all. A page without any
+stylesheet is still checked, with a warning, when every check is --absent.
 """
 
 import argparse
@@ -65,7 +67,7 @@ class StyleCollector(HTMLParser):
                 "id": a.get("id", ""),
                 "where": self.where,
                 "noscript": self.noscript > 0,
-                "async": tag == "link" and a.get("media", "") == "not all" and "data-media" in a,
+                "async": tag == "link" and " ".join(a.get("media", "").lower().split()) == "not all" and "data-media" in a,
                 "concat": tag == "link" and any(m in href for m in CONCAT_MARKERS),
             }
         )
@@ -146,18 +148,22 @@ def main():
     collector.feed(html)
     collector.close()
     items = collector.items
-    if not items:
-        print("head-report: no <link rel=stylesheet> or <style> in the page", file=sys.stderr)
-        return 2
-
-    width = max(len(i["id"]) for i in items) or 1
-    print(f"{'#':>3}  {'where':<5}  {'tag':<5}  {'id':<{width}}  flags")
-    for i in items:
-        flags = " ".join(f for f in ("noscript", "async", "concat") if i[f])
-        print(f"{i['idx']:>3}  {i['where']:<5}  {i['tag']:<5}  {i['id'] or '-':<{width}}  {flags}".rstrip())
-
     values = {"present": args.present, "absent": args.absent, "after": args.after,
               "async": args.async_, "not_async": args.not_async}
+    if not items:
+        # Usually a page that did not render; only "this is not there" can be checked.
+        if not args.absent or any(values[name] for name in values if name != "absent"):
+            print("head-report: no <link rel=stylesheet> or <style> in the page", file=sys.stderr)
+            return 2
+        print("head-report: WARNING: no <link rel=stylesheet> or <style> in the page; "
+              "checking the --absent IDs only", file=sys.stderr)
+    else:
+        width = max(len(i["id"]) for i in items) or 1
+        print(f"{'#':>3}  {'where':<5}  {'tag':<5}  {'id':<{width}}  flags")
+        for i in items:
+            flags = " ".join(f for f in ("noscript", "async", "concat") if i[f])
+            print(f"{i['idx']:>3}  {i['where']:<5}  {i['tag']:<5}  {i['id'] or '-':<{width}}  {flags}".rstrip())
+
     failed = 0
     ran = 0
     for name, func in CHECKS:
