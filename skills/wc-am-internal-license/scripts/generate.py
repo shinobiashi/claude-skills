@@ -96,7 +96,8 @@ def find_client_call(plugin_dir, main_file):
 
 # An open tag after inline HTML. A bare `<?` counts only before white space (a short open tag), so `<?xml` stays HTML.
 OPEN_TAG = re.compile(r"<\?(?:php(?=\s|\Z)|=|(?=\s))", re.I)
-# Where a comment, a string, a heredoc or the close tag may start in code. `#[` starts an attribute (PHP 8), not a comment.
+# Where a comment, a string, a heredoc or the close tag may start in code. `#[` starts an attribute (PHP 8), not a
+# comment.
 CODE_TOKEN = re.compile(r"\?>|//|/\*|#(?!\[)|['\"`]|<<<")
 LINE_COMMENT_END = re.compile(r"\n|\?>")
 HEREDOC_START = re.compile(r"<<<[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1\r?\n")
@@ -314,15 +315,15 @@ def build(opts):
         product_id = opts.product_id
         # The client's parent ID marks a variable product. The API Manager keeps a license under the variation that
         # was bought and matches the product ID exactly (3.8.1 filters even its parent fallback by the product ID),
-        # so the parent ID never finds the license: "No API resources exist" (jp4wc-pro on shop.okatora.co.jp).
+        # so the parent ID never finds the license: "No licensing resources exist" (jp4wc-pro on shop.okatora.co.jp).
         if parent_id is not None and parent_id == product_id and not opts.allow_parent_id:
             raise InputError(
                 f"--product-id {product_id} is the parent product ID the plugin passes to the client"
                 f"{octal_note(raw_parent)}. For a variable "
                 "product the API Manager keeps each license under the variation that was bought and matches the "
-                "product ID exactly, so the parent ID is refused with \"No API resources exist\". Pass the variation ID "
-                "of the internal order (the ID a customer enters on the client's settings page), or --allow-parent-id "
-                "when the product has since become a simple product whose ID is the parent ID"
+                "product ID exactly, so the parent ID is refused with \"No licensing resources exist\". Pass the "
+                "variation ID of the internal order (the ID a customer enters on the client's settings page), or "
+                "--allow-parent-id when the product has since become a simple product whose ID is the parent ID"
             )
     elif id_value is not None:
         client_has_product_id = True

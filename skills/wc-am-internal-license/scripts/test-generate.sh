@@ -41,6 +41,7 @@ has "the error asks for --product-id" "pass --product-id"
 run --plugin-dir "$P" --product-id 188 --out "$W/out/a.php"
 status "--product-id equal to the client's parent ID (a variable product) is refused" 2
 has "the error asks for the variation ID" "Pass the variation ID of the internal order"
+has "the error quotes the API Manager's error as its source writes it" "refused with \"No licensing resources exist\""
 if [ -e "$W/out/a.php" ]; then bad "nothing is written for the parent ID"; else ok "nothing is written for the parent ID"; fi
 has "the error names the way out for a product that became simple" "or --allow-parent-id"
 

@@ -29,8 +29,8 @@ python3 -I "$S/generate.py" --plugin-dir . --product-id 190 --out tools/mu-plugi
 
 | 条件 | 外れたとき |
 | --- | --- |
-| WC AM クライアント 2.x（`WC_AM_Client_X_Y_Z`）を、プラグインとして（`'plugin'`）作っている | テーマは対象外。generate.py が止める。名前空間の中の完全修飾名（`new \WC_AM_Client_2_12_2(`。wcpdf-jp-v1）も読む |
-| クライアントに渡す商品 ID が `null` か整数のリテラル | `null` なら `--product-id` が必須（顧客が設定画面で入れる値。API Manager の商品 ID）。クライアントに親 ID（3 番目の引数）を渡している製品は可変商品なので、社内用の注文で買った**バリエーションの ID** を渡す。親 ID を渡すと generate.py が止める（下の「商品 ID」）。ただし止めるのは親 ID が数字（整数か、引用符付きの数字）のときだけで、定数（wcpdf-jp-v1 の `LICENSE_PRODUCT_ID`）は読まない（要約に `not read` と出る）。可変商品から単純商品に変えた商品（wcpdf-jp-v1 の 10442）は、親 ID と同じ商品 ID が正しい（親 ID が数字なら `--allow-parent-id` を付ける） |
+| WC AM クライアント 2.x（`WC_AM_Client_X_Y_Z`）を、プラグインとして（`'plugin'`）作っている | テーマは対象外。generate.py が止める。名前空間の中の完全修飾名（`new \WC_AM_Client_2_12_2(`。wcpdf-jp-v1）も読む。コメント・文字列・HTML の中の呼び出し（コメントアウトした古い呼び出しなど）は読まない。引数の間のコメントと名前付き引数（PHP 8）は読む |
+| クライアントに渡す商品 ID が `null` か整数のリテラル（`0`・`00` は `null` と同じ。先頭が 0 の数字は PHP と同じく 8 進で読む: `0177` は 127） | `null` なら `--product-id` が必須（顧客が設定画面で入れる値。API Manager の商品 ID）。クライアントに親 ID（3 番目の引数）を渡している製品は可変商品なので、社内用の注文で買った**バリエーションの ID** を渡す。親 ID を渡すと generate.py が止める（下の「商品 ID」）。ただし止めるのは親 ID が数字（整数か、引用符付きの数字。引用符なしの `0274` は 8 進で 188、引用符付きの `'0274'` は 274）のときだけで、定数（wcpdf-jp-v1 の `LICENSE_PRODUCT_ID`）は読まない（要約に `not read` と出る）。可変商品から単純商品に変えた商品（wcpdf-jp-v1 の 10442）は、親 ID と同じ商品 ID が正しい（親 ID が数字なら `--allow-parent-id` を付ける） |
 | 商品 ID が `null` のときは、メインファイルの中で `__FILE__` を渡してクライアントを作っている | 違えば generate.py が止める（クライアントは渡されたファイルのフォルダ名で option を作るので、下位のファイルからだと名前が変わる） |
 | 販売サイトの URL が https の文字列リテラル | 定数などで渡しているなら `--api-url` |
 | ソフトウェア名が英数字と ` ._()&+-` だけ | 違えば `--title` |
@@ -76,8 +76,9 @@ python3 -I "$S/generate.py" --plugin-dir . [--product-id N] --out tools/mu-plugi
 出力の要約（client・plugin file・product ID・API URL・key constant・settings page）を見て、商品 ID と定数の名前をユーザーに確かめる。
 
 **商品 ID**: API Manager は、注文のライセンス（API リソース）を**買った商品の ID** で持ち、要求の `product_id` と完全に一致するものだけを使う。
-可変商品（定期購入の月間・年間など）では、それはバリエーションの ID で、親の ID ではない。親の ID で有効化すると「No API resources exist」
-（日本語の販売サイトでは「ライセンスリソースが存在しません。マイアカウントにログインして…」）で断られる。API Manager 3.8.1 には親 ID
+可変商品（定期購入の月間・年間など）では、それはバリエーションの ID で、親の ID ではない。親の ID で有効化すると「No licensing resources exist」
+（日本語の販売サイトでは「ライセンスリソースが存在しません。マイアカウントにログインして…」）で断られる
+（API Manager 3.6.0〜3.9.1 のソースの文言。「No API resources exist」は 2.x の文言で、今の版には無い）。API Manager 3.8.1 には親 ID
 （`parent_product_id`）からバリエーションをたどる処理もあるが、最後に `product_id` の一致で絞り直す（`get_active_api_resources_by_product_id()`）ので、
 親 ID では見つからない。同梱のクライアントが送るのは `product_parent_id` という別の名前なので、その処理も働かない。
 社内用の注文がどのバリエーションかは、販売サイトの注文の画面（商品名の後ろのバリエーション名、「ライセンス管理」の商品 ID）で確かめる。
@@ -101,11 +102,14 @@ python3 -I "$S/generate.py" --plugin-dir . [--product-id N] --out tools/mu-plugi
 ### 3. リポジトリに置く（コード扱い。ブランチと PR で）
 
 - 置き場所は `tools/mu-plugins/`。`.distignore` に `/tools/` を足し、配布 zip に入れない
-- `phpcs.xml` の `WordPress.Files.FileName.InvalidClassFileName` に `<exclude-pattern>/tools/mu-plugins/[^/]+\.php$</exclude-pattern>` を足す
+- `phpcs.xml` の `WordPress.Files.FileName.InvalidClassFileName` に `<exclude-pattern>/tools/mu-plugins/[^/]+-internal-license\.php$</exclude-pattern>` を足す
   （ファイル名は製品名、クラス名はテンプレートの版なので一致しない）。製品の接頭辞を `PrefixAllGlobals` で検査しているなら、
   `WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedClassFound` にも同じ除外を足す（クラスは製品共通の `AW_WC_AM_Internal_License_<版>`）。
-  `exclude-pattern` は絶対パスへの正規表現なので、アンカーの無い `tools/mu-plugins/` だと、パスにその文字列を含む場所に clone したとき
-  本体全体の検査が外れる（wcpdf-jp-v1 の review-loop R1-1。jp4wc-pro の `phpcs.xml` はまだアンカーが無い）
+  PHPCS は sniff ごとの `exclude-pattern` を絶対パスへの正規表現として当て、`type="relative"` も効かない（PHPCS 3.13 の `File.php`）ので、
+  リポジトリの直下には固定できない。そこで生成するファイルの名前まで書く。アンカーの無い `tools/mu-plugins/` だと、パスにその文字列を含む場所に
+  clone したとき本体全体の検査が外れ（wcpdf-jp-v1 の review-loop R1-1）、`/tools/mu-plugins/[^/]+\.php$` でも、clone 先そのものが
+  `tools/mu-plugins` なら直下のファイルが外れる（PHPCS 3.13.5 で実測。issue #14）。jp4wc-pro の `phpcs.xml` はまだアンカーが無く、
+  wcpdf-jp-v1・v2 の `.phpcs.xml.dist` は `[^/]+\.php$` のまま
 - `composer phpcs`・`phpcbf` の対象と `phpstan.neon` の `paths` に `tools/` を足し、CI で崩れないようにする
 - 生成したファイルは手で直さない。直すならテンプレート（下の「テンプレートを直すとき」）
 
