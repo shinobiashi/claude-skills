@@ -12,8 +12,10 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 expect_exit() { if [ "$2" -eq "$3" ]; then ok "$1"; else bad "$1 (exit $2, want $3)"; printf '%s\n' "$OUT" | sed 's/^/        /'; fi }
-expect_has() { if printf '%s' "$OUT" | grep -qF -- "$2"; then ok "$1"; else bad "$1 (missing: $2)"; printf '%s\n' "$OUT" | sed 's/^/        /'; fi }
-expect_not() { if printf '%s' "$OUT" | grep -qF -- "$2"; then bad "$1 (unexpected: $2)"; else ok "$1"; fi }
+# A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
+# writer with SIGPIPE, and a match reads as none (a check for an absent line would pass).
+expect_has() { if grep -qF -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (missing: $2)"; printf '%s\n' "$OUT" | sed 's/^/        /'; fi }
+expect_not() { if grep -qF -- "$2" <<<"$OUT"; then bad "$1 (unexpected: $2)"; else ok "$1"; fi }
 
 ROOT="$W/dev"
 STUB="$W/stub"
