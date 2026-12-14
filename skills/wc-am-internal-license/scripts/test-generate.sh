@@ -252,6 +252,14 @@ plugin "$P" const-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, LICENSE_P
 run --plugin-dir "$P" --product-id 501 --out "$W/out/cp.php"
 status "a parent ID that is a constant is not checked" 0
 has "the summary says the parent ID was not read" "the client's parent product ID is LICENSE_PRODUCT_ID, not read"
+has "with a null product ID, the summary asks for the variation ID" "not read (for a variable product, pass the variation ID)"
+
+P="$W/literal-const-parent"
+plugin "$P" literal-const-parent.php "new WC_AM_Client_2_12_2( __FILE__, 190, LICENSE_PRODUCT_ID, '1.0.0', 'plugin', 'https://shop.example.com/', 'Literal', 'literal-const-parent' );"
+run --plugin-dir "$P" --out "$W/out/lcp.php"
+status "a literal product ID with a constant parent ID writes the file" 0
+has "the summary says the constant parent ID was not read" "190 (passed to the client); the client's parent product ID is LICENSE_PRODUCT_ID, not read"
+if grep -qF "pass the variation ID" <<<"$OUT"; then bad "a literal product ID is not asked to be the variation ID"; else ok "a literal product ID is not asked to be the variation ID"; fi
 
 P="$W/null-parent"
 plugin "$P" null-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'No parent', 'null-parent' );"

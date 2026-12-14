@@ -385,7 +385,9 @@ def build(opts):
         + (octal_note(raw_id) if client_has_product_id else "")
         + (f"; the client's parent product ID is {parent_id}{octal_note(raw_parent)}" if parent_id else "")
         + (
-            f"; the client's parent product ID is {raw_parent}, not read (for a variable product, pass the variation ID)"
+            f"; the client's parent product ID is {raw_parent}, not read"
+            # Only a plugin that passes null takes the product ID from --product-id; a literal one cannot be changed.
+            + ("" if client_has_product_id else " (for a variable product, pass the variation ID)")
             if parent_unread
             else ""
         ),
