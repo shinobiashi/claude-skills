@@ -278,6 +278,100 @@ status "a fully qualified call in a namespace with --title is written" 0
 has "the summary names the client of the fully qualified call" "WC_AM_Client_2_12_2 in namespaced.php"
 contains "the product ID is the given one" "$W/out/ns2.php" "'product_id'            => 501,"
 
+# Only code is read: a call in a comment, a string or inline HTML is skipped (issue #14) -----------
+
+# main DIR TEXT: a plugin folder whose main file holds TEXT after the header.
+main() {
+	mkdir -p "$1"
+	printf '<?php\n/**\n * Plugin Name: Fixture\n */\n\n%s\n' "$2" >"$1/$(basename "$1").php"
+}
+REAL="new WC_AM_Client_2_12_2( __FILE__, 7, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'Real', 'real' );"
+OLD="new WC_AM_Client_2_12_2( __FILE__, 999, null, '1.0.0', 'plugin', 'https://old.example.com/', 'Old', 'old' );"
+# not_code NAME DESCRIPTION TEXT: TEXT holds a call that is not code; the real call comes after it.
+not_code() {
+	main "$W/nc-$1" "$3
+$REAL"
+	run --plugin-dir "$W/nc-$1" --out "$W/out/nc-$1.php"
+	status "a call $2 is skipped" 0
+	contains "a call $2: the product ID is the real call's" "$W/out/nc-$1.php" "'product_id'            => 7,"
+}
+not_code line "in a // comment" "// $OLD"
+not_code hash "in a # comment" "# $OLD"
+not_code block "in a /* */ comment" "/* $OLD */"
+not_code docblock "in a docblock" "/**
+ * Example: $OLD
+ */"
+not_code double "in a double-quoted string" "\$help = \"Example: $OLD\";"
+not_code single "in a single-quoted string" "\$help = 'Example: new WC_AM_Client_2_12_2( __FILE__, 999 )';"
+not_code html "in inline HTML (with an apostrophe)" "?>
+<p>Don't forget: $OLD</p>
+<?php"
+not_code heredoc "in a heredoc (with an apostrophe)" "\$text = <<<TXT
+Don't call $OLD
+TXT;"
+not_code nowdoc "in a nowdoc (with an apostrophe)" "\$text = <<<'TXT'
+	Don't call $OLD
+	TXT;"
+not_code renew "after another word (renew)" "re$OLD"
+not_code other-namespace "of a class in another namespace" "\$x = new Foo\\${OLD#new }"
+
+main "$W/attribute" "#[Fixture] function fixture_license() { $REAL }"
+run --plugin-dir "$W/attribute" --out "$W/out/attribute.php"
+status "#[ starts an attribute, not a comment: the call after it on the line is read" 0
+contains "the call after an attribute gives the product ID" "$W/out/attribute.php" "'product_id'            => 7,"
+
+main "$W/only-commented" "// $OLD"
+run --plugin-dir "$W/only-commented" --product-id 1 --out "$W/out/only-commented.php"
+status "a plugin whose only call is commented out is refused" 2
+has "the error says the call is looked for outside comments" "call found in the plugin (outside comments and strings)"
+
+# Comments and named arguments in the call (issue #14) -------------------------------------------
+
+P="$W/commented-args"
+plugin "$P" commented-args.php "new WC_AM_Client_2_12_2(
+			__FILE__, // the main file (the options are named after its folder)
+			null, /* the product ID, entered by the customer, */ 188, # the parent: a variable product, don't pass it
+			'1.0#1', 'plugin', 'https://shop.example.com/', 'Commented', 'commented'
+		);"
+run --plugin-dir "$P" --product-id 190 --out "$W/out/ca.php"
+status "comments between the arguments (with commas, quotes and parentheses) are skipped" 0
+has "the parent ID between comments is read" "the client's parent product ID is 188"
+contains "the arguments after a # in a string are read" "$W/out/ca.php" "'api_url'               => 'https://shop.example.com/',"
+
+P="$W/named"
+plugin "$P" named.php "new WC_AM_Client_2_12_2( __FILE__, null, software_version: '1.0.0', api_url: 'https://shop.example.com/', plugin_or_theme: 'plugin', product_parent_id: 188, software_title: 'Named', text_domain: 'named' );"
+run --plugin-dir "$P" --product-id 188 --out "$W/out/na.php"
+status "named arguments: the parent ID read by name is refused as --product-id" 2
+has "named arguments: the error names the parent ID" "--product-id 188 is the parent product ID"
+run --plugin-dir "$P" --product-id 190 --out "$W/out/na.php"
+status "named arguments in another order are read by name" 0
+contains "named arguments: the API URL is read by name" "$W/out/na.php" "'api_url'               => 'https://shop.example.com/',"
+contains "named arguments: the title is read by name" "$W/out/na.php" "'title'                 => 'Named',"
+
+P="$W/named-unknown"
+plugin "$P" named-unknown.php "new WC_AM_Client_2_12_2( __FILE__, 7, null, '1.0.0', 'plugin', 'https://shop.example.com/', title: 'Unknown' );"
+run --plugin-dir "$P" --out "$W/out/nu.php"
+status "a named argument the client does not take is refused" 2
+has "the error names the unknown argument" "passes the named argument title:, which the client does not take"
+
+P="$W/named-twice"
+plugin "$P" named-twice.php "new WC_AM_Client_2_12_2( __FILE__, 7, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'Twice', product_id: 8 );"
+run --plugin-dir "$P" --out "$W/out/nt.php"
+status "an argument passed by position and by name is refused" 2
+has "the error names the argument passed twice" "passes product_id twice"
+
+P="$W/named-first"
+plugin "$P" named-first.php "new WC_AM_Client_2_12_2( file: __FILE__, 7, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'Order', 'order' );"
+run --plugin-dir "$P" --out "$W/out/nf.php"
+status "a positional argument after a named one is refused" 2
+has "the error names the positional argument" "passes a positional argument after a named one (7)"
+
+P="$W/class-constant-parent"
+plugin "$P" class-constant-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, License::PARENT_ID, '1.0.0', 'plugin', 'https://shop.example.com/', 'Static', 'static' );"
+run --plugin-dir "$P" --product-id 501 --out "$W/out/cc.php"
+status "a class constant (::) is not a named argument" 0
+has "the summary says the class constant was not read" "the client's parent product ID is License::PARENT_ID, not read"
+
 echo
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

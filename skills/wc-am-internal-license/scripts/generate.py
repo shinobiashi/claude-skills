@@ -81,35 +81,110 @@ def find_client_call(plugin_dir, main_file):
             if name.endswith(".php") and path not in candidates:
                 candidates.append(path)
     # A plugin with a namespace writes the global class fully qualified: `new \WC_AM_Client_2_12_2(` (wcpdf-jp-v1).
-    pattern = re.compile(r"new\s+\\?(WC_AM_Client_\d+_\d+_\d+)\s*\(")
+    pattern = re.compile(r"\bnew\s+\\?(WC_AM_Client_\d+_\d+_\d+)\s*\(")
     for path in candidates:
         with open(path, encoding="utf-8", errors="replace") as fh:
             source = fh.read()
-        match = pattern.search(source)
+        if "WC_AM_Client_" not in source:
+            continue
+        # Only code counts: an old call commented out, an example in a docblock, a string or inline HTML is skipped.
+        match = pattern.search(code_only(source))
         if match:
             return path, match.group(1), split_args(source, match.end())
-    raise InputError("no `new WC_AM_Client_X_Y_Z(` call found in the plugin")
+    raise InputError("no `new WC_AM_Client_X_Y_Z(` call found in the plugin (outside comments and strings)")
+
+
+# An open tag after inline HTML. A bare `<?` counts only before white space (a short open tag), so `<?xml` stays HTML.
+OPEN_TAG = re.compile(r"<\?(?:php(?=\s|\Z)|=|(?=\s))", re.I)
+# Where a comment, a string, a heredoc or the close tag may start in code. `#[` starts an attribute (PHP 8), not a comment.
+CODE_TOKEN = re.compile(r"\?>|//|/\*|#(?!\[)|['\"`]|<<<")
+LINE_COMMENT_END = re.compile(r"\n|\?>")
+HEREDOC_START = re.compile(r"<<<[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1\r?\n")
+
+
+def comment_end(source, i):
+    """Return where a comment starting at i ends (a line comment ends before the newline or `?>`), or None."""
+    if source.startswith("/*", i):
+        end = source.find("*/", i + 2)
+        return len(source) if end < 0 else end + 2
+    if source.startswith("//", i) or (source.startswith("#", i) and not source.startswith("#[", i)):
+        end = LINE_COMMENT_END.search(source, i)
+        return end.start() if end else len(source)
+    return None
+
+
+def string_end(source, i):
+    """Return the index just after the quoted string starting at i (the end of the source if it is not closed)."""
+    quote, j = source[i], i + 1
+    while j < len(source) and source[j] != quote:
+        j += 2 if source[j] == "\\" else 1
+    return min(j + 1, len(source))
+
+
+def heredoc_end(source, i):
+    """Return the index just after the heredoc or nowdoc starting at i, or None when `<<<` does not start one."""
+    start = HEREDOC_START.match(source, i)
+    if not start:
+        return None
+    # The closing identifier may be indented (PHP 7.3) and ends before a character that cannot be in a name.
+    close = re.compile(r"^[ \t]*" + start.group(2) + r"\b", re.M).search(source, start.end())
+    return close.end() if close else len(source)
+
+
+def code_only(source):
+    """Return the source with everything but PHP code blanked (same length, newlines kept): inline HTML, comments,
+    strings and heredocs. A file this misreads hides a call (no call found) rather than making one up."""
+    out = list(source)
+
+    def blank(start, end):
+        out[start:end] = ["\n" if ch == "\n" else " " for ch in source[start:end]]
+
+    i = 0
+    while i < len(source):
+        # A file starts as inline HTML, and so does the text after each `?>`.
+        tag = OPEN_TAG.search(source, i)
+        blank(i, tag.start() if tag else len(source))
+        if not tag:
+            break
+        i = tag.end()
+        while i < len(source):
+            token = CODE_TOKEN.search(source, i)
+            if not token:
+                i = len(source)
+                break
+            i = token.start()
+            if token.group() == "?>":
+                i += 2
+                break
+            end = comment_end(source, i)
+            if end is None:
+                end = heredoc_end(source, i) if token.group() == "<<<" else string_end(source, i)
+            if end is None:
+                i += 3
+                continue
+            blank(i, end)
+            i = end
+    return "".join(out)
 
 
 def split_args(source, start):
-    """Split the call's arguments at top-level commas, starting just after its opening parenthesis."""
-    args, current, depth, quote, i = [], [], 0, None, start
+    """Split the call's arguments at top-level commas, starting just after its opening parenthesis. Comments are
+    skipped, so a comma, a quote or a parenthesis in one is not read."""
+    args, current, depth, i = [], [], 0, start
     while i < len(source):
         ch = source[i]
-        if quote:
-            current.append(ch)
-            if ch == "\\" and i + 1 < len(source):
-                current.append(source[i + 1])
-                i += 2
-                continue
-            if ch == quote:
-                quote = None
-        elif ch in ("'", '"'):
-            quote = ch
-            current.append(ch)
-        elif ch in "([{":
+        end = comment_end(source, i)
+        if end is not None:
+            current.append(" ")
+            i = end
+            continue
+        if ch in ("'", '"', "`"):
+            end = string_end(source, i)
+            current.append(source[i:end])
+            i = end
+            continue
+        if ch in "([{":
             depth += 1
-            current.append(ch)
         elif ch in ")]}":
             if depth == 0:
                 tail = "".join(current).strip()
@@ -117,14 +192,38 @@ def split_args(source, start):
                     args.append(tail)
                 return args
             depth -= 1
-            current.append(ch)
         elif ch == "," and depth == 0:
             args.append("".join(current).strip())
             current = []
-        else:
-            current.append(ch)
+            i += 1
+            continue
+        current.append(ch)
         i += 1
     raise InputError("the WC_AM_Client call is not closed")
+
+
+# A named argument (PHP 8): `name: value`. `::` (a class constant or static call) is not one.
+NAMED_ARG = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*:(?!:)\s*(.*)", re.S)
+
+
+def map_args(raw, where):
+    """Map the call's arguments to ARG_NAMES: positional ones in order, then named ones by name."""
+    call, seen_named = {}, False
+    for position, arg in enumerate(raw):
+        named = NAMED_ARG.fullmatch(arg)
+        if named:
+            seen_named = True
+            name = named.group(1)
+            if name not in ARG_NAMES:
+                raise InputError(f"{where} passes the named argument {name}:, which the client does not take")
+            if name in call:
+                raise InputError(f"{where} passes {name} twice (by position and by name, or by name twice)")
+            call[name] = named.group(2).strip()
+        elif seen_named:
+            raise InputError(f"{where} passes a positional argument after a named one ({arg})")
+        elif position < len(ARG_NAMES):
+            call[ARG_NAMES[position]] = arg
+    return call
 
 
 def php_string(arg):
@@ -164,7 +263,7 @@ def build(opts):
 
     main_file = find_main_file(plugin_dir, opts.main_file)
     path, client_class, raw = find_client_call(plugin_dir, main_file)
-    call = dict(zip(ARG_NAMES, raw))
+    call = map_args(raw, f"{client_class} in {os.path.relpath(path, plugin_dir)}")
 
     if php_string(call.get("plugin_or_theme")) != "plugin":
         raise InputError(f"{client_class} in {path} is not created for a plugin; themes are not supported")
