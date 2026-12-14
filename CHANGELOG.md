@@ -491,6 +491,17 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `wc-am-internal-license`・`wc-wp-env`・`release-bump`・`dev-cycle` のスクリプトと review-loop のテスト: 判定の `| grep -q` を here-string にする（issue #52。PR #51 の R1-X1・R1-X3・R2-1 と、issue #49 の範囲外として残した 9 か所）。
+  `verify-wp-env.sh` の「URL に鍵のある要求が無い」「鍵が DB に無い」は否定の判定で、パイプのままだと鍵があっても ok と出うる。
+  `release-bump.sh` の `referenced_in`（changelog の塊に `#N` があるか）と bump の「`Version:` ヘッダーが書き換えの対象にあるか」、`gate-round.sh` の「PR が開いているか」（` OPEN$`）、`wp-env-setup.sh` の配送ゾーンの有無も同じ形だった。
+  この 6 か所は外のコマンドの出力を読むので `LC_ALL=C` も付けた（macOS の grep は UTF-8 のロケールで、不正なバイトを含む行の鍵と `#12` を見落とした）。
+  6 か所の行を旧版・新版のまま切り出し、1 行目で一致する約 140 KB の入力を渡すと、旧版は 200 回すべて読み違え（鍵があるのに ok、参照の見落とし、開いた PR や対象のヘッダーがあるのに止まる）、新版は 0 回。
+  `wp-env-setup.sh` は WP-CLI の JSON が 1 行なので JSON だけでは起きず、JSON の後に PHP の notice が続くときに旧版がゾーンをもう一度作る側へ入った（`wp` が失敗したときに作る側へ入るのは前後で同じ）。
+  否定の判定は、守っているガードを外すと落ちることを確かめた。`verify-wp-env.sh` は wcpdf-jp-v2 の wp-env で、mu-plugin の写しが自分の要求の URL に鍵を載せると「URL に鍵」が（有効化の判定と一緒に）、鍵を `wc_am_client_…` の option に書くと「DB に鍵」だけが FAIL になった（変異無しでは 54 件すべて ok）。
+  review-loop は `mutate-check.sh` で、`snapshot.sh diff` を R1 の親から取ると「R1's own change is not repeated」が、`mutate-commit-check.sh` が作業ツリーのファイルを入れると「the uncommitted text is not in the mutated commit」が、一時 index を本物の index の写しから始めると「the staged content is not in the mutated commit」が落ちた。
+  review-loop の 9 か所のうち、テストの中の `check.sh`（heredoc）の 1 か所は `pipefail` の無い別のプロセスで走るので読み違えは起きず、形をそろえるためだけに直した。
+  直さない同じ形: `release-bump.sh` の `is_semver` などの 5 か所（短い 1 つの値を 1 回の write で書き終える）と、`test-mutate-check.sh` の `--test-cmd` に渡す文字列の中（`pipefail` の無い `bash -c`）。
+  テストの件数と ok の一覧は前後で同じ（snapshot 35・mutate-commit-check 136〔bash 3.2 でも〕・release-bump 145・gate-round 52・generate 102）。shellcheck の指摘も増えていない
 - テスト（`dependabot-batch`・`dev-env`・`psi-measure`・`release-bump`・`saai-knowledge-sync`・`todo-progress`・`wc-am-internal-license`・`wc-studio-prod-copy`・`wp-i18n`・`wp-visual-diff`・`wporg-screenshots`）: 判定の `grep -q` に、出力をパイプではなく here-string で渡す（issue #49。18 ファイル）。
   `set -o pipefail` の下で `printf '%s\n' "$OUT" | grep -q` と書くと、grep が最初の一致でパイプを閉じたとき書き手が SIGPIPE で死に、一致を不一致と読む（`has` は落ち、`hasnt` は出てはいけない行があっても通る）。
   `has`・`hasnt`・`expect_has`・`expect_not` と、同じファイルの中の行内の判定（`$OUT`・`$E`・`$d`・`$line` を書き手にしたもの）、`calls`・`entry`・`mo_keys` を書き手にした判定（wporg-screenshots の `called`、wp-i18n の `mo_has` など）を直した。
@@ -498,7 +509,7 @@
   それより小さくても、負荷の下ではまれに壊れる（2 KB の出力を 8 本並べて流すと 12,000 回中 14 回。1 本だけなら 3,000 回中 0 回）。この PR の確認でも、旧版の psi-measure を 2 本並べて流したとき、1.2 KB の出力にある行を `has` が 1 回「無い」と読んだ。
   今のスイートの判定が受け取る出力は最大 13 KB で、否定の判定にもある（wc-studio-prod-copy の anonymize の `^SUCCESS`）。まれな取りこぼしと素通りを消し、出力が大きくなったときにも備える。
   `wp-org-release` の `grep -c … | grep -qx 1` と `jetpack-boost-css-check` の `tail -n 1 | grep -q` は、書き手が短い 1 行を 1 回で書き終えるので直さない。
-  review-loop の `test-snapshot.sh`・`test-mutate-commit-check.sh` の 9 か所（`git diff`・`git show` の出力を読む）と、`test-*.sh` でないスクリプトの同じ形は issue #49 の範囲外で、まだパイプのまま
+  review-loop の `test-snapshot.sh`・`test-mutate-commit-check.sh` の 9 か所（`snapshot.sh diff`・`git show`・`git cat-file blob` の出力と `echo "$out"` を読む）と、`test-*.sh` でないスクリプトの同じ形は issue #49 の範囲外とし、issue #52 で直した（上の項目）
 - `jetpack-boost-css-check`: 描画と判定の残り（issue #13 の 10 件。PR #10 のレビューで直さなかった Low）。
   https のサイトは、WP-CLI の `--url` 無しでは描画せずに exit 2 にし、`--wp "wp --url=<home>"` を案内する（Boost は読み込まず、何も書かない）。
   `--url` が無いと WordPress は URL を http で作り、Boost の連結はスキームまで `site_url()` と同じ URL だけを取るので、`/wp-includes/` の相対 src のコア CSS（`wp-block-library` など）が連結から外れた（Studio で `--url` ありと比べて確認）。
