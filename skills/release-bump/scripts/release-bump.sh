@@ -553,7 +553,7 @@ referenced_in() { # $1 = block text, $2 = pr number, $3 = comma-separated issues
 	local n
 	for n in "$2" $(printf '%s' "$3" | tr ',' ' '); do
 		[ -n "$n" ] || continue
-		if printf '%s\n' "$1" | grep -qE "#${n}([^0-9]|$)"; then return 0; fi
+		if LC_ALL=C grep -qE "#${n}([^0-9]|$)" <<<"$1"; then return 0; fi
 	done
 	return 1
 }
@@ -705,7 +705,7 @@ cmd_bump() {
 	lines="$(classify_lines "$version" "$PLUGIN")"
 	# git grep reads tracked files only: without the header among the carriers
 	# the bump would write a changelog heading and no version at all
-	printf '%s\n' "$lines" | grep -qF "CARRIER$(printf '\t')$PLUGIN$(printf '\t')" \
+	LC_ALL=C grep -qF "CARRIER$(printf '\t')$PLUGIN$(printf '\t')" <<<"$lines" \
 		|| die "bump: the 'Version:' header of $PLUGIN is not among the carriers (git grep reads tracked files only: is it committed?)"
 	printf '%s\n' "$lines" | while IFS="$(printf '\t')" read -r kind file line text; do
 		[ "$kind" = CARRIER ] || continue

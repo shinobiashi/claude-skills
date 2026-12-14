@@ -128,7 +128,7 @@ check_pr_open() {
 	fi
 	# No PR yet: the first push, before `gh pr create`.
 	[ -n "$out" ] || return 0
-	if printf '%s\n' "$out" | grep -q ' OPEN$'; then
+	if LC_ALL=C grep -q ' OPEN$' <<<"$out"; then
 		return 0
 	fi
 	local prs
