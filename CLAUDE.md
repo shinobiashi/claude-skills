@@ -4,6 +4,7 @@
 
 ## 品質チェック（CI は無い）
 - 変更したスキルの `scripts/test-*.sh`（偽の `gh` やスタブのツールで動くシナリオテスト。ネットワーク不要）
+- `install.sh` を変えたら `bash test-install.sh`（`/bin/bash` でも流す。旧版は `bash test-install.sh <旧版のパス>`）。一時ディレクトリの偽のリポジトリと配置先で動き、`~/.claude/skills/` には触れない
 - `shellcheck -x skills/<name>/scripts/*.sh`。dev-cycle・wc-am-internal-license・review-loop（`mutate-check.sh` 1 件・`test-snapshot.sh` 24 件）などは変更前から指摘が残っているので、旧版（`git archive`）と今の版の `shellcheck -f gcc` の出力を、行番号を除いて並べ替えて比べ、増えていないことを確かめる
 - Python は `python3 -c 'import ast; ast.parse(open("x.py").read())'` で構文だけ確かめる（`py_compile` は `__pycache__` を残す）。Python のスクリプトのテストは `/usr/bin/python3`（3.9）でも流す（PATH の `python3` は 3.14 で、例えば `Path.is_file` が `PermissionError` を出さないので、古い版向けの `except` を通らない。PR #34）
 - テストを足したら、修正前のスクリプトで落ちることも確かめる。テストの多くは対象スクリプトのパスを引数に取る（`bash test-x.sh <旧版のパス>`）。旧版はスキルのディレクトリごと取り出す（`git archive <commit> skills/<name> | tar -x -C <一時ディレクトリ>`）。`git show` で 1 ファイルだけ書き出すと実行ビットが落ち、`generate.py` が読む `../templates` のような隣のディレクトリも無いので、旧版が落ちても、テストが捕まえたのか環境の欠けなのか見分けられない
@@ -26,7 +27,7 @@
 - コミットは `<type>(<skill>): ...`（例: `fix(dev-cycle): ...`）。変更は `CHANGELOG.md` の `[Unreleased]` に、新しいスキルは `README.md` の一覧にも足す
 - `docs/` は無い。dev-cycle・review-loop の記録（`R*.md`・`G*.md`）は既定の `.git/dev-cycle/<ブランチ>/` に置き（コミットしない）、要約を PR 本文とラウンドのコメントに書く
 - CI が無いので、dev-cycle の CI 待ち（`--wait-ci`・`--ci-only`）は使わない（`CI=none` で止まる）
-- マージしたスキルは、post-merge で `bash install.sh <name>` を実行して配置する（レビュー中は配置しない）。名前は 1 つしか読まない（いくつ渡しても最後の 1 本だけを配置する。issue #54）ので、複数のときは 1 本ずつ呼び、`bash install.sh --check` で差が 0 件になったことを確かめる。`install.sh` は自分のディレクトリの `skills/` を配置するので、`main` の作業ツリーが別の PR のブランチにいるときは、マージした内容と同じツリーの worktree の `install.sh` を使う
+- マージしたスキルは、post-merge で `bash install.sh <name>` を実行して配置する（レビュー中は配置しない）。名前はいくつでも渡せる（`skills/` に無い名前が 1 つでもあれば、何も配置せずに exit 1）。配置の後は `bash install.sh --check` で差が 0 件になったことを確かめる。`install.sh` は自分のディレクトリの `skills/` を配置するので、`main` の作業ツリーが別の PR のブランチにいるときは、マージした内容と同じツリーの worktree の `install.sh` を使う
 - Codex は push では自動レビューしない（`request-gate-review.sh --request-codex`）。Copilot は PR を作った時点で依頼済みになる（PR #2）。そのため G1 は `--codex-only --request-codex` と `--wait-only --copilot-only` を並べて待つ（Copilot に二重に依頼しない。PR #32）。bot の指摘を保留するときは、理由に書くスクリプトの振る舞いを書く前に実測する（PR #36 の G2-1 で「控えはバイト列しか持たない」と返信したが、`cp` は mode も写すので訂正した）
 - Copilot の本文だけの総評（具体的な欠陥の無い「🔵 Needs a closer look」。例: 実際の `gh` の失敗は未確認）は、依頼のたびに言い直される。保留にした内容の言い直しは既出として数え、収束にしてよい（PR #17・#38）
 - `main` の作業ツリーには、別のスキルの未コミットの作業が残っていることが多い。PR のブランチの作業は一時ディレクトリの worktree で行い、`main` には触れない。worktree は `git worktree add --no-track -b <ブランチ> <パス> origin/main` で作る（`--no-track` が無いと upstream が `origin/main` になり、素の `git push` が `main` へ向かう。PR #30）。`main` を pull するときは、取り込むコミットと重なるファイル（たいてい `CHANGELOG.md`）だけを `git stash push -- <path>` で退けて戻し、下の方法で両側の行が残ったかを確かめる（ほかのファイルは IDE や別のセッションが開いていることがある）。scratchpad の worktree はセッションが変わると消える（commit とブランチは残り、失うのは未コミットの変更だけ。跡は `git worktree prune`。PR #23）
