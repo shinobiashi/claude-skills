@@ -333,6 +333,21 @@ CR=$'\r'
 not_code crlf-heredoc "in a heredoc with CRLF line ends (with an apostrophe)" "\$text = <<<TXT$CR
 Don't call $OLD_SHORT$CR
 TXT;$CR"
+# The code of a {$...} in a string is read as PHP reads it, so a string nested in it ends where PHP ends it.
+not_code nested-quote "in a comment after a string nested in {\$...}" "\$s = \"v: {\$o->get(\"don't\")}\";
+// Don't: $OLD"
+# nested NAME DESCRIPTION TEXT: the real call comes after TEXT, whose apostrophe opens no string.
+nested() {
+	main "$W/nested-$1" "$3
+$REAL"
+	run --plugin-dir "$W/nested-$1" --out "$W/out/nested-$1.php"
+	status "the call after $2 is read" 0
+	contains "the call after $2 gives the product ID" "$W/out/nested-$1.php" "'product_id'            => 7,"
+}
+nested curly "a string nested in {\$...}" "\$s = \"v: {\$a[\"it's\"]}\";"
+nested dollar "a string nested in \${...}" "\$s = \"v: \${a[\"it's\"]}\";"
+nested depth "a string after braces nested in {\$...}" "\$s = \"v: {\$o->{'a'}[\"it's\"]}\";"
+nested single "a {\$ in a single-quoted string" "\$s = '{\$a';"
 
 main "$W/attribute" "#[Fixture] function fixture_license() { $REAL }"
 run --plugin-dir "$W/attribute" --out "$W/out/attribute.php"

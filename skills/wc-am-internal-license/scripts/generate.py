@@ -115,11 +115,35 @@ def comment_end(source, i):
 
 
 def string_end(source, i):
-    """Return the index just after the quoted string starting at i (the end of the source if it is not closed)."""
+    """Return the index just after the quoted string starting at i (the end of the source if it is not closed). In a
+    double-quoted or backtick string, a `{$...}` or `${...}` is code, so a string nested in it ends where PHP ends it:
+    the quote in `"{$a["it's"]}"` does not open a string after it."""
     quote, j = source[i], i + 1
     while j < len(source) and source[j] != quote:
-        j += 2 if source[j] == "\\" else 1
+        if source[j] == "\\":
+            j += 2
+        elif quote != "'" and source.startswith(("{$", "${"), j):
+            j = interpolation_end(source, j + 2)
+        else:
+            j += 1
     return min(j + 1, len(source))
+
+
+def interpolation_end(source, j):
+    """Return the index just after the `}` that closes a `{$` or `${` read up to j (the end of the source if none)."""
+    depth = 1
+    while j < len(source):
+        if source[j] in ("'", '"', "`"):
+            j = string_end(source, j)
+            continue
+        if source[j] == "{":
+            depth += 1
+        elif source[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return len(source)
 
 
 def heredoc_end(source, i):
@@ -134,9 +158,8 @@ def heredoc_end(source, i):
 
 def code_only(source):
     """Return the source with everything but PHP code blanked (same length, newlines kept): inline HTML, comments,
-    strings and heredocs. A string nested in a `{$...}` of a double-quoted string stays as code (its quotes pair up,
-    so the code after it is read right); against PHP's tokenizer on WooCommerce and three plugins, that was the only
-    difference."""
+    strings and heredocs. The code of a `{$...}` in a double-quoted string is blanked with the string (PHP reads it as
+    code, but no plugin creates its client there)."""
     out = list(source)
 
     def blank(start, end):
