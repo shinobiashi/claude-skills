@@ -366,6 +366,28 @@ main "$W/interp-arg" "new WC_AM_Client_2_12_2( __FILE__, 7, null, \"{\$v /* it's
 run --plugin-dir "$W/interp-arg" --out "$W/out/interp-arg.php"
 status "a comment in a {\$...} of an argument: the call is read" 0
 contains "a comment in a {\$...} of an argument: the API URL is the call's" "$W/out/interp-arg.php" "'api_url'               => 'https://shop.example.com/',"
+# A // or # comment in a {$...} ends at the line end: a quote or a brace in it is not read.
+not_code interp-line-comment "in a comment after a // comment in {\$...}" "\$s = \"{\$a // it's
+}\";
+// Don't use } or \" here: $OLD"
+not_code interp-hash-comment "in a comment after a # comment in {\$...}" "\$s = \"{\$a # it's
+}\";
+// Don't use } or \" here: $OLD"
+# A PHP name may hold any non-ASCII character, so a heredoc label may too, and its closing line ends only before a
+# character that cannot be in a name.
+not_code nonascii-label "in a heredoc with a non-ASCII label" "\$text = <<<É
+Don't call $OLD_SHORT
+É;"
+not_code nonascii-label-interp "in a comment after a heredoc with a non-ASCII label in {\$...}" "\$s = \"{\$a[<<<É
+it's
+É
+]}\";
+// Don't use } or \" here: $OLD"
+not_code label-then-nonascii "in a comment after a heredoc line that starts with its label and a non-ASCII character" "\$s = \"{\$a[<<<EOT
+EOT。it's
+EOT
+]}\";
+// Don't use } or \" here: $OLD"
 
 main "$W/attribute" "#[Fixture] function fixture_license() { $REAL }"
 run --plugin-dir "$W/attribute" --out "$W/out/attribute.php"

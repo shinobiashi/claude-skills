@@ -100,7 +100,9 @@ OPEN_TAG = re.compile(r"<\?(?:php(?=\s|\Z)|=|(?=\s))", re.I)
 # comment.
 CODE_TOKEN = re.compile(r"\?>|//|/\*|#(?!\[)|['\"`]|<<<")
 LINE_COMMENT_END = re.compile(r"\n|\?>")
-HEREDOC_START = re.compile(r"<<<[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1\r?\n")
+# A PHP name (a heredoc label) may hold any byte from 0x80, so any non-ASCII character of a UTF-8 file.
+NAME_START = r"A-Za-z_\x80-\U0010ffff"
+HEREDOC_START = re.compile(r"<<<[ \t]*(['\"]?)([" + NAME_START + r"][0-9" + NAME_START + r"]*)\1\r?\n")
 
 
 def comment_end(source, i):
@@ -158,7 +160,8 @@ def heredoc_end(source, i):
     if not start:
         return None
     # The closing identifier may be indented (PHP 7.3) and ends before a character that cannot be in a name.
-    close = re.compile(r"^[ \t]*" + start.group(2) + r"\b", re.M).search(source, start.end())
+    closing = re.compile(r"^[ \t]*" + re.escape(start.group(2)) + r"(?![0-9" + NAME_START + r"])", re.M)
+    close = closing.search(source, start.end())
     return close.end() if close else len(source)
 
 
