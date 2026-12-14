@@ -14,7 +14,9 @@ ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 # run ARGS...: the output in $OUT, the exit status in $RC.
 run() { OUT="$(python3 -I "$SCRIPT" "$@" 2>&1)"; RC=$?; }
-has() { if printf '%s\n' "$OUT" | grep -qF -- "$2"; then ok "$1"; else bad "$1 (no line: $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
+# A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
+# writer with SIGPIPE, and a match reads as none (a check for an absent line would pass).
+has() { if grep -qF -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (no line: $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
 status() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (exit $RC, expected $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
 contains() { if grep -qF -- "$3" "$2"; then ok "$1"; else bad "$1 (not in $2: $3)"; fi }
 lacks() { if grep -qF -- "$3" "$2"; then bad "$1 (found in $2: $3)"; else ok "$1"; fi }
@@ -255,7 +257,7 @@ P="$W/null-parent"
 plugin "$P" null-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'No parent', 'null-parent' );"
 run --plugin-dir "$P" --product-id 501 --out "$W/out/np.php"
 status "a null parent ID writes the file" 0
-if printf '%s\n' "$OUT" | grep -qF "parent product ID"; then bad "a null parent ID is not mentioned"; else ok "a null parent ID is not mentioned"; fi
+if grep -qF "parent product ID" <<<"$OUT"; then bad "a null parent ID is not mentioned"; else ok "a null parent ID is not mentioned"; fi
 
 P="$W/literal-both"
 plugin "$P" literal-both.php "new WC_AM_Client_2_12_2( __FILE__, 190, 188, '1.0.0', 'plugin', 'https://shop.example.com/', 'Literal', 'literal-both' );"
