@@ -354,6 +354,9 @@ nested curly "a string nested in {\$...}" "\$s = \"v: {\$a[\"it's\"]}\";"
 nested dollar "a string nested in \${...}" "\$s = \"v: \${a[\"it's\"]}\";"
 nested depth "a string after braces nested in {\$...}" "\$s = \"v: {\$o->{'a'}[\"it's\"]}\";"
 nested brace "a brace in a string nested in {\$...}" "\$s = \"v: {\$a[\"}\"]}\";"
+nested heredoc "a heredoc nested in {\$...}" "\$s = \"v: {\$a[<<<EOT
+it's
+EOT]}\";"
 nested single "a {\$ in a single-quoted string" "\$s = '{\$a';"
 # Comments in a {$...} are code's: a quote or a brace in one is not read.
 not_code interp-comment "in a comment after a comment in {\$...}" "\$s = \"{\$a /* it's */}\";

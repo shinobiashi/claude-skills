@@ -498,7 +498,7 @@
   親 ID が読めないときの「pass the variation ID」は、商品 ID が `null` の製品にだけ出す（商品 ID がリテラルの製品は渡せる値が無い）。
   親 ID のエラーと SKILL.md の API Manager の文言を「No licensing resources exist」にそろえた（3.6.0〜3.9.1 のソースで確認。「No API resources exist」は 2.x の文言）。
   SKILL.md の PHPCS の除外を `/tools/mu-plugins/[^/]+-internal-license\.php$` にした（PHPCS は sniff ごとの除外を絶対パスに当て、`type="relative"` も効かないので、clone 先そのものが `tools/mu-plugins` だと `[^/]+\.php$` は本体のファイルまで外した。PHPCS 3.13.5 で実測）。
-  生成物は変わらない（テンプレートの版は 1.2.2 のまま）。`test-generate.sh` は 194 件（Python 3.9 でも通る）
+  生成物は変わらない（テンプレートの版は 1.2.2 のまま）。`test-generate.sh` は 196 件（Python 3.9 でも通る）
 - `install.sh`: 名前をいくつ渡しても最後の 1 本しか配置しなかったのを直し、渡した名前をすべて配置する（issue #54。PR #51 の post-merge で 11 本を 1 回で渡し、10 本が何も言わずに飛ばされ exit 0 だった）。同じ名前は 1 回だけ、渡した順に配置する。
   `skills/` の直下に無い名前（打ち間違い）は `[skip]` で exit 0 にせず、何も配置・比較する前に、該当する名前をすべて出して exit 1 で止まる。
   空・`.`・`..`・`/` を含む名前も同じく断る（末尾の `/` は 1 つだけ外して読む。シェルの補完の `dev-cycle/` は今までどおり通る）（旧版の `[ -d skills/<名前> ]` だけの検査では `..` が通り、`rsync --delete` が `~/.claude` をリポジトリの中身で上書きする。`.` と `/` は `~/.claude/skills/` 全体への `--delete` になり、リポジトリに無いスキルを消す。どれも旧版をテストの一時ディレクトリで動かして確かめた。空の名前は旧版では全スキルの配置になっていた）。`-` で始まる知らない引数（`--chek` など）も名前として扱わず exit 1。
