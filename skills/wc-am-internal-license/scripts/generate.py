@@ -226,6 +226,24 @@ def map_args(raw, where):
     return call
 
 
+OCTAL = re.compile(r"0[0-7]+")
+
+
+def php_int(arg):
+    """Return the value PHP gives an unquoted decimal or octal integer literal, or None. A leading 0 makes the literal
+    octal (0274 is 188; 0188 does not parse); hexadecimal, binary and literals with _ are left unread."""
+    if re.fullmatch(r"0|[1-9][0-9]*", arg):
+        return int(arg)
+    if OCTAL.fullmatch(arg):
+        return int(arg, 8)
+    return None
+
+
+def octal_note(raw):
+    """Say how an octal literal was read, for the summary and the errors."""
+    return f" (written {raw}, an octal literal in PHP)" if OCTAL.fullmatch(raw) else ""
+
+
 def php_string(arg):
     """Return the value of a plain single- or double-quoted PHP string literal, or None."""
     if arg is None:
@@ -268,15 +286,19 @@ def build(opts):
     if php_string(call.get("plugin_or_theme")) != "plugin":
         raise InputError(f"{client_class} in {path} is not created for a plugin; themes are not supported")
 
-    # The client takes any numeric parent ID (is_numeric() then absint()), so a quoted number counts too. A parent
-    # ID that is not a number here (a constant, an expression) cannot be checked; the summary says so.
+    # The client takes any numeric parent ID (is_numeric() then absint()), so a quoted number counts too, read in
+    # decimal ('0274' is 274); an unquoted one is read as PHP reads the literal (0274 is octal, 188). A parent ID
+    # that is not a number here (a constant, an expression) cannot be checked; the summary says so.
     raw_parent = (call.get("product_parent_id") or "").strip()
-    parent_match = re.fullmatch(r"(['\"]?)(\d+)\1", raw_parent)
-    parent_id = (int(parent_match.group(2)) or None) if parent_match else None
-    parent_unread = parent_match is None and raw_parent.lower() not in ("", "null", "''", '""')
+    quoted_parent = re.fullmatch(r"(['\"])(\d+)\1", raw_parent)
+    parent_value = int(quoted_parent.group(2)) if quoted_parent else php_int(raw_parent)
+    parent_id = parent_value or None
+    parent_unread = parent_value is None and raw_parent.lower() not in ("", "null", "''", '""')
 
+    # The client takes no product ID when it is empty() (null, '', 0 or 00) and names its options after the folder.
     raw_id = (call.get("product_id") or "").strip()
-    if raw_id.lower() == "null" or raw_id in ("''", '""', "0", ""):
+    id_value = php_int(raw_id)
+    if raw_id.lower() == "null" or raw_id in ("''", '""', "") or id_value == 0:
         client_has_product_id = False
         # Without a product ID the client names its options after the folder of the file it is given, which is
         # the plugin folder only for __FILE__ of the main file.
@@ -295,17 +317,21 @@ def build(opts):
         # so the parent ID never finds the license: "No API resources exist" (jp4wc-pro on shop.okatora.co.jp).
         if parent_id is not None and parent_id == product_id and not opts.allow_parent_id:
             raise InputError(
-                f"--product-id {product_id} is the parent product ID the plugin passes to the client. For a variable "
+                f"--product-id {product_id} is the parent product ID the plugin passes to the client"
+                f"{octal_note(raw_parent)}. For a variable "
                 "product the API Manager keeps each license under the variation that was bought and matches the "
                 "product ID exactly, so the parent ID is refused with \"No API resources exist\". Pass the variation ID "
                 "of the internal order (the ID a customer enters on the client's settings page), or --allow-parent-id "
                 "when the product has since become a simple product whose ID is the parent ID"
             )
-    elif re.fullmatch(r"\d+", raw_id):
+    elif id_value is not None:
         client_has_product_id = True
-        product_id = int(raw_id)
+        product_id = id_value
         if opts.product_id is not None and opts.product_id != product_id:
-            raise InputError(f"--product-id {opts.product_id} differs from the ID the plugin passes to the client ({product_id})")
+            raise InputError(
+                f"--product-id {opts.product_id} differs from the ID the plugin passes to the client ({product_id})"
+                + octal_note(raw_id)
+            )
     else:
         raise InputError(f"unsupported product ID argument {raw_id!r} (only null or an integer literal)")
     if product_id <= 0:
@@ -356,7 +382,8 @@ def build(opts):
         f"client       : {client_class} in {os.path.relpath(path, plugin_dir)}",
         f"plugin file  : {plugin_file}",
         f"product ID   : {product_id} ({'passed to the client' if client_has_product_id else 'supplied through wc_am_product_id_* because the plugin passes null'})"
-        + (f"; the client's parent product ID is {parent_id}" if parent_id else "")
+        + (octal_note(raw_id) if client_has_product_id else "")
+        + (f"; the client's parent product ID is {parent_id}{octal_note(raw_parent)}" if parent_id else "")
         + (
             f"; the client's parent product ID is {raw_parent}, not read (for a variable product, pass the variation ID)"
             if parent_unread

@@ -372,6 +372,47 @@ run --plugin-dir "$P" --product-id 501 --out "$W/out/cc.php"
 status "a class constant (::) is not a named argument" 0
 has "the summary says the class constant was not read" "the client's parent product ID is License::PARENT_ID, not read"
 
+# Integer literals are read as PHP reads them: a leading 0 makes one octal (issue #14) -------------
+
+P="$W/octal-parent"
+plugin "$P" octal-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, 0274, '1.0.0', 'plugin', 'https://shop.example.com/', 'Octal', 'octal-parent' );"
+run --plugin-dir "$P" --product-id 188 --out "$W/out/op.php"
+status "an octal parent ID (0274 is 188 in PHP) is refused as --product-id 188" 2
+has "the error says the parent ID is octal" "--product-id 188 is the parent product ID the plugin passes to the client (written 0274, an octal literal in PHP)."
+run --plugin-dir "$P" --product-id 274 --out "$W/out/op.php"
+status "the octal parent ID's digits read in decimal are not the parent ID" 0
+has "the summary names the octal parent ID's value" "the client's parent product ID is 188 (written 0274, an octal literal in PHP)"
+
+P="$W/bad-octal-parent"
+plugin "$P" bad-octal-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, 0188, '1.0.0', 'plugin', 'https://shop.example.com/', 'Octal', 'bad-octal-parent' );"
+run --plugin-dir "$P" --product-id 188 --out "$W/out/bop.php"
+status "0188 (no PHP integer: 8 is not an octal digit) is not taken for 188" 0
+has "the summary says 0188 was not read" "the client's parent product ID is 0188, not read"
+
+P="$W/quoted-zero-parent"
+plugin "$P" quoted-zero-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, '0188', '1.0.0', 'plugin', 'https://shop.example.com/', 'Quoted', 'quoted-zero-parent' );"
+run --plugin-dir "$P" --product-id 188 --out "$W/out/qzp.php"
+status "a quoted parent ID with a leading 0 is read in decimal (absint) and refused" 2
+
+P="$W/octal-id"
+plugin "$P" octal-id.php "new WC_AM_Client_2_12_2( __FILE__, 0177, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'Octal', 'octal-id' );"
+run --plugin-dir "$P" --out "$W/out/oi.php"
+status "an octal product ID is written" 0
+contains "an octal product ID is the value PHP gives it (0177 is 127)" "$W/out/oi.php" "'product_id'            => 127,"
+has "the summary says the product ID is octal" "product ID   : 127 (passed to the client) (written 0177, an octal literal in PHP)"
+run --plugin-dir "$P" --product-id 177 --out "$W/out/oi.php"
+status "--product-id with the octal product ID's digits is refused" 2
+has "the error names the value and the literal" "differs from the ID the plugin passes to the client (127) (written 0177, an octal literal in PHP)"
+
+P="$W/zero-zero-id"
+plugin "$P" zero-zero-id.php "new WC_AM_Client_2_12_2( __FILE__, 00, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'Zero', 'zero-zero-id' );"
+run --plugin-dir "$P" --out "$W/out/zz.php"
+status "a product ID of 00 (0, empty() for the client) asks for --product-id" 2
+has "the error for 00 asks for --product-id" "pass --product-id"
+run --plugin-dir "$P" --product-id 5 --out "$W/out/zz.php"
+status "a product ID of 00 with --product-id is written" 0
+contains "a product ID of 00: the client gets no product ID" "$W/out/zz.php" "'client_has_product_id' => false,"
+
 echo
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]
