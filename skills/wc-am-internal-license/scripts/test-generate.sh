@@ -312,22 +312,42 @@ not_code docblock "in a docblock" "/**
  */"
 not_code double "in a double-quoted string" "\$help = \"Example: $OLD\";"
 not_code single "in a single-quoted string" "\$help = 'Example: new WC_AM_Client_2_12_2( __FILE__, 999 )';"
-not_code html "in inline HTML (with an apostrophe)" "?>
-<p>Don't forget: $OLD</p>
+# In these, an apostrophe read as code would open a string that hides the real call; no // in them resets the line.
+OLD_SHORT="new WC_AM_Client_2_12_2( __FILE__, 999 )"
+not_code html "in inline HTML (with a ? and an apostrophe)" "?>
+<p>Ready? Don't forget: $OLD_SHORT</p>
 <?php"
-not_code heredoc "in a heredoc (with an apostrophe)" "\$text = <<<TXT
-Don't call $OLD
+not_code comment-close "in inline HTML after a // comment closed by ?>" "// leave PHP here ?>
+<p>Don't forget: $OLD_SHORT</p>
+<?php"
+not_code heredoc "in a heredoc (with an apostrophe and a line that starts with its name)" "\$text = <<<TXT
+TXTS do not end it. Don't call $OLD_SHORT
 TXT;"
-not_code nowdoc "in a nowdoc (with an apostrophe)" "\$text = <<<'TXT'
-	Don't call $OLD
+not_code nowdoc "in a nowdoc (with an apostrophe and an indented end)" "\$text = <<<'TXT'
+	Don't call $OLD_SHORT
 	TXT;"
 not_code renew "after another word (renew)" "re$OLD"
 not_code other-namespace "of a class in another namespace" "\$x = new Foo\\${OLD#new }"
+not_code backtick "in a backtick string (with an apostrophe)" "\$out = \`echo Don't $OLD_SHORT\`;"
+CR=$'\r'
+not_code crlf-heredoc "in a heredoc with CRLF line ends (with an apostrophe)" "\$text = <<<TXT$CR
+Don't call $OLD_SHORT$CR
+TXT;$CR"
 
 main "$W/attribute" "#[Fixture] function fixture_license() { $REAL }"
 run --plugin-dir "$W/attribute" --out "$W/out/attribute.php"
 status "#[ starts an attribute, not a comment: the call after it on the line is read" 0
 contains "the call after an attribute gives the product ID" "$W/out/attribute.php" "'product_id'            => 7,"
+
+# The call is the last line, so a #[ read as a comment would take its closing parenthesis.
+main "$W/attribute-arg" "new WC_AM_Client_2_12_2( __FILE__, 7, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'Attr', 'attr', array(), #[Fixture] fn () => false );"
+run --plugin-dir "$W/attribute-arg" --out "$W/out/attribute-arg.php"
+status "#[ in the arguments starts an attribute, not a comment" 0
+
+mkdir -p "$W/upper-tag"
+printf '<?PHP\n/**\n * Plugin Name: Fixture\n */\n\n%s\n' "$REAL" >"$W/upper-tag/upper-tag.php"
+run --plugin-dir "$W/upper-tag" --out "$W/out/upper-tag.php"
+status "an upper-case <?PHP opens PHP code" 0
 
 main "$W/only-commented" "// $OLD"
 run --plugin-dir "$W/only-commented" --product-id 1 --out "$W/out/only-commented.php"
@@ -420,6 +440,7 @@ status "a product ID of 00 (0, empty() for the client) asks for --product-id" 2
 has "the error for 00 asks for --product-id" "pass --product-id"
 run --plugin-dir "$P" --product-id 5 --out "$W/out/zz.php"
 status "a product ID of 00 with --product-id is written" 0
+if grep -qF "written 00" <<<"$OUT"; then bad "the summary does not call the 00 that is not passed octal"; else ok "the summary does not call the 00 that is not passed octal"; fi
 contains "a product ID of 00: the client gets no product ID" "$W/out/zz.php" "'client_has_product_id' => false,"
 
 echo
