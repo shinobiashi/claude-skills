@@ -54,7 +54,7 @@ done
 echo "Shipping: flat rate zone…"
 # Zone id 0 ("Locations not covered by your other zones") always exists, so
 # checking for *any* zone would never create ours — look for it by name.
-if ! wp wc shipping_zone list --user=1 --format=json 2>/dev/null | grep -q '"name":"Everywhere"'; then
+if ! LC_ALL=C grep -q '"name":"Everywhere"' <<<"$(wp wc shipping_zone list --user=1 --format=json 2>/dev/null)"; then
 	ZONE_ID="$(wp wc shipping_zone create --name='Everywhere' --user=1 --porcelain)"
 	wp wc shipping_zone_method create "$ZONE_ID" --method_id=flat_rate --enabled=true --user=1 >/dev/null
 	# "wc shipping_zone_location" only has a "list" subcommand (no "create"),
