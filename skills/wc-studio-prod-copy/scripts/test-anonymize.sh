@@ -12,7 +12,9 @@ PASS=0
 FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
-has() { if printf '%s\n' "$OUT" | grep -qF -- "$2"; then ok "$1"; else bad "$1 (no line: $2)"; fi }
+# A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
+# writer with SIGPIPE, and a match reads as none (a check for an absent line would pass).
+has() { if grep -qF -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (no line: $2)"; fi }
 
 mkdir -p "$W/uploads"
 cat >"$W/config.json" <<'JSON'
@@ -110,7 +112,7 @@ for k in $(seq 1 "${TOTAL:-0}"); do
 	tail_sql="$(printf '%s\n' "$OUT" | sed -n 's/^SQL //p' | tail -1)"
 	committed="$(printf '%s\n' "$OUT" | grep -c '^SQL COMMIT$')"
 	failed_commit="$(printf '%s\n' "$OUT" | grep -c "^FAILED-WRITE $k$")"
-	if [ "$RC" -eq 0 ] || [ "$tail_sql" != "ROLLBACK" ] || printf '%s\n' "$OUT" | grep -q '^SUCCESS' || ! printf '%s\n' "$OUT" | grep -q '^ERROR Database error' || { [ "$committed" -gt 0 ] && [ "$k" -ne "$TOTAL" ]; } || [ "$failed_commit" -ne 1 ]; then
+	if [ "$RC" -eq 0 ] || [ "$tail_sql" != "ROLLBACK" ] || grep -q '^SUCCESS' <<<"$OUT" || ! grep -q '^ERROR Database error' <<<"$OUT" || { [ "$committed" -gt 0 ] && [ "$k" -ne "$TOTAL" ]; } || [ "$failed_commit" -ne 1 ]; then
 		missed="$missed $k"
 	fi
 done
@@ -129,7 +131,7 @@ run 0 0
 if [ "$RC" -ne 0 ]; then ok "a file that cannot be deleted fails the run"; else bad "a file that cannot be deleted fails the run (exit 0)"; fi
 has "and names it" "wpo_wcpdf_x/attachments/locked/receipt-7.pdf"
 has "and says the database is done" "The database is anonymized, but 1 generated file(s)"
-if printf '%s\n' "$OUT" | grep -q '^SUCCESS'; then bad "and does not say Done"; else ok "and does not say Done"; fi
+if grep -q '^SUCCESS' <<<"$OUT"; then bad "and does not say Done"; else ok "and does not say Done"; fi
 if [ -e "$W/uploads/wc-logs/fatal-errors.log" ]; then bad "the files that can be deleted still are"; else ok "the files that can be deleted still are"; fi
 chmod 755 "$W/uploads/wpo_wcpdf_x/attachments/locked"
 
