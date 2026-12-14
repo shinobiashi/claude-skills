@@ -18,7 +18,9 @@ ok()    { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad()   { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; [ -z "${OUT:-}" ] || printf '%s\n' "$OUT" | sed 's/^/         | /' | head -20; }
 check() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi; }
 run()   { OUT="$(python3 "$SCRIPT" "$@" 2>&1)"; RC=$?; }
-has()   { printf '%s\n' "$OUT" | grep -qF -- "$1"; }
+# A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
+# writer with SIGPIPE, and a match reads as none (a check for an absent line would pass).
+has()   { grep -qF -- "$1" <<<"$OUT"; }
 sums()  { cat lang/dom.pot lang/dom-ja.po lang/dom-ja.mo 2>/dev/null | cksum; }
 line_of() { grep -nF -- "$1" "$2" | head -1 | cut -d: -f1; }
 # The entry (blank-line separated block) of a .po/.pot that contains $1.
@@ -170,7 +172,7 @@ E="$(entry 'msgid "Gamma %s"' lang/dom.pot)"
 check ".pot entry: reference, flag, empty msgstr" $([ "$E" = "$(printf '#: inc/class-a.php:7\n#, php-format\nmsgid "Gamma %%s"\nmsgstr ""')" ]; echo $?)
 check ".pot: inserted after Alpha (line 3), before Omega (line 40)" $(a=$(line_of '"Alpha"' lang/dom.pot); g=$(line_of '"Gamma %s"' lang/dom.pot); o=$(line_of '"Omega"' lang/dom.pot); [ "$a" -lt "$g" ] && [ "$g" -lt "$o" ]; echo $?)
 check ".po: inserted after Alpha, before Omega" $(a=$(line_of '"Alpha"' lang/dom-ja.po); g=$(line_of '"Gamma %s"' lang/dom-ja.po); o=$(line_of '"Omega"' lang/dom-ja.po); [ "$a" -lt "$g" ] && [ "$g" -lt "$o" ]; echo $?)
-check ".po entry has the translation" $(entry 'msgid "Gamma %s"' lang/dom-ja.po | grep -qx 'msgstr "ガンマ %s"'; echo $?)
+check ".po entry has the translation" $(grep -qx 'msgstr "ガンマ %s"' <<<"$(entry 'msgid "Gamma %s"' lang/dom-ja.po)"; echo $?)
 check ".mo returns the translation" $([ "$(mo_get 'Gamma %s')" = 'ガンマ %s' ]; echo $?)
 check ".mo still returns the old ones" $([ "$(mo_get 'Alpha')" = 'アルファ' ] && [ "$(mo_get 'Omega')" = 'オメガ' ]; echo $?)
 check "reports the .mo differs by exactly the new entry" $(has 'differs from the old one by exactly the new entry'; echo $?)
@@ -276,9 +278,9 @@ LONG='Zeta is a long sentence that is clearly longer than the seventy-nine colum
 run --msgid "$LONG" "${POT[@]}" "${PO[@]}" --msgstr 'ゼータはとても長い文で、gettext が折り返す 79 桁よりも明らかに長くなっています。'
 check "exit 0" $([ "$RC" -eq 0 ]; echo $?)
 check ".pot (WP-CLI): one line" $(grep -qxF "msgid \"$LONG\"" lang/dom.pot; echo $?)
-check ".po (Poedit): wrapped" $(entry 'Zeta is a long' lang/dom-ja.po | grep -qx 'msgid ""'; echo $?)
+check ".po (Poedit): wrapped" $(grep -qx 'msgid ""' <<<"$(entry 'Zeta is a long' lang/dom-ja.po)"; echo $?)
 check ".po: msgcat would not rewrap it" $(printf 'msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=UTF-8\\n"\n\n%s\n' "$(entry 'Zeta is a long' lang/dom-ja.po)" > "$W/e.po"; msgcat --width=79 -o "$W/e2.po" "$W/e.po"; [ "$(entry 'Zeta is a long' "$W/e.po")" = "$(entry 'Zeta is a long' "$W/e2.po")" ]; echo $?)
-check "a .pot multi-line string (split at \\n) is not taken as wrapping" $(! entry 'Zeta is a long' lang/dom.pot | grep -qx 'msgid ""'; echo $?)
+check "a .pot multi-line string (split at \\n) is not taken as wrapping" $(! grep -qx 'msgid ""' <<<"$(entry 'Zeta is a long' lang/dom.pot)"; echo $?)
 
 # ---- 12. plural and context --------------------------------------------------
 echo "12. _n() and _x()"
@@ -287,10 +289,10 @@ run --msgid 'One item' --msgid-plural '%d items' "${POT[@]}" "${PO[@]}" --msgstr
 check "plural with the wrong number of forms: exit 2" $([ "$RC" -eq 2 ] && has 'nplurals=1; give --msgstr 1 times'; echo $?)
 run --msgid 'One item' --msgid-plural '%d items' "${POT[@]}" "${PO[@]}" --msgstr '%d 個'
 check "plural: exit 0" $([ "$RC" -eq 0 ]; echo $?)
-check "plural .pot: msgid_plural and two empty forms" $(E="$(entry '"One item"' lang/dom.pot)"; printf '%s\n' "$E" | grep -qx 'msgid_plural "%d items"' && printf '%s\n' "$E" | grep -qx 'msgstr\[1\] ""' && printf '%s\n' "$E" | grep -qx '#, php-format'; echo $?)
+check "plural .pot: msgid_plural and two empty forms" $(E="$(entry '"One item"' lang/dom.pot)"; grep -qx 'msgid_plural "%d items"' <<<"$E" && grep -qx 'msgstr\[1\] ""' <<<"$E" && grep -qx '#, php-format' <<<"$E"; echo $?)
 check "plural .mo returns it" $([ "$(mo_get 'One item' '' '%d items' 3)" = '%d 個' ]; echo $?)
 run --msgid 'Post' --context 'noun' "${POT[@]}" "${PO[@]}" --msgstr '投稿'
-check "context: exit 0, msgctxt written" $([ "$RC" -eq 0 ] && entry '"Post"' lang/dom.pot | grep -qx 'msgctxt "noun"'; echo $?)
+check "context: exit 0, msgctxt written" $([ "$RC" -eq 0 ] && grep -qx 'msgctxt "noun"' <<<"$(entry '"Post"' lang/dom.pot)"; echo $?)
 check "context .mo returns it" $([ "$(mo_get 'Post' 'noun')" = '投稿' ]; echo $?)
 run --msgid 'Post' --context 'verb' "${POT[@]}" "${PO[@]}" --msgstr '投稿する' --ref inc/class-a.php:18
 check "the same msgid in another context is a new entry" $([ "$RC" -eq 0 ] && [ "$(grep -c '^msgid "Post"' lang/dom-ja.po)" -eq 2 ]; echo $?)

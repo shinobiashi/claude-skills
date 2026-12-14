@@ -19,7 +19,9 @@ ok()    { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad()   { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; [ -z "${OUT:-}" ] || printf '%s\n' "$OUT" | sed 's/^/         | /' | head -20; }
 check() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi; }
 run()   { OUT="$(python3 "$SCRIPT" "$@" 2>&1)"; RC=$?; }
-has()   { printf '%s\n' "$OUT" | grep -qF -- "$1"; }
+# A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
+# writer with SIGPIPE, and a match reads as none (a check for an absent line would pass).
+has()   { grep -qF -- "$1" <<<"$OUT"; }
 sums()  { cat lang/*.pot lang/*.po lang/*.mo 2>/dev/null | cksum; }
 keep()  { mkdir -p "$W/old" && cp lang/* "$W/old/"; }
 # The new file is the old one minus one contiguous run of lines.
@@ -27,7 +29,7 @@ only_deleted() {
 	local d
 	d="$(diff "$W/old/$1" "lang/$1")"
 	[ -n "$d" ] && [ "$(printf '%s\n' "$d" | grep -cvE '^< ')" -eq 1 ] &&
-		printf '%s\n' "$d" | head -1 | grep -qE '^[0-9]+(,[0-9]+)?d[0-9]+$'
+		grep -qE '^[0-9]+(,[0-9]+)?d[0-9]+$' <<<"$(head -1 <<<"$d")"
 }
 single_blanks() { ! awk 'NR > 1 && prev ~ /^\r?$/ && $0 ~ /^\r?$/ {f = 1} {prev = $0} END {exit !f}' "$@"; }
 # Keys of a compiled .mo, one per line (context EOT shown as "|").
@@ -39,7 +41,7 @@ for k in sorted(str(k) for k in t._catalog):
     print(k.replace("\x04", "|"))
 EOF
 }
-mo_has() { mo_keys "$1" | grep -qxF -- "$2"; }
+mo_has() { grep -qxF -- "$2" <<<"$(mo_keys "$1")"; }
 
 # ---- fixtures ------------------------------------------------------------
 fixtures() {
@@ -361,7 +363,7 @@ check "the context entries stay" $(grep -qx 'msgctxt "verb"' lang/dom-ja.po && g
 echo "6. a plural, a fuzzy and an untranslated entry"
 fixtures
 run --msgid 'One item' "${POT[@]}" "${PO[@]}"
-check "plural: exit 0, gone from the .mo" $([ "$RC" -eq 0 ] && ! grep -qF 'msgid "One item"' lang/dom.pot && ! mo_keys lang/dom-ja.mo | grep -qF 'One item'; echo $?)
+check "plural: exit 0, gone from the .mo" $([ "$RC" -eq 0 ] && ! grep -qF 'msgid "One item"' lang/dom.pot && ! grep -qF 'One item' <<<"$(mo_keys lang/dom-ja.mo)"; echo $?)
 check "plural: the msgid_plural line went too" $(! grep -qF '"%d items"' lang/dom.pot lang/dom-ja.po; echo $?)
 fixtures
 M="$(mo_keys lang/dom-ja.mo)"

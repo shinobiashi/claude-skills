@@ -17,9 +17,11 @@ ok()   { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad()  { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; [ -z "${OUT:-}" ] || printf '%s\n' "$OUT" | sed 's/^/         | /' | head -25; }
 check() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi; }
 run()   { OUT="$("$CAPTURE" "$@" 2>&1)"; RC=$?; }
-has()   { printf '%s\n' "$OUT" | grep -qE -- "$1"; }
+# A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
+# writer with SIGPIPE, and a match reads as none (a check for an absent line would pass).
+has()   { grep -qE -- "$1" <<<"$OUT"; }
 calls() { cat "$W/calls.log" 2>/dev/null; }
-called() { calls | grep -qE -- "$1"; }
+called() { grep -qE -- "$1" <<<"$(calls)"; }
 # line number of the first call matching $1 (0 when none)
 at()    { calls | grep -nE -- "$1" | head -1 | cut -d: -f1 | grep . || echo 0; }
 

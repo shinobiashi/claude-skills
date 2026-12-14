@@ -12,14 +12,16 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 expect_exit() { if [ "$2" -eq "$3" ]; then ok "$1"; else bad "$1 (exit $2, want $3)"; fi }
-expect_has() { if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1"; else bad "$1 (missing: $3)"; printf '%s\n' "$2" | sed 's/^/        /'; fi }
+# A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
+# writer with SIGPIPE, and a match reads as none (a check for an absent line would pass).
+expect_has() { if grep -qF -- "$3" <<<"$2"; then ok "$1"; else bad "$1 (missing: $3)"; printf '%s\n' "$2" | sed 's/^/        /'; fi }
 # expect_row <name> <output> <repo> <status> [substring of that row]: column widths vary with the longest repo key.
 expect_row() {
 	local line
 	line=$(printf '%s\n' "$2" | grep -E "^[0-9-]{2} +$3 +$4( |\$)")
-	if [ -n "$line" ] && { [ -z "${5:-}" ] || printf '%s' "$line" | grep -qF -- "$5"; }; then ok "$1"; else bad "$1 (no row: $3 $4 ${5:-})"; printf '%s\n' "$2" | sed 's/^/        /'; fi
+	if [ -n "$line" ] && { [ -z "${5:-}" ] || grep -qF -- "$5" <<<"$line"; }; then ok "$1"; else bad "$1 (no row: $3 $4 ${5:-})"; printf '%s\n' "$2" | sed 's/^/        /'; fi
 }
-expect_not() { if printf '%s' "$2" | grep -qF -- "$3"; then bad "$1 (unexpected: $3)"; else ok "$1"; fi }
+expect_not() { if grep -qF -- "$3" <<<"$2"; then bad "$1 (unexpected: $3)"; else ok "$1"; fi }
 
 ROOT="$W/dev"
 LEDGER="$W/ledger.json"
@@ -174,7 +176,7 @@ ps_run() { STUB_PS="$W/docker-ps.txt" STUB_ZETA="$ROOT/zeta" DEV_ENV_DOCKER="$W/
 ps_row() {
 	local line
 	line=$(printf '%s\n' "$2" | grep -E "^$3 +$4 +$5 +$6( |\$)")
-	if [ -n "$line" ] && { [ -z "${7:-}" ] || printf '%s' "$line" | grep -qF -- "$7"; }; then ok "$1"; else bad "$1 (no row: $3 $4 $5 $6 ${7:-})"; printf '%s\n' "$2" | sed 's/^/        /'; fi
+	if [ -n "$line" ] && { [ -z "${7:-}" ] || grep -qF -- "$7" <<<"$line"; }; then ok "$1"; else bad "$1 (no row: $3 $4 $5 $6 ${7:-})"; printf '%s\n' "$2" | sed 's/^/        /'; fi
 }
 out=$(ps_run); rc=$?
 expect_exit "ps: exits 0" $rc 0

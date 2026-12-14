@@ -15,7 +15,9 @@ run() {
 	OUT="$(python3 -I "$SCRIPT" "$@" 2>&1)"
 	RC=$?
 }
-has() { if printf '%s\n' "$OUT" | grep -qF -- "$2"; then ok "$1"; else bad "$1 (no line: $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
+# A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
+# writer with SIGPIPE, and a match reads as none (a check for an absent line would pass).
+has() { if grep -qF -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (no line: $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
 status() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (exit $RC, expected $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
 # file_has NAME FILE TEXT / file_hasnt: a fixed string in a file.
 file_has() { if grep -qF -- "$3" "$2"; then ok "$1"; else bad "$1 (not in $(basename "$2"): $3)"; fi }
@@ -125,7 +127,7 @@ has "missing order" "faq/no-order.md: front matter lacks order"
 has "type and folder differ" "faq/wrong-folder.md: type kb in the faq folder"
 has "no-break space" "faq/nbsp.md: contains a no-break space"
 has "a nested list is refused" "kb/nested.md: nested lists are not supported:   - Payments"
-if printf '%s\n' "$OUT" | grep -qF 'faq/same-slug.md'; then bad "a faq may share a slug with a kb article"; else ok "a faq may share a slug with a kb article"; fi
+if grep -qF 'faq/same-slug.md' <<<"$OUT"; then bad "a faq may share a slug with a kb article"; else ok "a faq may share a slug with a kb article"; fi
 
 run build "$P" "$W/never.json"
 status "build with problems exits 1" 1
