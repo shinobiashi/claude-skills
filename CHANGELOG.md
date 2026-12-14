@@ -491,6 +491,11 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- テスト（`dependabot-batch`・`dev-env`・`psi-measure`・`release-bump`・`saai-knowledge-sync`・`todo-progress`・`wc-am-internal-license`・`wc-studio-prod-copy`・`wp-i18n`・`wp-visual-diff`・`wporg-screenshots`）: 判定の `grep -q` に、出力をパイプではなく here-string で渡す（issue #49。18 ファイル）。
+  `set -o pipefail` の下で `printf '%s\n' "$OUT" | grep -q` と書くと、grep が最初の一致でパイプを閉じたとき書き手が SIGPIPE で死に、一致を不一致と読む（`has` は落ち、`hasnt` は出てはいけない行があっても通る）。
+  `has`・`hasnt`・`expect_has`・`expect_not` と、同じファイルの中の行内の判定（`$OUT`・`$E`・`$d`・`$line` を書き手にしたもの）、`calls`・`entry`・`mo_keys` を書き手にした判定（wporg-screenshots の `called`、wp-i18n の `mo_has` など）を直した。
+  bash 5.3（macOS）では、先頭の行に一致させると約 64 KB から壊れる（32 KB までは 200 回中 0 回、64 KB で 199 回）。今のスイートの判定が受け取る出力は最大 13 KB（否定の判定は最大 2.4 KB）なので、これまで取りこぼしは起きていなかった。出力が大きくなったときの備え。
+  `wp-org-release` の `grep -c … | grep -qx 1` と `jetpack-boost-css-check` の `tail -n 1 | grep -q` は、書き手が短い 1 行を 1 回で書き終えるので直さない
 - `jetpack-boost-css-check`: 描画と判定の残り（issue #13 の 10 件。PR #10 のレビューで直さなかった Low）。
   https のサイトは、WP-CLI の `--url` 無しでは描画せずに exit 2 にし、`--wp "wp --url=<home>"` を案内する（Boost は読み込まず、何も書かない）。
   `--url` が無いと WordPress は URL を http で作り、Boost の連結はスキームまで `site_url()` と同じ URL だけを取るので、`/wp-includes/` の相対 src のコア CSS（`wp-block-library` など）が連結から外れた（Studio で `--url` ありと比べて確認）。
