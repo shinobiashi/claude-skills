@@ -56,9 +56,13 @@ description: 「issue 作成 → ブランチ作成 → コミット → プッ�
 git clone https://github.com/shinobiashi/claude-skills.git ~/Dev/claude-skills
 cd ~/Dev/claude-skills
 bash install.sh              # 全スキルを ~/.claude/skills/ に配置（既存は上書き）
-bash install.sh wc-development   # 1 つだけ
+bash install.sh dev-cycle review-loop   # 名前を渡したものだけ（いくつでも）
 bash install.sh --check      # 配置済みコピーとの差分を検出（変更なし）
+bash install.sh --check dev-cycle       # 名前を渡したものだけを比べる
 ```
+
+`skills/` の下に無い名前（打ち間違い・`..` のようなパス）が 1 つでもあれば、何も配置・比較せずにその名前を出して exit 1 で止まる。
+`install.sh` を変えたら `bash test-install.sh` を流す（一時ディレクトリの中で動き、`~/.claude/skills/` には触れない）。
 
 更新後は Claude Code を再起動する。プロジェクト固有のスキル（例: `spw-*`）は各リポジトリの `.claude/skills/` に置き、ここには入れない。
 
