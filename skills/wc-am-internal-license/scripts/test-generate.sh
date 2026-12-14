@@ -323,6 +323,12 @@ not_code comment-close "in inline HTML after a // comment closed by ?>" "// leav
 not_code heredoc "in a heredoc (with an apostrophe and a line that starts with its name)" "\$text = <<<TXT
 TXTS do not end it. Don't call $OLD_SHORT
 TXT;"
+not_code heredoc-space "in a heredoc opened with a space (<<< TXT)" "\$text = <<< TXT
+Don't call $OLD_SHORT
+TXT;"
+not_code heredoc-quoted "in a heredoc with a quoted name (<<<\"TXT\")" "\$text = <<<\"TXT\"
+Don't call $OLD_SHORT
+TXT;"
 not_code nowdoc "in a nowdoc (with an apostrophe and an indented end)" "\$text = <<<'TXT'
 	Don't call $OLD_SHORT
 	TXT;"
@@ -347,7 +353,16 @@ $REAL"
 nested curly "a string nested in {\$...}" "\$s = \"v: {\$a[\"it's\"]}\";"
 nested dollar "a string nested in \${...}" "\$s = \"v: \${a[\"it's\"]}\";"
 nested depth "a string after braces nested in {\$...}" "\$s = \"v: {\$o->{'a'}[\"it's\"]}\";"
+nested brace "a brace in a string nested in {\$...}" "\$s = \"v: {\$a[\"}\"]}\";"
 nested single "a {\$ in a single-quoted string" "\$s = '{\$a';"
+# Comments in a {$...} are code's: a quote or a brace in one is not read.
+not_code interp-comment "in a comment after a comment in {\$...}" "\$s = \"{\$a /* it's */}\";
+// Don't use } or \" here: $OLD"
+main "$W/interp-arg" "new WC_AM_Client_2_12_2( __FILE__, 7, null, \"{\$v /* it's */}\", 'plugin', 'https://shop.example.com/', 'Real', 'real' );
+// Don't } \" x, 'plugin', 'https://old.example.com/', 'Old', 'old' );"
+run --plugin-dir "$W/interp-arg" --out "$W/out/interp-arg.php"
+status "a comment in a {\$...} of an argument: the call is read" 0
+contains "a comment in a {\$...} of an argument: the API URL is the call's" "$W/out/interp-arg.php" "'api_url'               => 'https://shop.example.com/',"
 
 main "$W/attribute" "#[Fixture] function fixture_license() { $REAL }"
 run --plugin-dir "$W/attribute" --out "$W/out/attribute.php"

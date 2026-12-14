@@ -130,11 +130,17 @@ def string_end(source, i):
 
 
 def interpolation_end(source, j):
-    """Return the index just after the `}` that closes a `{$` or `${` read up to j (the end of the source if none)."""
+    """Return the index just after the `}` that closes a `{$` or `${` read up to j (the end of the source if none).
+    What follows it is code, so comments, strings and heredocs in it are skipped."""
     depth = 1
     while j < len(source):
-        if source[j] in ("'", '"', "`"):
-            j = string_end(source, j)
+        end = comment_end(source, j)
+        if end is None and source.startswith("<<<", j):
+            end = heredoc_end(source, j)
+        if end is None and source[j] in ("'", '"', "`"):
+            end = string_end(source, j)
+        if end is not None:
+            j = end
             continue
         if source[j] == "{":
             depth += 1
