@@ -21,11 +21,21 @@ hasnt() { if grep -qF -- "$2" <<<"$OUT"; then bad "$1 (unexpected line: $2)"; pr
 status() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (exit $RC, expected $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
 present() { if [ -e "$2" ]; then ok "$1"; else bad "$1 (missing: $2)"; fi }
 absent() { if [ -e "$2" ]; then bad "$1 (unexpected: $2)"; else ok "$1"; fi }
-# count LABEL N TEXT: TEXT appears on exactly N lines of $OUT.
+# A line about one skill, whatever its tag and the spaces after it
+# ("[install] alpha", "[update]  alpha", "[ok]      alpha", "[missing] alpha — …").
+skill_line() { printf '^  \\[[a-zA-Z]+\\] +%s( |$)' "$1"; }
+# count LABEL N SKILL: N lines of $OUT are about SKILL.
 count() {
 	local n
-	n="$(grep -cF -- "$3" <<<"$OUT")"
-	if [ "$n" -eq "$2" ]; then ok "$1"; else bad "$1 ($n lines with: $3, expected $2)"; fi
+	n="$(grep -cE -- "$(skill_line "$3")" <<<"$OUT")"
+	if [ "$n" -eq "$2" ]; then ok "$1"; else bad "$1 ($n lines about $3, expected $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi
+}
+# order LABEL FIRST SECOND: the line about FIRST comes before the line about SECOND.
+order() {
+	local a b
+	a="$(grep -nE -- "$(skill_line "$2")" <<<"$OUT" | LC_ALL=C cut -d: -f1)"
+	b="$(grep -nE -- "$(skill_line "$3")" <<<"$OUT" | LC_ALL=C cut -d: -f1)"
+	if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; then ok "$1"; else bad "$1 ($2 on line '${a}', $3 on line '${b}')"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi
 }
 
 # A repository with three skills, and a target with a skill that is not in the repository.
@@ -33,6 +43,9 @@ REPO="$W/repo"
 SB="$W/sb"
 T="$SB/target"
 export CLAUDE_SKILLS_DIR="$T"
+# A second fence: an install.sh that stops reading CLAUDE_SKILLS_DIR writes into the scratch HOME,
+# not into the real ~/.claude/skills.
+export HOME="$W/home"
 mkdir -p "$REPO/skills"
 cp "$SCRIPT" "$REPO/install.sh"
 for s in alpha beta gamma; do
@@ -69,7 +82,7 @@ reset
 run alpha
 status "one name: exit 0" 0
 has "one name: installed" "[install] alpha"
-hasnt "one name: no other skill" "] beta"
+count "one name: no other skill" 0 beta
 present "one name: alpha in the target" "$T/alpha/scripts/run.sh"
 absent "one name: beta not installed" "$T/beta"
 absent "one name: gamma not installed" "$T/gamma"
@@ -95,14 +108,19 @@ absent "update and install: a file not in the source is removed" "$T/alpha/stale
 present "update and install: beta in the target" "$T/beta/SKILL.md"
 
 reset
+run gamma alpha
+status "the order given: exit 0" 0
+order "the order given: gamma first" gamma alpha
+
+reset
 run alpha alpha
 status "a name twice: exit 0" 0
-count "a name twice: installed once" 1 "] alpha"
+count "a name twice: installed once" 1 alpha
 
 reset
 run alpha/ alpha
 status "a trailing slash: exit 0" 0
-count "a trailing slash: the same skill, installed once" 1 "] alpha"
+count "a trailing slash: the same skill, installed once" 1 alpha
 present "a trailing slash: alpha in the target" "$T/alpha/SKILL.md"
 absent "a trailing slash: not nested" "$T/alpha/alpha"
 
@@ -175,7 +193,7 @@ place alpha
 run --check alpha
 status "check one name: exit 0" 0
 has "check one name: compared" "[ok]      alpha"
-hasnt "check one name: beta not compared" "] beta"
+count "check one name: beta not compared" 0 beta
 hasnt "check one name: no extra list" "Installed but not in this repo"
 hasnt "check one name: no extra skill" "extra-skill"
 
@@ -193,7 +211,7 @@ run --check alpha beta
 status "check two names, one drifted: exit 1" 1
 has "check two names, one drifted: the first is ok" "[ok]      alpha"
 has "check two names, one drifted: the drift" "[DRIFT]   beta"
-hasnt "check two names, one drifted: gamma not compared" "] gamma"
+count "check two names, one drifted: gamma not compared" 0 gamma
 hasnt "check two names, one drifted: no extra list" "Installed but not in this repo"
 if [ "$(cat "$T/beta/SKILL.md")" = changed ]; then ok "check two names, one drifted: the drift is left alone"; else bad "check two names, one drifted: the drift is left alone"; fi
 
