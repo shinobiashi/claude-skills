@@ -58,8 +58,8 @@ printf 'one\ntwo\nthree\n' > a.txt
 printf 'new\nfixed\n' > tools/new.sh
 out=$(snap diff R1 --name-only)
 check "diff R1 (to working tree): only the fixed files" "$([ "$out" = "$(printf 'a.txt\ntools/new.sh')" ]; echo $?)"
-check "diff R1: the fix line is there" "$(snap diff R1 | grep -q '^+three$'; echo $?)"
-check "diff R1: R1's own change is not repeated" "$(! snap diff R1 | grep -q '^+two$'; echo $?)"
+check "diff R1: the fix line is there" "$(grep -q '^+three$' <<<"$(snap diff R1)"; echo $?)"
+check "diff R1: R1's own change is not repeated" "$(! grep -q '^+two$' <<<"$(snap diff R1)"; echo $?)"
 
 # 4. Committing everything between rounds does not change the fix diff.
 git add -A && git commit -q -m "R1 target and fixes"
@@ -70,14 +70,14 @@ check "diff R1 after commit: still only the fixed files" "$([ "$out" = "$(printf
 r2=$(snap save R2)
 check "R2 on a clean tree is the new HEAD" "$([ "$r2" = "$(git rev-parse HEAD)" ]; echo $?)"
 out=$(snap diff R1 R2 --stat | tail -1)
-check "diff R1 R2 --stat: 2 files changed" "$(echo "$out" | grep -q '2 files changed'; echo $?)"
+check "diff R1 R2 --stat: 2 files changed" "$(grep -q '2 files changed' <<<"$out"; echo $?)"
 check "diff R2 (no change since): empty" "$([ -z "$(snap diff R2)" ]; echo $?)"
 check "diff accepts a commit-ish" "$([ "$(snap diff "$r1" R2 --name-only)" = "$(snap diff R1 R2 --name-only)" ]; echo $?)"
 # Pathspecs after "--" must not swallow the two trees (shinobiashi-ai PR #29:
 # `diff R1 R2 -- <paths>` printed nothing).
 check "diff R1 R2 --name-only -- a.txt: only a.txt" "$([ "$(snap diff R1 R2 --name-only -- a.txt)" = a.txt ]; echo $?)"
 check "diff R1 --name-only -- tools (to working tree): only tools/new.sh" "$([ "$(snap diff R1 --name-only -- tools)" = tools/new.sh ]; echo $?)"
-check "diff R1 R2 -- a.txt (no options): the fix line is there" "$(snap diff R1 R2 -- a.txt | grep -q '^+three$'; echo $?)"
+check "diff R1 R2 -- a.txt (no options): the fix line is there" "$(grep -q '^+three$' <<<"$(snap diff R1 R2 -- a.txt)"; echo $?)"
 
 # 6. list and clean.
 out=$(snap list | awk '{print $1}' | tr '\n' ' ')

@@ -66,7 +66,7 @@ while IFS= read -r f; do
 		*) echo "FAIL: unexpected top file $f"; fail=1 ;;
 	esac
 done < <(git ls-tree --name-only "$sha")
-git show "$sha:plugin.php" 2>/dev/null | grep -q 'Version: 1.0' || { echo "FAIL: version"; fail=1; }
+grep -q 'Version: 1.0' <<<"$(git show "$sha:plugin.php" 2>/dev/null)" || { echo "FAIL: version"; fail=1; }
 while IFS= read -r line; do
 	case "$line" in 120000*) echo "FAIL: link ${line#*	}"; fail=1 ;; esac
 done < <(git ls-tree -r "$sha")
@@ -129,11 +129,11 @@ check "dirty tree: the modified file keeps its uncommitted content" "$( [ "$(cat
 check "dirty tree: the staged change is still staged" "$( [ "$(git diff --cached --name-only)" = includes/b.php ] && echo 0 || echo 1 )"
 check "dirty tree: the untracked file is still there" "$(yes_if test -f notes.txt)"
 SHA="$(out_sha)"
-check "dirty tree: the mutated commit carries the committed text, mutated" "$(git show "$SHA:plugin.php" | grep -q 'Version: 1.1' && echo 0 || echo 1)"
-check "dirty tree: the uncommitted text is not in the mutated commit" "$(git show "$SHA:plugin.php" | grep -q '9.9' && echo 1 || echo 0)"
+check "dirty tree: the mutated commit carries the committed text, mutated" "$(grep -q 'Version: 1.1' <<<"$(git show "$SHA:plugin.php")" && echo 0 || echo 1)"
+check "dirty tree: the uncommitted text is not in the mutated commit" "$(grep -q '9.9' <<<"$(git show "$SHA:plugin.php")" && echo 1 || echo 0)"
 run --dry-run --replace includes/b.php 'b' 'B'
 SHA="$(out_sha)"
-check "dirty tree: the staged content is not in the mutated commit" "$(git show "$SHA:includes/b.php" | grep -q 'staged' && echo 1 || echo 0)"
+check "dirty tree: the staged content is not in the mutated commit" "$(grep -q 'staged' <<<"$(git show "$SHA:includes/b.php")" && echo 1 || echo 0)"
 printf '#!/bin/sh\necho UNCOMMITTED\n' > bin/run.sh
 run --dry-run --chmod bin/run.sh 644
 SHA="$(out_sha)"
@@ -230,7 +230,7 @@ check "put: a missing source is refused" "$( [ "$STATUS" -eq 2 ] && has 'no such
 printf 'crlf\r\nfile\r\n' > "$W/crlf-src.txt"
 git config core.autocrlf true
 run --dry-run --put crlf2.txt "$W/crlf-src.txt"
-check "autocrlf: --put keeps CRLF" "$(git cat-file blob "$(out_sha):crlf2.txt" | grep -q $'\r' && echo 0 || echo 1)"
+check "autocrlf: --put keeps CRLF" "$(grep -q $'\r' <<<"$(git cat-file blob "$(out_sha):crlf2.txt")" && echo 0 || echo 1)"
 run --dry-run --replace crlf.txt 'one' 'uno'
 check "autocrlf: --replace keeps CRLF" "$( [ "$(git cat-file blob "$(out_sha):crlf.txt" | od -An -c | tr -s ' ')" = "$(printf 'uno\r\ntwo\r\n' | od -An -c | tr -s ' ')" ] && echo 0 || echo 1 )"
 git config core.autocrlf false
