@@ -16,7 +16,9 @@ ok()   { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad()  { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; [ -z "${OUT:-}" ] || printf '%s\n' "$OUT" | sed 's/^/         | /' | head -20; }
 check() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi; }
 run()   { OUT="$("$SCRIPT" "$@" 2>&1)"; RC=$?; }
-has()   { printf '%s\n' "$OUT" | grep -qE -- "$1"; }
+# A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
+# writer with SIGPIPE, and a match reads as none (a check for an absent line would pass).
+has()   { grep -qE -- "$1" <<<"$OUT"; }
 
 # ---- fixtures ------------------------------------------------------------
 git init -q --bare "$W/upstream.git"
