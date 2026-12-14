@@ -134,7 +134,9 @@ def heredoc_end(source, i):
 
 def code_only(source):
     """Return the source with everything but PHP code blanked (same length, newlines kept): inline HTML, comments,
-    strings and heredocs. A file this misreads hides a call (no call found) rather than making one up."""
+    strings and heredocs. A string nested in a `{$...}` of a double-quoted string stays as code (its quotes pair up,
+    so the code after it is read right); against PHP's tokenizer on WooCommerce and three plugins, that was the only
+    difference."""
     out = list(source)
 
     def blank(start, end):
