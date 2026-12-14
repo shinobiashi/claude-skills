@@ -219,11 +219,11 @@ sys.exit(0 if ok else 1)'; then
 else
 	bad "the client's own requests reach the store with the real key in the POST body only, no redirects"; printf '%s\n' "$LOG" | sed 's/^/         | /'
 fi
-if printf '%s' "$LOG" | grep -q '"key_in_url":true'; then bad "no request carries a key in its URL"; else ok "no request carries a key in its URL"; fi
+if LC_ALL=C grep -q '"key_in_url":true' <<<"$LOG"; then bad "no request carries a key in its URL"; else ok "no request carries a key in its URL"; fi
 LOCATION="$(curl -s -b "$JAR" -o /dev/null -w '%{http_code} %{redirect_url}' "$URL/wp-admin/options-general.php?page=$SETTINGS_PAGE")"
 case "$LOCATION" in "302 "*"/wp-admin/plugins.php") ok "the settings page sends you to the Plugins screen" ;; *) bad "the settings page sends you to the Plugins screen (got $LOCATION)" ;; esac
 RAW="$(client_options)"
-if printf '%s' "$RAW" | grep -q "verify0123456789abcdef"; then bad "the key is not in the database"; else ok "the key is not in the database"; fi
+if LC_ALL=C grep -q "verify0123456789abcdef" <<<"$RAW"; then bad "the key is not in the database"; else ok "the key is not in the database"; fi
 # A file generated for another product gives its client the same placeholder: requests shaped like the client's
 # but for another product ID, or for another store on the same host, must reach the mock unchanged. On hosts the
 # client takes for staging it turns the certificate check off; its request must still be sent with the check on.
