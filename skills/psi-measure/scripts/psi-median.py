@@ -172,8 +172,7 @@ def captured_time(text):
         match = CAPTURED_EN.fullmatch(text)
         if match:
             name, day, year, hour, minute, second, half = match.groups()
-            if name.lower() not in MONTHS or not 1 <= int(hour) <= 12:
-                return None
+            # 12 AM is 0 h and 12 PM is 12 h. An unknown month raises ValueError.
             hour = int(hour) % 12 + (12 if half.lower() == "p" else 0)
             when = datetime(
                 int(year), MONTHS.index(name.lower()) + 1, int(day), hour, int(minute), int(second or 0)

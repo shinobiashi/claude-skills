@@ -272,15 +272,18 @@ run "$W/at-unreadable.jsonl" --format json
 jq_is "unreadable capture times are left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
 hasnt "unreadable capture times are not called apart" "計測日時が離れている"
 
-# PSI's own "Report from" line (English UI) is read to the second, noon included: 11:59:30 AM and
-# 12:00:20 PM are 50 s apart (a reuse); 12:00:20 PM and 12:01:30 PM are 70 s apart.
+# PSI's own "Report from" line (English UI) is read to the second, on a 12-hour clock: 11:59:30 AM
+# and 12:00:20 PM are 50 s apart (a reuse), 12:01:30 PM is 2 min after run 1, and 1:00:20 PM is
+# 40 s after 12:59:40 PM (a reuse; 11 hours apart if PM were not read).
 {
 	AT='"Report from Nov 24, 2026, 11:59:30 AM"' line 1 75 10500 78 290
 	AT='"Report from Nov 24, 2026, 12:00:20 PM"' line 2 75 10500 78 290
 	AT='"Report from Nov 24, 2026, 12:01:30 PM"' line 3 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 12:59:40 PM"' line 4 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 1:00:20 PM"' line 5 75 10500 78 290
 } >"$W/at-en.jsonl"
 run "$W/at-en.jsonl" --format json
-jq_is "English seconds: 50 s across noon is a reuse, 70 s later is counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 3]"
+jq_is "English seconds: 50 s across noon and 40 s across 1 PM are reuses" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 3, 4]"
 has "English seconds: the reuse is named" "2 回目は 1 回目と 12 個の値がすべて同じなので、PSI が結果を使い回したとみて除外した"
 has "English seconds: 70 s apart is called apart" "3 回目は 1 回目と 12 個の値がすべて同じだが、計測日時が離れている"
 
