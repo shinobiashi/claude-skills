@@ -26,7 +26,8 @@ const SAMPLE_RATE = 48000;
 const LEAD = 0.15; // Seconds kept before the voice.
 const TAIL = 0.3; // Seconds kept after the voice.
 const GAP = 0.15; // Silence added after each take when takes are joined.
-const BURST = 0.1; // A sound at the very start of a recording, no longer than this, is not the voice.
+const BURST = 0.1; // A sound at the very start of a recording, no longer than this, is cut off.
+const TICK = 0.04; // The longest such sound that a recording opens with by itself (110 real takes).
 const VOICE_BAND = 'highpass=f=80'; // Leaves out what is too low to be a voice.
 const PACE = { words: 140 / 60, chars: 6.5 }; // Units per second assumed until a take has been recorded.
 
@@ -148,10 +149,12 @@ function voiceBounds(file) {
   const head = loudRuns(h, burst);
   if (!head.length) return { ...base, start: 0, end: l.seconds, burstEnd: 0, found: false };
   // The end is the later of the two readings: a last syllable that fades out can be under the threshold in
-  // one of them. A short sound right at the end, after a pause, is the key press that stops the recording.
+  // one of them. A short sound right at the end, after a pause, is the key press that stops the recording,
+  // unless nothing before it is longer: then it is the voice (a line of one word), and what is before it a noise.
   const endOf = (runs) => {
     const last = () => runs[runs.length - 1];
-    while (runs.length > 1 && l.seconds - last().end < 0.2 && last().end - last().start < 0.3 && last().start - runs[runs.length - 2].end >= 0.2) runs.pop();
+    const long = (r) => r.end - r.start;
+    while (runs.length > 1 && l.seconds - last().end < 0.2 && long(last()) < 0.3 && last().start - runs[runs.length - 2].end >= 0.2 && runs.slice(0, -1).some((r) => long(r) > long(last()))) runs.pop();
     return runs.length ? last().end : 0;
   };
   const start = head[0].start;
@@ -330,7 +333,10 @@ function check(lines, dir) {
     const raw = path.join(dir, 'raw', r.id + '.wav');
     if (fs.existsSync(raw) && Math.abs(fs.statSync(raw).mtimeMs - r.version) < 120000) {
       const rb = voiceBounds(raw);
-      row.before = round(rb.start - rb.burstEnd); // From the end of the tick the recording starts with, if any.
+      row.before = round(rb.start - rb.burstEnd); // From the end of the sound cut off at the very start, if any.
+      // A sound longer than the tick a recording opens with may have been the end of a syllable: the voice was
+      // already on, if it goes on soon after.
+      row.atOnce = row.before < (round(rb.burstEnd) > TICK ? 0.3 : 0.05);
       row.after = round(rb.seconds - rb.end);
     }
     return row;
@@ -351,7 +357,7 @@ function check(lines, dir) {
     if (r.lufs !== null && Math.abs(r.lufs - midLufs) > 2.5) r.flags.push('loudness ' + round(r.lufs - midLufs, 1) + ' dB from the median');
     if (r.peak !== null && r.peak > -1) r.flags.push('peak near full scale (clipping?)');
     if (r.after !== undefined && r.after < 0.08) r.flags.push('voice runs to the end of the take (cut off?)');
-    if (r.before !== undefined && r.before < 0.05) r.flags.push('voice starts at the very start of the take (cut off?)');
+    if (r.atOnce) r.flags.push('voice starts at the very start of the take (cut off?)');
     if (r.pause > 1.5) r.flags.push('pause of ' + r.pause + ' s inside');
     // A line of a few words is read faster or slower than the rest as a matter of course.
     const long = r.count >= (r.unit === 'chars' ? 20 : 6);
