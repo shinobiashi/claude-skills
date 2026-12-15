@@ -23,6 +23,8 @@ show() { printf '%s\n' "$1" | sed 's/^/         | /'; }
 run() { OUT="$(node "$SCRIPT" "$@" 2>"$W/stderr")"; RC=$?; ERR="$(cat "$W/stderr")"; }
 # Here-strings, not pipes: under pipefail, grep -q closing the pipe early kills the writer, and a match reads as none.
 has() { if grep -qF -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (no line: $2)"; show "$OUT"; fi }
+# row: a whole line. A part of one would not see what follows it.
+row() { if grep -qxF -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (no line is: $2)"; show "$OUT"; fi }
 hasnt() { if grep -qF -- "$2" <<<"$OUT"; then bad "$1 (unexpected line: $2)"; show "$OUT"; else ok "$1"; fi }
 says() { if grep -qF -- "$2" <<<"$ERR"; then ok "$1"; else bad "$1 (stderr has no: $2)"; show "$ERR"; fi }
 status() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (exit $RC, expected $2)"; show "$OUT"; show "$ERR"; fi }
@@ -147,7 +149,7 @@ beats 01 '{"gap":0.15,"beats":[
  {"text":"See https://woocommerce.com/document/saai-points-wallet/getting-started/installation-and-configuration/","seconds":6}]}'
 srt
 status "a long sentence with no place to break succeeds" 0
-says "a word that had to be cut is named" "01.beats.json: no place to break, cut inside a word: https://woocommerce.com"
+is "a word that had to be cut is named, once and whole" "$(grep 'cut inside' <<<"$ERR")" "NOTE  01.beats.json: no place to break, cut inside a word: https://woocommerce.com/document/saai-points-wallet/getting-started/installation-and-configuration/"
 is "the words are cut nowhere else" "$(grep -vE '^[0-9]*$|-->' <<<"$SRT" | tr '\n' ' ' | cut -c1-105)" "The store administrator configures the internationalization settings everyone everywhere needs constantly"
 
 fresh japanese
@@ -214,8 +216,8 @@ list for their first program.'
 broken "but \"etc.\" before a capital does" 'It covers refunds, cancellations, etc. The customer sees every change.' 'It covers refunds, cancellations, etc.
 
 The customer sees every change.'
-broken "a line breaks before a conjunction" 'You can add some points by hand and write a note for the customer.' 'You can add some points by hand
-and write a note for the customer.'
+broken "a line breaks before a conjunction" 'The customer opens the account page and sees the balance there.' 'The customer opens the account page
+and sees the balance there.'
 broken "what is in brackets is kept together" 'Points do not expire at all (unless you set a limit) in this store.' 'Points do not expire at all
 (unless you set a limit) in this store.'
 broken "Japanese: broken after a particle" 'ポイントの残高は商品ページとカート画面の両方に表示できます。' 'ポイントの残高は商品ページと
@@ -236,6 +238,32 @@ broken "Japanese: only hiragana is broken at the end of a phrase" 'これはと�
 
 だれでもすぐにつかいはじめることが
 できます。'
+broken "Japanese: nor is a label cut after the particle in it" '商品の編集画面で「残高を表示する」をオンにします。' '商品の編集画面で
+「残高を表示する」をオンにします。'
+broken "Japanese: a request is one phrase" 'お客様にアプリをインストールしてもらう必要はありません。' 'お客様にアプリを
+インストールしてもらう必要はありません。'
+broken "Japanese: a particle is found after a word that ends like one" '細かい調整は管理者のほうで注文の画面から行えます。' '細かい調整は管理者のほうで
+注文の画面から行えます。'
+broken "Japanese: two exclamation marks end a sentence" 'これで終わりです!! 次はお客様の画面を見てみましょう。' 'これで終わりです!!
+次はお客様の画面を見てみましょう。'
+broken "Japanese: a space between two words is a pause" 'ご覧いただきありがとうございました また次の動画でお会いしましょう' 'ご覧いただきありがとうございました
+また次の動画でお会いしましょう'
+broken "a sentence that ends with a capital ends" 'Choose option A. The points are added as soon as the order is paid for.' 'Choose option A.
+
+The points are added as soon
+as the order is paid for.'
+broken "two lines broken in brackets rather than a cue of one word" 'Points (the free ones that a customer earns by buying in your store) expire.' 'Points (the free ones that a customer
+earns by buying in your store) expire.'
+broken "Japanese: two rough lines rather than a cue of one word" 'この機能は WooCommerce Blocks Checkout でのみ動きます。' 'この機能は WooCommerce Blocks
+Checkout でのみ動きます。'
+broken "a sentence is split near its middle" 'Open the settings of the plugin now, pick the rate for the whole store, add one for each category, and save the page when you are done.' 'Open the settings of the plugin now,
+pick the rate for the whole store,
+
+add one for each category,
+and save the page when you are done.'
+MARKED="$(for _ in $(seq 60); do printf 'q\314\204'; done)" # A q with a line above it: there is no single character for it.
+broken "a mark stays with its letter, where a word must be cut" "$MARKED" "$(for _ in $(seq 30); do printf 'q\314\204'; done)
+$(for _ in $(seq 30); do printf 'q\314\204'; done)"
 broken "Japanese: what is quoted goes on" '「えっ、もう終わり？」と思うくらい、すぐに終わります。' '「えっ、もう終わり？」と思うくらい、
 すぐに終わります。'
 GA="$(printf 'か\343\202\231')" # "が" as macOS writes it in two: か and the mark on its own.
@@ -413,7 +441,17 @@ if grep -q '02.mp4 goes on' <<<"$ERR"; then bad "two seconds or less are not"; s
 mv "$P/scenes/02.mp4" "$P/scenes/04.mp4"
 mv "$P/beats/02.beats.json" "$P/beats/04.beats.json"
 srt
-says "a number that is missing is named" "No scene 2, 3: if the video has it, every time after it is too early"
+says "a number that is missing is named" "No scene 2 to 3: if the video has it, every time after it is too early"
+mv "$P/scenes/01.mp4" "$P/scenes/02.mp4"
+mv "$P/beats/01.beats.json" "$P/beats/02.beats.json"
+srt
+says "the first one too" "No scene 1, 3: if the video has it"
+scene 20261215 5
+srt
+if [ "${#ERR}" -lt 2000 ]; then ok "a date as a name does not fill the screen"; else bad "a date as a name does not fill the screen (${#ERR} characters)"; fi
+rm "$P/scenes/20261215.mp4"
+mv "$P/scenes/02.mp4" "$P/scenes/01.mp4"
+mv "$P/beats/02.beats.json" "$P/beats/01.beats.json"
 mv "$P/scenes/04.mp4" "$P/scenes/02.MP4"
 mv "$P/beats/04.beats.json" "$P/beats/02.beats.json"
 srt
@@ -507,7 +545,7 @@ scene 02 47.91
 scene 03 44
 run chapters "$P/scenes"
 status "a short opening scene: exit 1" 1
-is "its line cannot be left out: the list starts at 0:00" "$(tail -1 <<<"$ERR")" "The list must start at 0:00: give that line the title of the next scene, and leave the next line out."
+is "its line cannot be left out: the list starts at 0:00" "$(tail -1 <<<"$ERR")" "The list must start at 0:00: keep that line with the title of the first scene that matters, and leave out the other lines before 0:10."
 is "a scene that starts a tenth of a second early counts as the next second" "$(tail -1 <<<"$OUT")" "1:06 [TITLE of scene 3]"
 scene 02 47.89
 run chapters "$P/scenes"
@@ -568,8 +606,8 @@ has "the title is counted" "ok    title, \"$TITLE\": 53 of 100"
 has "the hashtags are counted" "ok    hashtags: 2 of 60"
 # 18 + 2 for the quotes, 7, and the separator.
 has "the tags are counted with separators and quotes" "ok    tags: 28 of 500"
-has "the URLs are listed, without the full stop after one" "URL   https://woocommerce.com/products/points/
-URL   https://woocommerce.com/document/points/"
+row "the URLs are listed, without the full stop after one" "URL   https://woocommerce.com/products/points/"
+row "and those of the pinned comment" "URL   https://woocommerce.com/document/points/"
 hasnt "nothing to look at" "LOOK  "
 has "the result" "RESULT: no problems"
 check
@@ -583,6 +621,7 @@ for l in en ja; do
 	# Every placeholder of the template, in brackets of either width, has its own NG line.
 	holders="$(awk '/^```text/ { on = 1; next } /^```/ { on = 0 } on' "$P/template.md" | node -e 'const t = require("fs").readFileSync(0, "utf8"); console.log((t.match(/[[［]/g) || []).length)')"
 	is "each of the $holders placeholders of the $l template is named" "$(grep -c '^NG .*a placeholder:' <<<"$OUT")" "$holders"
+	if [ "$holders" -gt 5 ]; then ok "the $l template was read"; else bad "the $l template was read ($holders placeholders)"; fi
 done
 
 # expect_ng NAME LINE: the last check failed on that line.
@@ -638,10 +677,12 @@ check
 has "a # inside a word or an address is no hashtag" "ok    hashtags: 2 of 60"
 has "tags on lines of their own count too" "ok    tags: 22 of 500"
 notes "$TITLE" "$DESCRIPTION
-Docs: https://ja.wikipedia.org/wiki/ポイント and (https://example.org/wiki/Foo_(bar)), https://woocommerce.com/products/points/!" 'a' 'b'
+Docs: https://ja.wikipedia.org/wiki/ポイント and (https://example.org/wiki/Foo_(bar)), https://woocommerce.com/products/points/!
+アカウントは https://woocommerce.com/my-account/！" 'a' 'b'
 check
-has "an address with Japanese in it is listed whole" "URL   https://ja.wikipedia.org/wiki/ポイント"
-is "one in brackets, with brackets of its own" "$(grep -c '^URL   https://example.org/wiki/Foo_(bar)$' <<<"$OUT")" "1"
+row "an address with Japanese in it is listed whole" "URL   https://ja.wikipedia.org/wiki/ポイント"
+row "a full-width mark after one is not part of it" "URL   https://woocommerce.com/my-account/"
+row "one in brackets, with brackets of its own" "URL   https://example.org/wiki/Foo_(bar)"
 is "an address that is there twice is listed once" "$(grep -c '^URL   https://woocommerce.com/products/points/$' <<<"$OUT")" "1"
 
 echo "check: placeholders"
@@ -656,7 +697,11 @@ placeholder "circles of the other kind" '価格は◯◯円です' 'a placeholde
 placeholder "one that runs over the end of a line" '[PLAYLIST URL — add
 after the playlist exists]' 'line 25: a placeholder: [PLAYLIST URL — add after the playlist exists]'
 placeholder "thick brackets" '【ここに再生リストの URL】' 'a placeholder: 【ここに再生リストの URL】'
-placeholder "a name in capitals" 'Docs: PRODUCT_URL' 'a placeholder: PRODUCT_URL'
+placeholder "a name in capitals, in brackets" 'Docs: [PRODUCT_URL]' 'a placeholder: [PRODUCT_URL]'
+placeholder "circles in brackets" '［〇〇ストア］の商品です' 'a placeholder: ［〇〇ストア］'
+placeholder "a long one" "[PLAYLIST URL: $A50 $A50 $A50 $A50 $A50]" 'a placeholder: [PLAYLIST URL: '
+placeholder "one with brackets inside" '[PLAYLIST URL, see [1] in the notes]' 'a placeholder: [PLAYLIST URL, see [1] in the notes]'
+placeholder "a shop of an example address" 'https://shop.example.com/' 'a placeholder: https://shop.example.com'
 placeholder "an example address" 'https://example.com/points' 'a placeholder: https://example.com'
 placeholder "an example address in Japan" 'https://www.example.co.jp/points' 'a placeholder: https://www.example.co.jp'
 for word in TBD FIXME XXX PLACEHOLDER 'Lorem ipsum'; do placeholder "$word" "The price: $word" "a placeholder: $word"; done
@@ -668,6 +713,7 @@ doubtful "an example mail address" 'Such as support@example.com.' 'a placeholder
 doubtful "the word itself" 'Edit the placeholder text of every field.' 'a placeholder? placeholder'
 doubtful "a date pattern" 'Dates are YYYY-MM-DD.' 'a placeholder? YYYY-MM-DD'
 doubtful "a note in round brackets" '再生リスト（ここに URL）' 'a placeholder? （ここに URL）'
+doubtful "a name in capitals" 'Set API_URL and SHOP_PAGE_URL.' 'a placeholder? SHOP_PAGE_URL'
 doubtful "a shortcode" 'Paste [saai_points_link] anywhere.' 'square brackets, a placeholder? [saai_points_link]'
 placeholder "a Markdown link" 'Get it [here](https://woocommerce.com/)' 'a Markdown link, which YouTube shows as it is: [here](https://woocommerce.com/)'
 notes "$TITLE" "$DESCRIPTION" 'a' 'Docs: <docs address>'
@@ -677,6 +723,13 @@ notes '【日本語字幕・チャプター付き】ポイントの使い方' "$
 check
 status "a title with thick brackets passes" 0
 hasnt "and nothing is said about them" "placeholder"
+notes '【2026年版】(初心者向け)ポイントの使い方' "$DESCRIPTION
+【URL】https://woocommerce.com/
+【ここに注目】設定は 1 か所です。" 'a' 'b'
+check
+status "nor about the labels of a Japanese description" 0
+hasnt "nor about the labels: no line" "placeholder"
+hasnt "and round brackets after them are no Markdown link" "Markdown"
 notes '[Free] Points for WooCommerce' "$DESCRIPTION
 Todo sobre los puntos. 5 > 4 no." 'a' 'b'
 check

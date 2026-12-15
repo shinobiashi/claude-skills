@@ -68,13 +68,14 @@ const KATAKANA = /[\p{Script=Katakana}ー]/u;
 const HIRAGANA = /[\p{Script=Hiragana}]/u;
 const PARTICLE = /(?:[はがをにでともへやて]|から|まで|なら|たら|ので|れば|けど)$/;
 // Words that only look as if they ended with a particle.
-const NOT_PARTICLE = /(?:子ども|こども|あと|ひと|もと|そと|おと|うで|そで|ふで)$/;
+const NOT_PARTICLE = /(?:子ども|こども|あと|ひと|もと|そと|おと|(?<!ほ)うで|そで|ふで)$/;
 // Where a phrase ends even when hiragana follows.
 const PHRASE_END = /(?:を|ので|のに|ように|ために|ながら|ことが|ことも|ときは|ても)$/;
+const MORAU = /ても\|ら/; // 「してもらう」 is one phrase.
 const OPENING = /[（「『【〔《〈[({]/;
 const CLOSING = /[）」』】〕》〉\])}]/;
 // A full stop that never ends a sentence. After the others ("etc.", "Inc."), the next letter tells.
-const ABBREVIATION = /(?:^|[^A-Za-z])(?:[Ee]\.g|[Ii]\.e|[Vv]s|[Aa]pprox|Mr|Mrs|Ms|Dr|Prof|St|[A-Z])\.$/;
+const ABBREVIATION = /(?:^|[^A-Za-z])(?:[Ee]\.g|[Ii]\.e|[Vv]s|[Aa]pprox|Mr|Mrs|Ms|Dr|Prof|St)\.$/;
 const CONJUNCTION = /^(?:and|or|but|so|because|while|when|where|which|before|after|then|with|if|until|unless)\b/i;
 
 // How good each place to break a text is, best first. HARD cuts through a word.
@@ -87,8 +88,9 @@ const HARD = 5;
 const NEAR = 12; // Characters on either side of a break that its rank is judged by.
 // What a break costs against two lines of even length, in columns. A Japanese phrase cut in two reads worse than
 // two uneven lines do.
-const COST = [0, 0, 5, 10, 40, 80];
+const COST = [0, 0, 5, 20, 40, 80];
 const COST_CJK = [0, 2, 20, 30, 50, 80];
+const COST_INSIDE = 10; // More, in brackets.
 
 // `before` and `after` are the characters next to the break; `space` says that it is at a space.
 function rankCjk(before, after, space) {
@@ -100,10 +102,12 @@ function rankCjk(before, after, space) {
   // What is quoted goes on: 「…？」と思う.
   if (/[。．！？!?][」』]$/.test(before) && HIRAGANA.test(first)) return ROUGH;
   // "!" and "?" end a sentence after a Japanese character, not in a name ("Yahoo!") or an address.
-  if (/(?:[。．！？]|[^\x00-\x7f][!?])[」』）)]?$/.test(before)) return SENTENCE;
+  if (/(?:[。．！？]|[^\x00-\x7f][!?]+)[」』）)]?$/.test(before)) return SENTENCE;
   if (/[、，；：]$/.test(before)) return CLAUSE;
+  // A space between two Japanese words is a pause that was written down.
+  if (space && CJK.test(last) && CJK.test(first)) return PHRASE;
   if (PARTICLE.test(before) && !NOT_PARTICLE.test(before) && !HIRAGANA.test(first)) return PHRASE;
-  if (PHRASE_END.test(before) || (last === 'の' && !HIRAGANA.test(first))) return SOFT;
+  if ((PHRASE_END.test(before) && !MORAU.test(`${before}|${first}`)) || (last === 'の' && !HIRAGANA.test(first))) return SOFT;
   return ROUGH;
 }
 
@@ -117,8 +121,8 @@ function rankSpaced(before, after) {
   return CONJUNCTION.test(after) ? PHRASE : SOFT;
 }
 
-// Every place a text can be broken in two: [{ before, after, rank, a, b, share }], a and b being the columns of
-// the two sides, and share that of the shorter one.
+// Every place a text can be broken in two: [{ before, after, rank, inside, a, b, share }]: `inside` brackets or
+// not, a and b the columns of the two sides, and share that of the shorter one.
 function breaks(text) {
   const cjk = CJK.test(text);
   const chars = [...text];
@@ -143,7 +147,7 @@ function breaks(text) {
     if (brackets && rank < ROUGH) rank += 1;
     const a = columns[i];
     const b = total - columns[next];
-    found.push({ rank, a, b, share: Math.min(a, b) / total, get before() { return chars.slice(0, i).join(''); }, get after() { return chars.slice(next).join(''); } });
+    found.push({ rank, inside: brackets > 0, a, b, share: Math.min(a, b) / total, get before() { return chars.slice(0, i).join(''); }, get after() { return chars.slice(next).join(''); } });
   }
   return found;
 }
@@ -156,7 +160,7 @@ function wrap(text, line, worst) {
   let best = null;
   for (const k of breaks(text)) {
     if (k.rank > worst || k.a > line || k.b > line) continue;
-    const cost = Math.abs(k.a - k.b) + costs[k.rank];
+    const cost = Math.abs(k.a - k.b) + costs[k.rank] + (k.inside ? COST_INSIDE : 0);
     if (!best || cost < best.cost) best = { cost, rank: k.rank, lines: [k.before, k.after] };
   }
   return best;
@@ -171,8 +175,9 @@ function split(text, worst, share) {
 
 // The cues of one sentence: [{ text, lines }]. A word is cut only when nothing else fits.
 function cuesOf(text, line, onCut = () => {}) {
-  const both = (at) => [...cuesOf(at.before, line, onCut), ...cuesOf(at.after, line, onCut)];
-  for (const [worst, share] of [[SOFT, MIN_SHARE], [SOFT, 0], [ROUGH, 0], [HARD, 0]]) {
+  const both = (at, tell) => [...cuesOf(at.before, line, tell), ...cuesOf(at.after, line, tell)];
+  // No split leaves a side a whole text long (share 1): two rough lines come before a cue of one word.
+  for (const [worst, share] of [[SOFT, MIN_SHARE], [ROUGH, 1], [SOFT, 0], [ROUGH, 0], [HARD, 0]]) {
     const fit = wrap(text, line, worst);
     // Two sentences share a cue only when the line ends with the first: otherwise each gets its own.
     const at = split(text, fit ? SENTENCE : worst, fit ? MIN_SHARE : share);
@@ -180,10 +185,11 @@ function cuesOf(text, line, onCut = () => {}) {
       if (worst === HARD) onCut(text);
       return [{ text, lines: fit.lines }];
     }
-    if (at) {
-      if (worst === HARD) onCut(text);
-      return both(at);
+    if (at && worst === HARD) {
+      onCut(text); // Once, with the whole word: its parts are cut again without a word.
+      return both(at, () => {});
     }
+    if (at) return both(at, onCut);
   }
   return [{ text, lines: [text] }]; // A single character.
 }
@@ -231,10 +237,15 @@ function scenesIn(dir) {
   return scenes;
 }
 
-// The numbers missing between the scenes, as a warning: without a scene, all the times after it are too early.
+// The numbers missing among the scenes, as a warning: without a scene, all the times after it are too early.
 function missingNote(scenes) {
-  const missing = scenes.slice(1).flatMap((s, i) => Array.from({ length: s.number - scenes[i].number - 1 }, (_, k) => scenes[i].number + 1 + k));
-  return missing.length ? `No scene ${missing.join(', ')}: if the video has it, every time after it is too early` : '';
+  const gaps = [];
+  let expected = Math.min(1, scenes[0].number); // 00.mp4 may come first.
+  for (const { number } of scenes) {
+    if (number > expected) gaps.push(number - 1 > expected ? `${expected} to ${number - 1}` : expected);
+    expected = number + 1;
+  }
+  return gaps.length ? `No scene ${gaps.join(', ')}: if the video has it, every time after it is too early` : '';
 }
 
 function beatsIn(file, name) {
@@ -405,7 +416,7 @@ function chapters([scenesDir, script], { video }) {
   }
   for (const p of problems) console.error('NG    ' + p);
   const short = times.map((t, i) => (i + 1 < times.length ? times[i + 1] : endOf(scenes, joined)) - t < LIMIT.chapterSeconds);
-  if (short[0]) console.error('The list must start at 0:00: give that line the title of the next scene, and leave the next line out.');
+  if (short[0]) console.error('The list must start at 0:00: keep that line with the title of the first scene that matters, and leave out the other lines before 0:10.');
   if (short.slice(1).some(Boolean)) console.error('Leave out the line of a short scene: it becomes part of the chapter before it.');
   return !problems.length;
 }
@@ -454,24 +465,32 @@ function blocksIn(file) {
 }
 
 // Text in brackets that asks to be filled in. "[Subtitles]" or a shortcode, "[points_link]", does not.
+const TO_FILL_JA = /ここに.*(?:URL|リンク|入|書|記|貼|追加)|未定/; // In 【】, which a Japanese title may well hold.
 const TO_FILL = /\b(?:URL|LINK|TITLE|CHAPTERS?|PLAYLIST|INSERT|ADD|TODO|TBD|PLACEHOLDER)\b|\b(?:[Ii]nsert|[Yy]our) |ここに|未定/;
 // Left over wherever it stands. "todo" in small letters is a Spanish word.
-const LEFT_OVER = /\b(?:TODO|TBD|FIXME|XXX+|PLACEHOLDER|[A-Z]+_URL)\b|[〇○●◯]{2,}|https?:\/\/(?:www\.)?example\.[a-z.]+|[Ll]orem ipsum/g;
+const LEFT_OVER = /\b(?:TODO|TBD|FIXME|XXX+|PLACEHOLDER)\b|[〇○●◯]{2,}|https?:\/\/(?:[\w-]+\.)*example\.[a-z.]+|[Ll]orem ipsum/g;
 // May be one, may be what the text is about.
-const DOUBTFUL = /\{\{.*?\}\}|\bexample\.(?:com|org|net|jp|co\.jp)\b|\b[Pp]laceholder\b|\bYYYY-MM-DD\b|（ここに[^）]*）/g;
+const DOUBTFUL = /\{\{.*?\}\}|\bexample\.(?:com|org|net|jp|co\.jp)\b|\b[Pp]laceholder\b|\bYYYY-MM-DD\b|\b[A-Z][A-Z_]*_URL\b|（ここに[^）]*）/g;
 
 // The placeholders of a text: [{ level, text, row }], row counted from 0. One may run over the end of a line.
 function placeholders(text) {
   const found = [];
   const add = (level, index, what) => found.push({ level, row: text.slice(0, index).split('\n').length - 1, text: what.replace(/\s*\n\s*/g, ' ') });
-  const rest = text.replace(/[[［【]([^[\]［］【】]{0,200})[\]］】](\([^)\s]*\))?/g, (all, inner, address, index) => {
-    const title = all.startsWith('【');
-    if (address) add('NG', index, `a Markdown link, which YouTube shows as it is: ${all}`);
-    else if (TO_FILL.test(inner)) add('NG', index, `a placeholder: ${all}`);
-    else if (title) return all; // Usual in Japanese titles.
-    else add('LOOK', index, `square brackets, a placeholder? ${all}`);
-    return all.replace(/[^\n]/g, ' ');
-  });
+  const unfilled = (inner, pattern) => pattern.test(inner) || /_URL\b/.test(inner) || inner.search(LEFT_OVER) >= 0;
+  const blank = (all) => all.replace(/[^\n]/g, ' ');
+  // One pair of brackets may be inside another: "[PLAYLIST URL, see [1]]".
+  const rest = text
+    .replace(/【([^【】]{0,1000})】/g, (all, inner, index) => {
+      if (!unfilled(inner, TO_FILL_JA)) return all;
+      add('NG', index, `a placeholder: ${all}`);
+      return blank(all);
+    })
+    .replace(/[[［]((?:[^[\]［］]|[[［][^[\]［］]*[\]］]){0,1000})[\]］](\([^)\s]*\))?/g, (all, inner, address, index) => {
+      if (address) add('NG', index, `a Markdown link, which YouTube shows as it is: ${all}`);
+      else if (unfilled(inner, TO_FILL)) add('NG', index, `a placeholder: ${all}`);
+      else add('LOOK', index, `square brackets, a placeholder? ${all}`);
+      return blank(all);
+    });
   for (const m of rest.matchAll(LEFT_OVER)) add('NG', m.index, `a placeholder: ${m[0]}`);
   const sure = rest.replace(LEFT_OVER, (all) => ' '.repeat(all.length));
   for (const m of sure.matchAll(DOUBTFUL)) add('LOOK', m.index, `a placeholder? ${m[0]}`);
@@ -480,7 +499,7 @@ function placeholders(text) {
 
 // The addresses in a text, without the punctuation that follows one.
 function addresses(text) {
-  return (text.match(/https?:\/\/[^\s<>"「」『』（）【】［］、。]+/g) || []).map((found) => {
+  return (text.match(/https?:\/\/[^\s<>"「」『』（）【】［］、。，！？：；…“”‘’]+/g) || []).map((found) => {
     let url = found;
     for (;;) {
       const open = (url.match(/\(/g) || []).length;
