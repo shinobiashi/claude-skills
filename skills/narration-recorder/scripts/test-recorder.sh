@@ -353,11 +353,22 @@ flags() {
 	node -e 'const t = require(require("path").resolve(process.argv[1])); const line = { id: "A1", text: "A line." }; t.saveTake(process.argv[2], line, process.argv[3]); console.log(t.check([line], process.argv[2]).rows[0].flags.join("; ") || "clean")' "$SRC/takes.cjs" "$takes" "$WORK/scene.wav"
 }
 AT_ONCE='voice starts at the very start of the take (cut off?)'
+DROPPED='short sound before the voice was cut off (a word?)'
+check "check flags a very short sound that is cut off before the voice" test "$(flags 3.4 0 0.1-0.14 0.6-2.6)" = "$DROPPED"
+check "check flags a very short sound that is cut off in the opening wave" test "$(flags 3.4 1 0.1-0.14:0.03:1000 0.6-2.6:0.03)" = "$DROPPED"
+check "check flags a low thump that is cut off before the voice" test "$(flags 3.8 0 0.5-0.62:0.1:30 1.0-3.0)" = "$DROPPED"
+check "check passes a very short sound that the margin before the voice keeps" test "$(flags 3.4 0 0.5-0.54 0.6-2.6)" = "clean"
+check "check passes the opening wave before a very quiet voice" test "$(flags 3.8 1 1.0-3.0:0.015)" = "clean"
 check "a short first word with nothing before it is kept" between "$(cut 3.4 0 0.1-0.3 0.6-2.6)" 2.8 2.95
 check "a short first word after the opening wave is kept" between "$(cut 3.6 1 0.3-0.5 0.8-2.8)" 2.9 3.0
 check "a short first word within the opening wave is kept" between "$(cut 3.45 1 0.15-0.35 0.65-2.65)" 2.85 2.97
 check "the opening wave is cut off a take read after a wait" between "$(cut 3.8 1 1.0-3.0)" 2.4 2.5
 check "the opening wave is cut off a quiet voice too" between "$(cut 3.8 1 1.0-3.0:0.03)" 2.4 2.5
+check "the opening wave is cut off a very quiet voice" between "$(cut 3.8 1 1.0-3.0:0.015)" 2.4 2.5
+check "a low thump before the voice is cut off" between "$(cut 3.8 0 0.5-0.62:0.1:30 1.0-3.0)" 2.4 2.5
+# 6 dB over a steady high sound as it is, less than that with the low frequencies filtered out.
+check "a low voice that only the unfiltered levels show is kept" between "$(cut 2.95 0 0-3:0.01:4000 0.6-2.4:0.02:85 2.74-2.82:0.1:2000)" 2.45 2.55
+check "a short first word that only the unfiltered levels show is kept" between "$(cut 4.4 0 0-5:0.01:4000 1.32-1.52:0.02:85 1.82-3.9:0.02:85 4.2-4.28:0.1:2000)" 3.2 3.25
 check "a tick at the very start is cut off" between "$(cut 3.4 0 0-0.09:0.1:1000 0.6-2.6)" 2.4 2.5
 check "a longer sound at the very start is kept" between "$(cut 3.4 0 0-0.2 0.6-2.6)" 2.8 2.95
 # A dip of 20 ms does not end a sound: 0.14 s and 0.3 s of a word, not 0.08 s of noise and a rest.

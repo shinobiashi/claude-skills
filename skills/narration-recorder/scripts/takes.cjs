@@ -120,7 +120,7 @@ function levels(file, filter = 'anull') {
 
 // The stretches of a file louder than its threshold, from the given 20 ms on. A gap under 0.12 s belongs to the
 // stretch around it, and a stretch under 0.06 s is left out.
-function loudRuns(l, first = 0) {
+function loudRuns(l, first = 0, least = 0.06) {
   const runs = [];
   let run = null;
   l.db.forEach((v, i) => {
@@ -128,7 +128,7 @@ function loudRuns(l, first = 0) {
     if (run && i * l.step - run.end < 0.12) run.end = (i + 1) * l.step;
     else runs.push((run = { start: i * l.step, end: (i + 1) * l.step }));
   });
-  return runs.filter((r) => r.end - r.start >= 0.06);
+  return runs.filter((r) => r.end - r.start >= least);
 }
 
 // Where the voice starts and ends in a take.
@@ -148,20 +148,27 @@ function voiceBounds(file) {
   for (let i = burst; burst && i < h.db.length && (i - burst) * h.step < 0.05; i++) if (h.db[i] > h.threshold) burst = i + 1;
   if (burst * h.step > BURST) burst = 0;
   const head = loudRuns(h, burst);
-  if (!head.length) return { ...base, start: 0, end: l.seconds, burstEnd: 0, found: false };
+  if (!head.length) return { ...base, start: 0, end: l.seconds, burstEnd: 0, dropped: false, found: false };
+  const all = loudRuns(l);
+  const long = (r) => r.end - r.start;
+  // The start is the earlier of the two readings: a low voice under a steady higher sound can be over the
+  // threshold only with its low frequencies. Without the filter, what is there from the start is the opening
+  // wave, and a short sound may be a thump.
+  const low = all.find((r) => r.start >= 0.05 && long(r) > 0.15);
+  const start = low ? Math.min(low.start, head[0].start) : head[0].start;
+  // Sounds too short to be taken for the voice, before the margin: they are cut off, but check() tells.
+  const dropped = [...loudRuns(h, burst, 0), ...all.filter((r) => r.start >= 0.05)].some((r) => r.start < start - LEAD);
   // The end is the later of the two readings: a last syllable that fades out can be under the threshold in
   // one of them. A short sound right at the end, after a pause, is the key press that stops the recording, but
   // only when a longer sound before it is sure to be the voice. A short sound near the start may be a noise,
   // and then the last one is the voice (a line of one word).
-  const long = (r) => r.end - r.start;
   const sure = (r) => r.start >= 0.35 || long(r) >= 0.45;
   const endOf = (runs) => {
     const last = () => runs[runs.length - 1];
     while (runs.length > 1 && l.seconds - last().end < 0.2 && long(last()) < 0.3 && last().start - runs[runs.length - 2].end >= 0.2 && runs.slice(0, -1).some((r) => sure(r) && long(r) > long(last()))) runs.pop();
     return runs.length ? last().end : 0;
   };
-  const start = head[0].start;
-  return { ...base, start, end: Math.max(endOf(loudRuns(l)), endOf(head)), burstEnd: burst * h.step, found: true };
+  return { ...base, start, end: Math.max(endOf(all), endOf(head)), burstEnd: burst * h.step, dropped, found: true };
 }
 
 // The longest quiet stretch inside the voice, in seconds.
@@ -340,6 +347,7 @@ function check(lines, dir) {
       // A sound longer than the tick a recording opens with may have been the end of a syllable: the voice was
       // already on, if it goes on soon after.
       row.atOnce = row.before < (round(rb.burstEnd) > TICK ? 0.3 : 0.05);
+      row.dropped = rb.dropped;
       row.after = round(rb.seconds - rb.end);
     }
     return row;
@@ -361,6 +369,7 @@ function check(lines, dir) {
     if (r.peak !== null && r.peak > -1) r.flags.push('peak near full scale (clipping?)');
     if (r.after !== undefined && r.after < 0.08) r.flags.push('voice runs to the end of the take (cut off?)');
     if (r.atOnce) r.flags.push('voice starts at the very start of the take (cut off?)');
+    if (r.dropped) r.flags.push('short sound before the voice was cut off (a word?)');
     if (r.pause > 1.5) r.flags.push('pause of ' + r.pause + ' s inside');
     // A line of a few words is read faster or slower than the rest as a matter of course.
     const long = r.count >= (r.unit === 'chars' ? 20 : 6);
