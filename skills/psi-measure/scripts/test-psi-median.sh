@@ -287,6 +287,41 @@ jq_is "English seconds: 50 s across noon and 40 s across 1 PM are reuses" "[n fo
 has "English seconds: the reuse is named" "2 回目は 1 回目と 12 個の値がすべて同じなので、PSI が結果を使い回したとみて除外した"
 has "English seconds: 70 s apart is called apart" "3 回目は 1 回目と 12 個の値がすべて同じだが、計測日時が離れている"
 
+# Midnight on a 12-hour clock: 11:59:50 PM and 12:00:30 AM the next day are 40 s apart.
+{
+	AT='"Report from Dec 15, 2026, 11:59:50 PM"' line 1 75 10500 78 290
+	AT='"Report from Dec 16, 2026, 12:00:30 AM"' line 2 75 10500 78 290
+} >"$W/at-midnight.jsonl"
+run "$W/at-midnight.jsonl" --format json
+jq_is "12:00:30 AM is 40 s after 11:59:50 PM the day before (a reuse)" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+
+# One time to the minute, the other to the second: 12:00 PM (12:00:00 to 12:00:59) and 12:01:00 PM
+# are 1 to 60 s apart, so the minute's width counts.
+{
+	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 1 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 12:01:00 PM"' line 2 75 10500 78 290
+} >"$W/at-mixed.jsonl"
+run "$W/at-mixed.jsonl" --format json
+jq_is "a minute and a second 60 s apart as shown are left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+has "a minute and a second: the times cannot show it" "2 回目は 1 回目と 12 個の値がすべて同じで、計測日時（Captured at Nov 24, 2026, 12:00 PM GMT+9 / Report from Nov 24, 2026, 12:01:00 PM）からは 60 秒以上離れていると確かめられない"
+
+# A month name that is not one cannot be read (and is not taken for another month).
+{
+	AT='"Report from Foo 24, 2026, 12:00:00 PM"' line 1 75 10500 78 290
+	AT='"Report from Foo 24, 2026, 12:05:00 PM"' line 2 75 10500 78 290
+} >"$W/at-month.jsonl"
+run "$W/at-month.jsonl" --format json
+jq_is "an unknown month is unreadable" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+
+# Lighthouse's line in the Japanese UI (what extract-report.js returns without PSI's line) is read to the minute.
+{
+	AT='"Captured at 2026年11月24日 12:00 JST"' line 1 75 10500 78 290
+	AT='"Captured at 2026年11月24日 12:01 JST"' line 2 75 10500 78 290
+	AT='"Captured at 2026年11月24日 12:03 JST"' line 3 75 10500 78 290
+} >"$W/at-ja-lighthouse.jsonl"
+run "$W/at-ja-lighthouse.jsonl" --format json
+jq_is "Japanese Captured at: one minute apart is left out, two are counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 3]"
+
 # Chrome may put a narrow no-break space (U+202F) before AM/PM.
 NNBSP="$(printf '\342\200\257')"
 {

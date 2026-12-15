@@ -157,6 +157,28 @@ const SCENARIOS = {
 		roots: () => [ mobile(), desktop() ],
 		text: 'Captured at Nov 24, 2026, 12:13 PM GMT+9\n',
 	},
+	// A date in the page's own text, before PSI's line, in either UI.
+	'captured-site-date-en': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'Notice 2026/11/20 09:00 updated\nReport from Nov 24, 2026, 12:13:22 PM\nCaptured at Nov 24, 2026, 12:13 PM GMT+9\n',
+	},
+	'captured-site-report-en': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'Weekly Report from Nov 20, 2026, 9:00 AM published\nReport from Nov 24, 2026, 12:13:22 PM\n',
+	},
+	'captured-site-date-ja': {
+		roots: () => [ mobile(), desktop() ],
+		text: '2026/11/20 09:00 お知らせ\n2026/11/24 12:13:22 に作成したレポート\n',
+	},
+	// More text after the time on PSI's line, and a narrow no-break space before PM.
+	'captured-en-trailing': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'Report from Nov 24, 2026, 12:13:22\u202fPM Copy link\n',
+	},
+	'captured-ja-lighthouse-only': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'Captured at 2026年11月24日 12:13 JST\n',
+	},
 	'error-page': {
 		roots: () => [],
 		text: 'PageSpeed Insights\nLighthouse returned error: NO_FCP. The page did not paint any content.\n',
@@ -308,6 +330,22 @@ is "PSI's own line wins over an earlier Captured at" "d.out.capturedAt" '"Report
 
 run "$REPORT" captured-lighthouse-only
 is "Captured at (minutes) only when there is no report line" "d.out.capturedAt" '"Captured at Nov 24, 2026, 12:13 PM GMT+9"'
+
+run "$REPORT" captured-site-date-en
+is "English UI: a date in the page text does not win over Report from" "d.out.capturedAt" '"Report from Nov 24, 2026, 12:13:22 PM"'
+
+run "$REPORT" captured-site-report-en
+is "English UI: Report from counts only at the start of a line" "d.out.capturedAt" '"Report from Nov 24, 2026, 12:13:22 PM"'
+
+run "$REPORT" captured-site-date-ja
+is "Japanese UI: a date in the page text does not win over PSI's line" "d.out.capturedAt" '"2026/11/24 12:13:22"'
+
+run "$REPORT" captured-en-trailing
+# Compared in JavaScript: JSON.stringify writes U+202F as the character itself.
+is "Report from stops at AM/PM (U+202F before it)" "d.out.capturedAt === 'Report from Nov 24, 2026, 12:13:22\u202fPM'" "true"
+
+run "$REPORT" captured-ja-lighthouse-only
+is "Japanese UI without PSI's line: Captured at" "d.out.capturedAt" '"Captured at 2026年11月24日 12:13 JST"'
 
 run "$REPORT" error-page
 is "Lighthouse error page is reported" "d.out.error" '"Lighthouse returned error: NO_FCP. The page did not paint any content."'

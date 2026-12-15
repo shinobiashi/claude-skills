@@ -30,8 +30,8 @@ far apart, so it only gets the warning too.
 
 capturedAt is read as "YYYY/M/D H:MM:SS" (the Japanese UI) or "Report from
 Mon D, YYYY, H:MM:SS AM" (the English UI), to the second, and as the same
-without seconds, or Lighthouse's "Captured at Mon D, YYYY, H:MM AM GMT+9", to
-the minute. A time read to the minute only shows a distance up to a minute
+without seconds, or Lighthouse's "Captured at Mon D, YYYY, H:MM AM GMT+9" /
+"Captured at YYYY年M月D日 H:MM JST", to the minute. A time read to the minute only shows a distance up to a minute
 shorter than the one displayed, so 12:00 and 12:01 can be 1 second apart and
 are left out, while 12:00 and 12:02 are at least 61 seconds apart. A missing
 or unreadable capturedAt cannot show the distance, so the run is left out too.
@@ -56,8 +56,12 @@ PSI_ORIGIN = "https://pagespeed.web.dev"
 # for the reuse, at least 80 s between independent runs).
 REUSE_SECONDS = 60
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-# "2026/12/15 11:52:16" (Japanese UI), seconds optional.
+# "2026/12/15 11:52:16" (Japanese UI), seconds optional, and Lighthouse's
+# "Captured at 2026年12月15日 11:52 JST" there.
 CAPTURED_JA = re.compile(r"(\d{4})/(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?")
+CAPTURED_JA_LIGHTHOUSE = re.compile(
+    r"(?:Captured at\s+)?(\d{4})年(\d{1,2})月(\d{1,2})日\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s+\S+)?"
+)
 # "Report from Dec 15, 2026, 11:52:16 AM" and "Captured at Dec 15, 2026, 11:52 AM
 # GMT+9" (English UI). The time zone is ignored: runs are compared in one browser.
 CAPTURED_EN = re.compile(
@@ -164,7 +168,7 @@ def captured_time(text):
         return None
     text = text.strip()
     try:
-        match = CAPTURED_JA.fullmatch(text)
+        match = CAPTURED_JA.fullmatch(text) or CAPTURED_JA_LIGHTHOUSE.fullmatch(text)
         if match:
             year, month, day, hour, minute, second = match.groups()
             when = datetime(int(year), int(month), int(day), int(hour), int(minute), int(second or 0))
