@@ -81,35 +81,145 @@ def find_client_call(plugin_dir, main_file):
             if name.endswith(".php") and path not in candidates:
                 candidates.append(path)
     # A plugin with a namespace writes the global class fully qualified: `new \WC_AM_Client_2_12_2(` (wcpdf-jp-v1).
-    pattern = re.compile(r"new\s+\\?(WC_AM_Client_\d+_\d+_\d+)\s*\(")
+    pattern = re.compile(r"\bnew\s+\\?(WC_AM_Client_\d+_\d+_\d+)\s*\(")
     for path in candidates:
         with open(path, encoding="utf-8", errors="replace") as fh:
             source = fh.read()
-        match = pattern.search(source)
+        if "WC_AM_Client_" not in source:
+            continue
+        # Only code counts: an old call commented out, an example in a docblock, a string or inline HTML is skipped.
+        match = pattern.search(code_only(source))
         if match:
             return path, match.group(1), split_args(source, match.end())
-    raise InputError("no `new WC_AM_Client_X_Y_Z(` call found in the plugin")
+    raise InputError("no `new WC_AM_Client_X_Y_Z(` call found in the plugin (outside comments and strings)")
+
+
+# An open tag after inline HTML. A bare `<?` counts only before white space (a short open tag), so `<?xml` stays HTML.
+OPEN_TAG = re.compile(r"<\?(?:php(?=\s|\Z)|=|(?=\s))", re.I)
+# Where a comment, a string, a heredoc or the close tag may start in code. `#[` starts an attribute (PHP 8), not a
+# comment.
+CODE_TOKEN = re.compile(r"\?>|//|/\*|#(?!\[)|['\"`]|<<<")
+LINE_COMMENT_END = re.compile(r"\n|\?>")
+# A PHP name (a heredoc label) may hold any byte from 0x80, so any non-ASCII character of a UTF-8 file.
+NAME_START = r"A-Za-z_\x80-\U0010ffff"
+HEREDOC_START = re.compile(r"<<<[ \t]*(['\"]?)([" + NAME_START + r"][0-9" + NAME_START + r"]*)\1\r?\n")
+
+
+def comment_end(source, i):
+    """Return where a comment starting at i ends (a line comment ends before the newline or `?>`), or None."""
+    if source.startswith("/*", i):
+        end = source.find("*/", i + 2)
+        return len(source) if end < 0 else end + 2
+    if source.startswith("//", i) or (source.startswith("#", i) and not source.startswith("#[", i)):
+        end = LINE_COMMENT_END.search(source, i)
+        return end.start() if end else len(source)
+    return None
+
+
+def string_end(source, i):
+    """Return the index just after the quoted string starting at i (the end of the source if it is not closed). In a
+    double-quoted or backtick string, a `{$...}` or `${...}` is code, so a string nested in it ends where PHP ends it:
+    the quote in `"{$a["it's"]}"` does not open a string after it."""
+    quote, j = source[i], i + 1
+    while j < len(source) and source[j] != quote:
+        if source[j] == "\\":
+            j += 2
+        elif quote != "'" and source.startswith(("{$", "${"), j):
+            j = interpolation_end(source, j + 2)
+        else:
+            j += 1
+    return min(j + 1, len(source))
+
+
+def interpolation_end(source, j):
+    """Return the index just after the `}` that closes a `{$` or `${` read up to j (the end of the source if none).
+    What follows it is code, so comments, strings and heredocs in it are skipped."""
+    depth = 1
+    while j < len(source):
+        end = comment_end(source, j)
+        if end is None and source.startswith("<<<", j):
+            end = heredoc_end(source, j)
+        if end is None and source[j] in ("'", '"', "`"):
+            end = string_end(source, j)
+        if end is not None:
+            j = end
+            continue
+        if source[j] == "{":
+            depth += 1
+        elif source[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return len(source)
+
+
+def heredoc_end(source, i):
+    """Return the index just after the heredoc or nowdoc starting at i, or None when `<<<` does not start one."""
+    start = HEREDOC_START.match(source, i)
+    if not start:
+        return None
+    # The closing identifier may be indented (PHP 7.3) and ends before a character that cannot be in a name.
+    closing = re.compile(r"^[ \t]*" + re.escape(start.group(2)) + r"(?![0-9" + NAME_START + r"])", re.M)
+    close = closing.search(source, start.end())
+    return close.end() if close else len(source)
+
+
+def code_only(source):
+    """Return the source with everything but PHP code blanked (same length, newlines kept): inline HTML, comments,
+    strings and heredocs. The code of a `{$...}` in a double-quoted string is blanked with the string (PHP reads it as
+    code, but no plugin creates its client there)."""
+    out = list(source)
+
+    def blank(start, end):
+        out[start:end] = ["\n" if ch == "\n" else " " for ch in source[start:end]]
+
+    i = 0
+    while i < len(source):
+        # A file starts as inline HTML, and so does the text after each `?>`.
+        tag = OPEN_TAG.search(source, i)
+        blank(i, tag.start() if tag else len(source))
+        if not tag:
+            break
+        i = tag.end()
+        while i < len(source):
+            token = CODE_TOKEN.search(source, i)
+            if not token:
+                i = len(source)
+                break
+            i = token.start()
+            if token.group() == "?>":
+                i += 2
+                break
+            end = comment_end(source, i)
+            if end is None:
+                end = heredoc_end(source, i) if token.group() == "<<<" else string_end(source, i)
+            if end is None:
+                i += 3
+                continue
+            blank(i, end)
+            i = end
+    return "".join(out)
 
 
 def split_args(source, start):
-    """Split the call's arguments at top-level commas, starting just after its opening parenthesis."""
-    args, current, depth, quote, i = [], [], 0, None, start
+    """Split the call's arguments at top-level commas, starting just after its opening parenthesis. Comments are
+    skipped, so a comma, a quote or a parenthesis in one is not read."""
+    args, current, depth, i = [], [], 0, start
     while i < len(source):
         ch = source[i]
-        if quote:
-            current.append(ch)
-            if ch == "\\" and i + 1 < len(source):
-                current.append(source[i + 1])
-                i += 2
-                continue
-            if ch == quote:
-                quote = None
-        elif ch in ("'", '"'):
-            quote = ch
-            current.append(ch)
-        elif ch in "([{":
+        end = comment_end(source, i)
+        if end is not None:
+            current.append(" ")
+            i = end
+            continue
+        if ch in ("'", '"', "`"):
+            end = string_end(source, i)
+            current.append(source[i:end])
+            i = end
+            continue
+        if ch in "([{":
             depth += 1
-            current.append(ch)
         elif ch in ")]}":
             if depth == 0:
                 tail = "".join(current).strip()
@@ -117,14 +227,56 @@ def split_args(source, start):
                     args.append(tail)
                 return args
             depth -= 1
-            current.append(ch)
         elif ch == "," and depth == 0:
             args.append("".join(current).strip())
             current = []
-        else:
-            current.append(ch)
+            i += 1
+            continue
+        current.append(ch)
         i += 1
     raise InputError("the WC_AM_Client call is not closed")
+
+
+# A named argument (PHP 8): `name: value`. `::` (a class constant or static call) is not one.
+NAMED_ARG = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*:(?!:)\s*(.*)", re.S)
+
+
+def map_args(raw, where):
+    """Map the call's arguments to ARG_NAMES: positional ones in order, then named ones by name."""
+    call, seen_named = {}, False
+    for position, arg in enumerate(raw):
+        named = NAMED_ARG.fullmatch(arg)
+        if named:
+            seen_named = True
+            name = named.group(1)
+            if name not in ARG_NAMES:
+                raise InputError(f"{where} passes the named argument {name}:, which the client does not take")
+            if name in call:
+                raise InputError(f"{where} passes {name} twice (by position and by name, or by name twice)")
+            call[name] = named.group(2).strip()
+        elif seen_named:
+            raise InputError(f"{where} passes a positional argument after a named one ({arg})")
+        elif position < len(ARG_NAMES):
+            call[ARG_NAMES[position]] = arg
+    return call
+
+
+OCTAL = re.compile(r"0[0-7]+")
+
+
+def php_int(arg):
+    """Return the value PHP gives an unquoted decimal or octal integer literal, or None. A leading 0 makes the literal
+    octal (0274 is 188; 0188 does not parse); hexadecimal, binary and literals with _ are left unread."""
+    if re.fullmatch(r"0|[1-9][0-9]*", arg):
+        return int(arg)
+    if OCTAL.fullmatch(arg):
+        return int(arg, 8)
+    return None
+
+
+def octal_note(raw):
+    """Say how an octal literal was read, for the summary and the errors."""
+    return f" (written {raw}, an octal literal in PHP)" if OCTAL.fullmatch(raw) else ""
 
 
 def php_string(arg):
@@ -164,20 +316,24 @@ def build(opts):
 
     main_file = find_main_file(plugin_dir, opts.main_file)
     path, client_class, raw = find_client_call(plugin_dir, main_file)
-    call = dict(zip(ARG_NAMES, raw))
+    call = map_args(raw, f"{client_class} in {os.path.relpath(path, plugin_dir)}")
 
     if php_string(call.get("plugin_or_theme")) != "plugin":
         raise InputError(f"{client_class} in {path} is not created for a plugin; themes are not supported")
 
-    # The client takes any numeric parent ID (is_numeric() then absint()), so a quoted number counts too. A parent
-    # ID that is not a number here (a constant, an expression) cannot be checked; the summary says so.
+    # The client takes any numeric parent ID (is_numeric() then absint()), so a quoted number counts too, read in
+    # decimal ('0274' is 274); an unquoted one is read as PHP reads the literal (0274 is octal, 188). A parent ID
+    # that is not a number here (a constant, an expression) cannot be checked; the summary says so.
     raw_parent = (call.get("product_parent_id") or "").strip()
-    parent_match = re.fullmatch(r"(['\"]?)(\d+)\1", raw_parent)
-    parent_id = (int(parent_match.group(2)) or None) if parent_match else None
-    parent_unread = parent_match is None and raw_parent.lower() not in ("", "null", "''", '""')
+    quoted_parent = re.fullmatch(r"(['\"])(\d+)\1", raw_parent)
+    parent_value = int(quoted_parent.group(2)) if quoted_parent else php_int(raw_parent)
+    parent_id = parent_value or None
+    parent_unread = parent_value is None and raw_parent.lower() not in ("", "null", "''", '""')
 
+    # The client takes no product ID when it is empty() (null, '', 0 or 00) and names its options after the folder.
     raw_id = (call.get("product_id") or "").strip()
-    if raw_id.lower() == "null" or raw_id in ("''", '""', "0", ""):
+    id_value = php_int(raw_id)
+    if raw_id.lower() == "null" or raw_id in ("''", '""', "") or id_value == 0:
         client_has_product_id = False
         # Without a product ID the client names its options after the folder of the file it is given, which is
         # the plugin folder only for __FILE__ of the main file.
@@ -193,20 +349,24 @@ def build(opts):
         product_id = opts.product_id
         # The client's parent ID marks a variable product. The API Manager keeps a license under the variation that
         # was bought and matches the product ID exactly (3.8.1 filters even its parent fallback by the product ID),
-        # so the parent ID never finds the license: "No API resources exist" (jp4wc-pro on shop.okatora.co.jp).
+        # so the parent ID never finds the license: "No licensing resources exist" (jp4wc-pro on shop.okatora.co.jp).
         if parent_id is not None and parent_id == product_id and not opts.allow_parent_id:
             raise InputError(
-                f"--product-id {product_id} is the parent product ID the plugin passes to the client. For a variable "
+                f"--product-id {product_id} is the parent product ID the plugin passes to the client"
+                f"{octal_note(raw_parent)}. For a variable "
                 "product the API Manager keeps each license under the variation that was bought and matches the "
-                "product ID exactly, so the parent ID is refused with \"No API resources exist\". Pass the variation ID "
-                "of the internal order (the ID a customer enters on the client's settings page), or --allow-parent-id "
-                "when the product has since become a simple product whose ID is the parent ID"
+                "product ID exactly, so the parent ID is refused with \"No licensing resources exist\". Pass the "
+                "variation ID of the internal order (the ID a customer enters on the client's settings page), or "
+                "--allow-parent-id when the product has since become a simple product whose ID is the parent ID"
             )
-    elif re.fullmatch(r"\d+", raw_id):
+    elif id_value is not None:
         client_has_product_id = True
-        product_id = int(raw_id)
+        product_id = id_value
         if opts.product_id is not None and opts.product_id != product_id:
-            raise InputError(f"--product-id {opts.product_id} differs from the ID the plugin passes to the client ({product_id})")
+            raise InputError(
+                f"--product-id {opts.product_id} differs from the ID the plugin passes to the client ({product_id})"
+                + octal_note(raw_id)
+            )
     else:
         raise InputError(f"unsupported product ID argument {raw_id!r} (only null or an integer literal)")
     if product_id <= 0:
@@ -257,9 +417,12 @@ def build(opts):
         f"client       : {client_class} in {os.path.relpath(path, plugin_dir)}",
         f"plugin file  : {plugin_file}",
         f"product ID   : {product_id} ({'passed to the client' if client_has_product_id else 'supplied through wc_am_product_id_* because the plugin passes null'})"
-        + (f"; the client's parent product ID is {parent_id}" if parent_id else "")
+        + (octal_note(raw_id) if client_has_product_id else "")
+        + (f"; the client's parent product ID is {parent_id}{octal_note(raw_parent)}" if parent_id else "")
         + (
-            f"; the client's parent product ID is {raw_parent}, not read (for a variable product, pass the variation ID)"
+            f"; the client's parent product ID is {raw_parent}, not read"
+            # Only a plugin that passes null takes the product ID from --product-id; a literal one cannot be changed.
+            + ("" if client_has_product_id else " (for a variable product, pass the variation ID)")
             if parent_unread
             else ""
         ),

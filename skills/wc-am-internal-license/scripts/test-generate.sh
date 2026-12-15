@@ -41,6 +41,7 @@ has "the error asks for --product-id" "pass --product-id"
 run --plugin-dir "$P" --product-id 188 --out "$W/out/a.php"
 status "--product-id equal to the client's parent ID (a variable product) is refused" 2
 has "the error asks for the variation ID" "Pass the variation ID of the internal order"
+has "the error quotes the API Manager's error as its source writes it" "refused with \"No licensing resources exist\""
 if [ -e "$W/out/a.php" ]; then bad "nothing is written for the parent ID"; else ok "nothing is written for the parent ID"; fi
 has "the error names the way out for a product that became simple" "or --allow-parent-id"
 
@@ -252,6 +253,14 @@ plugin "$P" const-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, LICENSE_P
 run --plugin-dir "$P" --product-id 501 --out "$W/out/cp.php"
 status "a parent ID that is a constant is not checked" 0
 has "the summary says the parent ID was not read" "the client's parent product ID is LICENSE_PRODUCT_ID, not read"
+has "with a null product ID, the summary asks for the variation ID" "not read (for a variable product, pass the variation ID)"
+
+P="$W/literal-const-parent"
+plugin "$P" literal-const-parent.php "new WC_AM_Client_2_12_2( __FILE__, 190, LICENSE_PRODUCT_ID, '1.0.0', 'plugin', 'https://shop.example.com/', 'Literal', 'literal-const-parent' );"
+run --plugin-dir "$P" --out "$W/out/lcp.php"
+status "a literal product ID with a constant parent ID writes the file" 0
+has "the summary says the constant parent ID was not read" "190 (passed to the client); the client's parent product ID is LICENSE_PRODUCT_ID, not read"
+if grep -qF "pass the variation ID" <<<"$OUT"; then bad "a literal product ID is not asked to be the variation ID"; else ok "a literal product ID is not asked to be the variation ID"; fi
 
 P="$W/null-parent"
 plugin "$P" null-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'No parent', 'null-parent' );"
@@ -277,6 +286,217 @@ run --plugin-dir "$P" --product-id 501 --title "Namespaced & Co" --out "$W/out/n
 status "a fully qualified call in a namespace with --title is written" 0
 has "the summary names the client of the fully qualified call" "WC_AM_Client_2_12_2 in namespaced.php"
 contains "the product ID is the given one" "$W/out/ns2.php" "'product_id'            => 501,"
+
+# Only code is read: a call in a comment, a string or inline HTML is skipped (issue #14) -----------
+
+# main DIR TEXT: a plugin folder whose main file holds TEXT after the header.
+main() {
+	mkdir -p "$1"
+	printf '<?php\n/**\n * Plugin Name: Fixture\n */\n\n%s\n' "$2" >"$1/$(basename "$1").php"
+}
+REAL="new WC_AM_Client_2_12_2( __FILE__, 7, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'Real', 'real' );"
+OLD="new WC_AM_Client_2_12_2( __FILE__, 999, null, '1.0.0', 'plugin', 'https://old.example.com/', 'Old', 'old' );"
+# not_code NAME DESCRIPTION TEXT: TEXT holds a call that is not code; the real call comes after it.
+not_code() {
+	main "$W/nc-$1" "$3
+$REAL"
+	run --plugin-dir "$W/nc-$1" --out "$W/out/nc-$1.php"
+	status "a call $2 is skipped" 0
+	contains "a call $2: the product ID is the real call's" "$W/out/nc-$1.php" "'product_id'            => 7,"
+}
+not_code line "in a // comment" "// $OLD"
+not_code hash "in a # comment" "# $OLD"
+not_code block "in a /* */ comment" "/* $OLD */"
+not_code docblock "in a docblock" "/**
+ * Example: $OLD
+ */"
+not_code double "in a double-quoted string" "\$help = \"Example: $OLD\";"
+not_code single "in a single-quoted string" "\$help = 'Example: new WC_AM_Client_2_12_2( __FILE__, 999 )';"
+# In these, an apostrophe read as code would open a string that hides the real call; no // in them resets the line.
+OLD_SHORT="new WC_AM_Client_2_12_2( __FILE__, 999 )"
+not_code html "in inline HTML (with a ? and an apostrophe)" "?>
+<p>Ready? Don't forget: $OLD_SHORT</p>
+<?php"
+not_code comment-close "in inline HTML after a // comment closed by ?>" "// leave PHP here ?>
+<p>Don't forget: $OLD_SHORT</p>
+<?php"
+not_code heredoc "in a heredoc (with an apostrophe and a line that starts with its name)" "\$text = <<<TXT
+TXTS do not end it. Don't call $OLD_SHORT
+TXT;"
+not_code heredoc-space "in a heredoc opened with a space (<<< TXT)" "\$text = <<< TXT
+Don't call $OLD_SHORT
+TXT;"
+not_code heredoc-quoted "in a heredoc with a quoted name (<<<\"TXT\")" "\$text = <<<\"TXT\"
+Don't call $OLD_SHORT
+TXT;"
+not_code nowdoc "in a nowdoc (with an apostrophe and an indented end)" "\$text = <<<'TXT'
+	Don't call $OLD_SHORT
+	TXT;"
+not_code renew "after another word (renew)" "re$OLD"
+not_code other-namespace "of a class in another namespace" "\$x = new Foo\\${OLD#new }"
+not_code backtick "in a backtick string (with an apostrophe)" "\$out = \`echo Don't $OLD_SHORT\`;"
+CR=$'\r'
+not_code crlf-heredoc "in a heredoc with CRLF line ends (with an apostrophe)" "\$text = <<<TXT$CR
+Don't call $OLD_SHORT$CR
+TXT;$CR"
+# The code of a {$...} in a string is read as PHP reads it, so a string nested in it ends where PHP ends it.
+not_code nested-quote "in a comment after a string nested in {\$...}" "\$s = \"v: {\$o->get(\"don't\")}\";
+// Don't: $OLD"
+# nested NAME DESCRIPTION TEXT: the real call comes after TEXT, whose apostrophe opens no string.
+nested() {
+	main "$W/nested-$1" "$3
+$REAL"
+	run --plugin-dir "$W/nested-$1" --out "$W/out/nested-$1.php"
+	status "the call after $2 is read" 0
+	contains "the call after $2 gives the product ID" "$W/out/nested-$1.php" "'product_id'            => 7,"
+}
+nested curly "a string nested in {\$...}" "\$s = \"v: {\$a[\"it's\"]}\";"
+nested dollar "a string nested in \${...}" "\$s = \"v: \${a[\"it's\"]}\";"
+nested depth "a string after braces nested in {\$...}" "\$s = \"v: {\$o->{'a'}[\"it's\"]}\";"
+nested brace "a brace in a string nested in {\$...}" "\$s = \"v: {\$a[\"}\"]}\";"
+nested heredoc "a heredoc nested in {\$...}" "\$s = \"v: {\$a[<<<EOT
+it's
+EOT]}\";"
+nested single "a {\$ in a single-quoted string" "\$s = '{\$a';"
+# Comments in a {$...} are code's: a quote or a brace in one is not read.
+not_code interp-comment "in a comment after a comment in {\$...}" "\$s = \"{\$a /* it's */}\";
+// Don't use } or \" here: $OLD"
+main "$W/interp-arg" "new WC_AM_Client_2_12_2( __FILE__, 7, null, \"{\$v /* it's */}\", 'plugin', 'https://shop.example.com/', 'Real', 'real' );
+// Don't } \" x, 'plugin', 'https://old.example.com/', 'Old', 'old' );"
+run --plugin-dir "$W/interp-arg" --out "$W/out/interp-arg.php"
+status "a comment in a {\$...} of an argument: the call is read" 0
+contains "a comment in a {\$...} of an argument: the API URL is the call's" "$W/out/interp-arg.php" "'api_url'               => 'https://shop.example.com/',"
+# A // or # comment in a {$...} ends at the line end: a quote or a brace in it is not read.
+not_code interp-line-comment "in a comment after a // comment in {\$...}" "\$s = \"{\$a // it's
+}\";
+// Don't use } or \" here: $OLD"
+not_code interp-hash-comment "in a comment after a # comment in {\$...}" "\$s = \"{\$a # it's
+}\";
+// Don't use } or \" here: $OLD"
+# A PHP name may hold any non-ASCII character, so a heredoc label may too, and its closing line ends only before a
+# character that cannot be in a name.
+not_code nonascii-label "in a heredoc with a non-ASCII label" "\$text = <<<É
+Don't call $OLD_SHORT
+É;"
+not_code nonascii-label-interp "in a comment after a heredoc with a non-ASCII label in {\$...}" "\$s = \"{\$a[<<<É
+it's
+É
+]}\";
+// Don't use } or \" here: $OLD"
+not_code label-then-nonascii "in a comment after a heredoc line that starts with its label and a non-ASCII character" "\$s = \"{\$a[<<<EOT
+EOT。it's
+EOT
+]}\";
+// Don't use } or \" here: $OLD"
+
+main "$W/attribute" "#[Fixture] function fixture_license() { $REAL }"
+run --plugin-dir "$W/attribute" --out "$W/out/attribute.php"
+status "#[ starts an attribute, not a comment: the call after it on the line is read" 0
+contains "the call after an attribute gives the product ID" "$W/out/attribute.php" "'product_id'            => 7,"
+
+# The call is the last line, so a #[ read as a comment would take its closing parenthesis.
+main "$W/attribute-arg" "new WC_AM_Client_2_12_2( __FILE__, 7, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'Attr', 'attr', array(), #[Fixture] fn () => false );"
+run --plugin-dir "$W/attribute-arg" --out "$W/out/attribute-arg.php"
+status "#[ in the arguments starts an attribute, not a comment" 0
+
+mkdir -p "$W/upper-tag"
+printf '<?PHP\n/**\n * Plugin Name: Fixture\n */\n\n%s\n' "$REAL" >"$W/upper-tag/upper-tag.php"
+run --plugin-dir "$W/upper-tag" --out "$W/out/upper-tag.php"
+status "an upper-case <?PHP opens PHP code" 0
+
+main "$W/only-commented" "// $OLD"
+run --plugin-dir "$W/only-commented" --product-id 1 --out "$W/out/only-commented.php"
+status "a plugin whose only call is commented out is refused" 2
+has "the error says the call is looked for outside comments" "call found in the plugin (outside comments and strings)"
+
+# Comments and named arguments in the call (issue #14) -------------------------------------------
+
+P="$W/commented-args"
+plugin "$P" commented-args.php "new WC_AM_Client_2_12_2(
+			__FILE__, // the main file (the options are named after its folder)
+			null, /* the product ID, entered by the customer, */ 188, # the parent: a variable product, don't pass it
+			'1.0#1', 'plugin', 'https://shop.example.com/', 'Commented', 'commented'
+		);"
+run --plugin-dir "$P" --product-id 190 --out "$W/out/ca.php"
+status "comments between the arguments (with commas, quotes and parentheses) are skipped" 0
+has "the parent ID between comments is read" "the client's parent product ID is 188"
+contains "the arguments after a # in a string are read" "$W/out/ca.php" "'api_url'               => 'https://shop.example.com/',"
+
+P="$W/named"
+plugin "$P" named.php "new WC_AM_Client_2_12_2( __FILE__, null, software_version: '1.0.0', api_url: 'https://shop.example.com/', plugin_or_theme: 'plugin', product_parent_id: 188, software_title: 'Named', text_domain: 'named' );"
+run --plugin-dir "$P" --product-id 188 --out "$W/out/na.php"
+status "named arguments: the parent ID read by name is refused as --product-id" 2
+has "named arguments: the error names the parent ID" "--product-id 188 is the parent product ID"
+run --plugin-dir "$P" --product-id 190 --out "$W/out/na.php"
+status "named arguments in another order are read by name" 0
+contains "named arguments: the API URL is read by name" "$W/out/na.php" "'api_url'               => 'https://shop.example.com/',"
+contains "named arguments: the title is read by name" "$W/out/na.php" "'title'                 => 'Named',"
+
+P="$W/named-unknown"
+plugin "$P" named-unknown.php "new WC_AM_Client_2_12_2( __FILE__, 7, null, '1.0.0', 'plugin', 'https://shop.example.com/', title: 'Unknown' );"
+run --plugin-dir "$P" --out "$W/out/nu.php"
+status "a named argument the client does not take is refused" 2
+has "the error names the unknown argument" "passes the named argument title:, which the client does not take"
+
+P="$W/named-twice"
+plugin "$P" named-twice.php "new WC_AM_Client_2_12_2( __FILE__, 7, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'Twice', product_id: 8 );"
+run --plugin-dir "$P" --out "$W/out/nt.php"
+status "an argument passed by position and by name is refused" 2
+has "the error names the argument passed twice" "passes product_id twice"
+
+P="$W/named-first"
+plugin "$P" named-first.php "new WC_AM_Client_2_12_2( file: __FILE__, 7, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'Order', 'order' );"
+run --plugin-dir "$P" --out "$W/out/nf.php"
+status "a positional argument after a named one is refused" 2
+has "the error names the positional argument" "passes a positional argument after a named one (7)"
+
+P="$W/class-constant-parent"
+plugin "$P" class-constant-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, License::PARENT_ID, '1.0.0', 'plugin', 'https://shop.example.com/', 'Static', 'static' );"
+run --plugin-dir "$P" --product-id 501 --out "$W/out/cc.php"
+status "a class constant (::) is not a named argument" 0
+has "the summary says the class constant was not read" "the client's parent product ID is License::PARENT_ID, not read"
+
+# Integer literals are read as PHP reads them: a leading 0 makes one octal (issue #14) -------------
+
+P="$W/octal-parent"
+plugin "$P" octal-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, 0274, '1.0.0', 'plugin', 'https://shop.example.com/', 'Octal', 'octal-parent' );"
+run --plugin-dir "$P" --product-id 188 --out "$W/out/op.php"
+status "an octal parent ID (0274 is 188 in PHP) is refused as --product-id 188" 2
+has "the error says the parent ID is octal" "--product-id 188 is the parent product ID the plugin passes to the client (written 0274, an octal literal in PHP)."
+run --plugin-dir "$P" --product-id 274 --out "$W/out/op.php"
+status "the octal parent ID's digits read in decimal are not the parent ID" 0
+has "the summary names the octal parent ID's value" "the client's parent product ID is 188 (written 0274, an octal literal in PHP)"
+
+P="$W/bad-octal-parent"
+plugin "$P" bad-octal-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, 0188, '1.0.0', 'plugin', 'https://shop.example.com/', 'Octal', 'bad-octal-parent' );"
+run --plugin-dir "$P" --product-id 188 --out "$W/out/bop.php"
+status "0188 (no PHP integer: 8 is not an octal digit) is not taken for 188" 0
+has "the summary says 0188 was not read" "the client's parent product ID is 0188, not read"
+
+P="$W/quoted-zero-parent"
+plugin "$P" quoted-zero-parent.php "new WC_AM_Client_2_12_2( __FILE__, null, '0188', '1.0.0', 'plugin', 'https://shop.example.com/', 'Quoted', 'quoted-zero-parent' );"
+run --plugin-dir "$P" --product-id 188 --out "$W/out/qzp.php"
+status "a quoted parent ID with a leading 0 is read in decimal (absint) and refused" 2
+
+P="$W/octal-id"
+plugin "$P" octal-id.php "new WC_AM_Client_2_12_2( __FILE__, 0177, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'Octal', 'octal-id' );"
+run --plugin-dir "$P" --out "$W/out/oi.php"
+status "an octal product ID is written" 0
+contains "an octal product ID is the value PHP gives it (0177 is 127)" "$W/out/oi.php" "'product_id'            => 127,"
+has "the summary says the product ID is octal" "product ID   : 127 (passed to the client) (written 0177, an octal literal in PHP)"
+run --plugin-dir "$P" --product-id 177 --out "$W/out/oi.php"
+status "--product-id with the octal product ID's digits is refused" 2
+has "the error names the value and the literal" "differs from the ID the plugin passes to the client (127) (written 0177, an octal literal in PHP)"
+
+P="$W/zero-zero-id"
+plugin "$P" zero-zero-id.php "new WC_AM_Client_2_12_2( __FILE__, 00, null, '1.0.0', 'plugin', 'https://shop.example.com/', 'Zero', 'zero-zero-id' );"
+run --plugin-dir "$P" --out "$W/out/zz.php"
+status "a product ID of 00 (0, empty() for the client) asks for --product-id" 2
+has "the error for 00 asks for --product-id" "pass --product-id"
+run --plugin-dir "$P" --product-id 5 --out "$W/out/zz.php"
+status "a product ID of 00 with --product-id is written" 0
+if grep -qF "written 00" <<<"$OUT"; then bad "the summary does not call the 00 that is not passed octal"; else ok "the summary does not call the 00 that is not passed octal"; fi
+contains "a product ID of 00: the client gets no product ID" "$W/out/zz.php" "'client_has_product_id' => false,"
 
 echo
 echo "passed: $PASS, failed: $FAIL"
