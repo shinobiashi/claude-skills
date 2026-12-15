@@ -4,8 +4,8 @@
 //                        [--target 290] [--limit 300] [--start <group or line id>] [--gap 0.15] [--no-open]
 //   <script>     a Markdown script or a JSON list of lines (see takes.cjs). It is read again on every
 //                page load, so a changed line shows up without a restart.
-//   <takes dir>  where the takes are saved: <id>.wav is the voice only (the key press at the start and the
-//                silence around the voice are cut off), raw/<id>.wav the take as recorded, old/ earlier takes.
+//   <takes dir>  where the takes are saved: <id>.wav is the voice only (the silence and the key press around
+//                it are cut off), raw/<id>.wav the take as recorded, old/ earlier takes.
 //   --target, --limit   seconds the whole narration should and must fit in; the page shows the projection.
 //   --start      the group (or line) the page opens on, when nothing in it is recorded yet.
 // The page opens in the browser. Stop the server with Ctrl+C.

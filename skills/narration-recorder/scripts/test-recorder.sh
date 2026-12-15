@@ -72,14 +72,18 @@ voice() {
 		-filter_complex "[2:a]volume=${3:-0.5}[v];[0:a][1:a][v][3:a]concat=n=4:v=0:a=1" -ar 44100 -ac 1 "$1"
 }
 
-# close_voice <file> <seconds of tone>: a key press that is still dying away when the voice starts
-# (12 dB down after 0.4 s, like a real key: never quiet enough to count as a pause).
-close_voice() {
-	ffmpeg -hide_banner -loglevel error -y \
-		-f lavfi -i "sine=frequency=300:duration=0.4" \
-		-f lavfi -i "sine=frequency=220:duration=$2" \
-		-f lavfi -i "anoisesrc=color=white:amplitude=0.0005:duration=0.8" \
-		-filter_complex "[0:a]volume='4*exp(-3.5*t)':eval=frame[k];[1:a]volume=4[v];[k][v][2:a]concat=n=3:v=0:a=1" -ar 44100 -ac 1 "$1"
+# scene <file> <seconds> <wave: 0 or 1> <from>-<to>[:<level>[:<hertz>]]...: a take of that length, of room noise and
+# sounds at the given times (level 0.1 and 220 Hz unless given). With the wave, it opens the way real recordings
+# do (110 takes measured): a step to -0.027 after 6 ms that dies away with a time constant of 0.19 s.
+scene() {
+	local out="$1" length="$2" expr='0.0005*(2*random(0)-1)' part span level hertz
+	if [ "$3" = "1" ]; then expr="$expr-0.027*gte(t,0.006)*exp(-(t-0.006)/0.19)"; fi
+	shift 3
+	for part in "$@"; do
+		IFS=: read -r span level hertz <<<"$part"
+		expr="$expr+${level:-0.1}*sin(2*PI*${hertz:-220}*t)*between(t,${span%-*},${span#*-})"
+	done
+	ffmpeg -hide_banner -loglevel error -y -f lavfi -i "aevalsrc='$expr':s=48000:d=$length" -ac 1 -c:a pcm_s16le "$out"
 }
 # bare_voice <file> <seconds of tone>: the voice starts with the take, and there is no key press.
 bare_voice() {
@@ -214,10 +218,10 @@ check "the refused take moves nothing to old/" test "$(find "$WORK/takes/old" -n
 check "a text that is not URL-encoded is refused" test "$(code -X POST -H 'X-Line-Text: %E3' -H 'Content-Type: audio/wav' --data-binary "@$WORK/b.wav" "$BASE/api/take/01-01")" = "400"
 check "a refused take of a text not URL-encoded leaves the take in place" test "$(cksum <"$WORK/takes/01-01.wav")" = "$SUM_BEFORE"
 
-echo "key press close to the voice"
-close_voice "$WORK/close.wav" 2.0
+echo "voice close to the start of the recording"
+scene "$WORK/close.wav" 3.2 1 0.4-2.4
 TAKE="$(curl -s -X POST -H 'Content-Type: audio/wav' --data-binary "@$WORK/close.wav" "$BASE/api/take/02-01")"
-check "a key press the voice follows at once is cut off (2.0 s of voice + margins)" between "$(field "$TAKE" 'o.length')" 2.25 2.5
+check "a voice over the end of the opening wave is cut out (2.0 s of voice + margins)" between "$(field "$TAKE" 'o.length')" 2.4 2.5
 bare_voice "$WORK/bare.wav" 2.0
 TAKE="$(curl -s -X POST -H 'Content-Type: audio/wav' --data-binary "@$WORK/bare.wav" "$BASE/api/take/02-01")"
 check "a voice that starts with the take is kept whole" between "$(field "$TAKE" 'o.length')" 2.25 2.4
@@ -334,6 +338,45 @@ node "$SRC/takes.cjs" join "$WORK/many.json" "$WORK/many" M "$WORK/out/many.wav"
 BEATS="$(cat "$WORK/out/many.beats.json")"
 check "the beats of 40 lines add up to the joined file to the millisecond" near "$(field "$BEATS" 'o.beats.reduce((a, b) => a + b.seconds, 0)')" "$(seconds "$WORK/out/many.wav")" 0.0015
 check "the first 20 beats end where line 21 starts" near "$(field "$BEATS" 'o.beats.slice(0, 20).reduce((a, b) => a + b.seconds, 0)')" 13.09 0.0015
+
+echo "the first word is kept"
+# cut <scene arguments...>: the seconds kept of such a take.
+cut() {
+	scene "$WORK/scene.wav" "$@"
+	node -e 'console.log(require(require("path").resolve(process.argv[1])).cleanTake(process.argv[2], process.argv[3]).length)' "$SRC/takes.cjs" "$WORK/scene.wav" "$WORK/scene-cut.wav"
+}
+# flags <scene arguments...>: what check says of such a take, or "clean".
+flags() {
+	local takes
+	takes="$(mktemp -d "$WORK/scene-takes.XXXXXX")"
+	scene "$WORK/scene.wav" "$@"
+	node -e 'const t = require(require("path").resolve(process.argv[1])); const line = { id: "A1", text: "A line." }; t.saveTake(process.argv[2], line, process.argv[3]); console.log(t.check([line], process.argv[2]).rows[0].flags.join("; ") || "clean")' "$SRC/takes.cjs" "$takes" "$WORK/scene.wav"
+}
+AT_ONCE='voice starts at the very start of the take (cut off?)'
+check "a short first word with nothing before it is kept" between "$(cut 3.4 0 0.1-0.3 0.6-2.6)" 2.8 2.95
+check "a short first word after the opening wave is kept" between "$(cut 3.6 1 0.3-0.5 0.8-2.8)" 2.9 3.0
+check "a short first word within the opening wave is kept" between "$(cut 3.45 1 0.15-0.35 0.65-2.65)" 2.85 2.97
+check "the opening wave is cut off a take read after a wait" between "$(cut 3.8 1 1.0-3.0)" 2.4 2.5
+check "the opening wave is cut off a quiet voice too" between "$(cut 3.8 1 1.0-3.0:0.03)" 2.4 2.5
+check "a tick at the very start is cut off" between "$(cut 3.4 0 0-0.09:0.1:1000 0.6-2.6)" 2.4 2.5
+check "a longer sound at the very start is kept" between "$(cut 3.4 0 0-0.2 0.6-2.6)" 2.8 2.95
+check "check flags a longer sound at the very start" test "$(flags 3.4 0 0-0.2 0.6-2.6)" = "$AT_ONCE"
+check "check flags a voice right after the tick of the opening wave" test "$(flags 2.9 1 0.05-2.05:0.03)" = "$AT_ONCE"
+check "check passes a voice 0.1 s after the tick" test "$(flags 2.9 1 0.12-2.1:0.03)" = "clean"
+check "check passes a short first word after the opening wave" test "$(flags 3.6 1 0.3-0.5 0.8-2.8)" = "clean"
+# The step that opens the recording is a click: the largest jump between two samples of the first 0.02 s.
+cut 2.9 1 0.1-2.1 >/dev/null
+check "the step that opens the recording is not in the take" between "$(node -e '
+const pcm = require("child_process").execFileSync("ffmpeg", ["-v", "error", "-i", process.argv[1], "-t", "0.02", "-f", "s16le", "-"]);
+let jump = 0;
+for (let i = 2; i + 1 < pcm.length; i += 2) jump = Math.max(jump, Math.abs(pcm.readInt16LE(i) - pcm.readInt16LE(i - 2)) / 32768);
+console.log(jump);
+' "$WORK/scene-cut.wav")" 0.00001 0.005
+
+echo "the end of the voice"
+check "the key press that stops the recording is cut off" between "$(cut 3.05 0 0.5-2.5 2.9-2.98)" 2.4 2.5
+check "an ending that only the low frequencies carry is kept" between "$(cut 3.8 0 0.5-2.5 2.5-3.0:0.04:50)" 2.9 3.0
+check "a quiet voice is kept to its end beside a low rumble" between "$(cut 3.3 0 0.5-2.5:0.01 0.5-1.2:0.1:30)" 2.4 2.5
 
 echo "takes replaced within the same second"
 node -e '
