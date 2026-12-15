@@ -22,11 +22,22 @@ PRがマージされたら「そのタスクは完了」。次のタスクにき
 - **フォーク運用の検出**: `git remote -v` で `upstream` リモートの有無を確認する。`upstream` があれば PR のマージ先は upstream（本流）であり、以降のマージ判定はすべて **`upstream/<default>` を基準**にする（`origin/<default>` はフォークで、本流より遅れていることが多い）。`gh` コマンドはデフォルトで本流リポジトリを見るため、フォークのブランチ指定には `--repo <本流> --head <フォークowner>:<branch>` が必要な点にも注意。
 - デフォルトブランチを検出する: `git symbolic-ref --short refs/remotes/origin/HEAD`。取得できなければ `main` を想定（必要なら `master`/`develop` をユーザーに確認）。
 - マージ済みブランチ名は、引数 `$ARGUMENTS`（ブランチ名または PR 番号）があればそれを、無ければ現在のブランチ名を採用する。
-- **対象の PR が本当にマージ済みかを確かめる**: `gh pr view <ブランチ名 or PR番号> --json number,state,mergeCommit,headRefName`。
+- **対象の PR が本当にマージ済みかを確かめる**: `gh pr view <ブランチ名 or PR番号> --json number,state,mergeCommit,headRefName,baseRefName`。
   現在のブランチの PR が `MERGED` でないとき（別の PR をマージした直後に、次の作業ブランチにいる場合）は、
   `gh pr list --state merged --limit 5 --json number,headRefName,mergedAt` で直近にマージされた PR を見る。ローカルにブランチが
   残っているものが 1 件だけならそれを対象にし、その旨を報告する。複数あればどれの後始末かをユーザーに確認する。
   未マージの作業ブランチは片付けの対象にしない（jp4wc-pro で、PR #3 のマージ後に PR #5 のブランチ上で実行された）。
+- **変更が `<default>` に届いたかを確かめる**。`MERGED` は「PR の base に入った」という意味でしかない。別の PR のブランチに積んだ PR は、
+  下の PR を先にマージしても base が変わらず（下のブランチを削除したときだけ GitHub が変える）、そのままマージすると変更は下のブランチに残る
+  （wcpdf-jp-v2 PR #43。`MERGED` なのに `main` には入っていなかった）。`git fetch origin` の後で見る（フォーク運用では `upstream`）:
+  ```bash
+  git fetch origin <mergeCommit.oid>   # base のブランチが消えていると、マージコミットが手元に無い
+  git merge-base --is-ancestor <mergeCommit.oid> origin/<default>; echo "exit $?"   # 0 = 届いている、1 = 届いていない、128 = エラー（何も分からない）
+  ```
+  - base が `<default>` でも念のため回す。「届いていない」でも、下のブランチが後から squash / rebase で入った場合や、PR を作り直した後は、内容だけが入っていることがある。
+    その PR が変えたファイルについて `git diff origin/<default> <mergeCommit.oid> -- <ファイル>` を見て、PR の変更が `<default>` に無いことを確かめてから判断する
+  - 本当に届いていなければ、最終報告の先頭で伝え、同じブランチから `<default>` あての PR を作り直すことを提案する（マージ済みの PR の base は変えられない。作成は承認後）。
+    **届くまで、その PR のブランチも base のブランチも消さない**（リモートも）
 
 ### 2. デフォルトブランチを最新化する
 - 通常: `git switch <default>`（古い環境なら `git checkout <default>`）→ `git pull`。

@@ -907,6 +907,9 @@
   を明記した
 
 ### Changed
+- `post-merge`: 手順 1 に、変更がデフォルトブランチに届いたかを確かめる手順を追加（`baseRefName` も読み、`git merge-base --is-ancestor <mergeCommit.oid> origin/<default>` で見る）。
+  別の PR のブランチに積んだ PR は、`MERGED` でも下のブランチに入っただけのことがある。届いていなければ PR の作り直しを提案し、届くまで両方のブランチを消さない。
+  背景: wcpdf-jp-v2 の PR #43（`Tested up to` の更新）が、下の PR #42 が `main` に入った 17 秒後に #42 のブランチへマージされ、`main` に届いていなかった（post-merge の手順 6 で提案 → ユーザー指示で実装）。
 - `wc-am-internal-license`: 「限界・注意」の、販売サイトの API Manager が POST の本文の値を読むかを「本物の販売サイトでは未実測」としていた記述を、確かめた結果に直した。
   2026-11-19 に jp4wc-pro（shop.okatora.co.jp）で本文の値の `activate` が通っていたのに書き直していなかった。2026-12-05 に wcpdf-jp-v2 のデモサイト（テンプレート 1.2.2・商品 10566）で、
   wc4jp-pro.work が本文の値で有効化し、送り直した `update` での更新のテストも通った（送り直す要求の URL に残るのは `wc-api` だけ）。`status`・`plugininformation` は個別には確かめていないと書いた。
