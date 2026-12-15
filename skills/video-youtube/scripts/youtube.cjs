@@ -519,10 +519,11 @@ function tagsLength(text) {
 }
 
 const CHAPTER = /^\s*((?:\d+:)?\d{1,2}:\d{2})(?!\d)/;
+const TITLED = /[^\s\p{P}|]/u; // More than spaces, dashes and the like after the time.
 const toSeconds = (text) => text.split(':').reduce((a, n) => a * 60 + Number(n), 0);
 
 function checkChapters(rows, scenes, joined, say) {
-  const found = rows.map((r) => ({ line: r.line, at: (CHAPTER.exec(r.text) || [])[1] })).filter((r) => r.at);
+  const found = rows.map((r) => ({ ...r, at: (CHAPTER.exec(r.text) || [])[1] })).filter((r) => r.at);
   if (!found.length) {
     say('LOOK', 'description: no chapters (a "0:00 Title" line for each)');
     return;
@@ -530,6 +531,7 @@ function checkChapters(rows, scenes, joined, say) {
   for (const c of found) {
     c.time = toSeconds(c.at);
     if (c.at.split(':').slice(1).some((n) => Number(n) > 59)) say('NG', `line ${c.line}: ${c.at} is not a time`);
+    if (!TITLED.test(c.text.replace(CHAPTER, ''))) say('NG', `line ${c.line}: the chapter at ${c.at} has no title`);
   }
   for (const p of chapterProblems(found.map((c) => c.time), scenes && endOf(scenes, joined))) say('NG', 'chapters: ' + p);
   if (!scenes) {

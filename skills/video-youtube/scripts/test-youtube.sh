@@ -774,6 +774,21 @@ times "a time that is none" '0:00 One
 0:15 Two
 0:62 Three
 1:46 Four' 'line 16: 0:62 is not a time'
+times "a time without a title" '0:00 One
+0:15
+1:02 Three
+1:46 Four' 'line 15: the chapter at 0:15 has no title'
+times "a dash alone is no title" '0:00 One
+0:15 Two
+1:02 –
+1:46 |' 'line 16: the chapter at 1:02 has no title'
+has "nor is a bar" 'NG    line 17: the chapter at 1:46 has no title'
+notes "$TITLE" '0:00 🎉
+0:15 2
+1:02 – はじめに
+1:46 | Four' 'a' 'b'
+check --scenes "$P/scenes"
+status "an emoji, a number, and a title after a dash are titles" 0
 notes "$TITLE" '0:00 One
 0:05 Two
 1:02 Three' 'a' 'b'
