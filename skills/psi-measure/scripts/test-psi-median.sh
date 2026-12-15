@@ -77,6 +77,14 @@ jq_is "json mobile median" "d['summary']['formFactors']['mobile']['median']" "75
 jq_is "json desktop tbt median" "d['summary']['formFactors']['desktop']['metrics']['tbt']" "210"
 jq_is "json median run index" "d['summary']['formFactors']['desktop']['medianRun']" "2"
 jq_is "json spread" "d['summary']['formFactors']['mobile']['spread']" "12"
+jq_is "json lists the spread warnings" "[w.startswith(('モバイル のスコアの幅が 12 点ある（73〜85）', 'デスクトップ のスコアの幅が 20 点ある（78〜98）')) for w in d['warnings'] if 'スコアの幅' in w]" "[true, true]"
+has "json prints the spread warnings to stderr" "psi-median: warning: デスクトップ のスコアの幅が 20 点ある"
+run "$W/three.jsonl" --format json --spread 12
+jq_is "--spread applies to json too" "[w.startswith('デスクトップ のスコアの幅が 20 点ある') for w in d['warnings'] if 'スコアの幅' in w]" "[true]"
+run "$W/three.jsonl" --format json --lang en
+jq_is "--lang en json spread warning" "[w for w in d['warnings'] if 'spread' in w][:1]" '["Mobile scores spread over 12 points (73-85); consider more runs or measuring again later"]'
+run "$W/three.jsonl"
+hasnt "markdown keeps the spread warning below the table only" "psi-median: warning: デスクトップ のスコアの幅"
 
 # Even number of runs: the lower median, so the value was observed ----------------------------
 
@@ -197,6 +205,21 @@ run "$W/latest.jsonl" --format json
 has "a reuse of the latest equal run is named with it" "3 回目は 2 回目と 12 個の値がすべて同じなので"
 jq_is "a reuse of the latest equal run is left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2]"
 
+# Rows out of time order (a later row captured earlier): the distance counts, not its sign.
+{
+	AT='"2026/11/24 12:05:00"' line 1 75 10500 78 290
+	AT='"2026/11/24 12:00:00"' line 2 75 10500 78 290
+} >"$W/reversed.jsonl"
+run "$W/reversed.jsonl" --format json
+jq_is "equal values captured 5 min earlier than the row before are counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2]"
+has "a row captured earlier is warned about as equal values" "2 回目は 1 回目と 12 個の値がすべて同じだが、計測日時が離れている（2026/11/24 12:05:00 / 2026/11/24 12:00:00）"
+{
+	AT='"2026/11/24 12:00:30"' line 1 75 10500 78 290
+	AT='"2026/11/24 12:00:00"' line 2 75 10500 78 290
+} >"$W/reversed-close.jsonl"
+run "$W/reversed-close.jsonl" --format json
+jq_is "equal values captured 30 s earlier than the row before are a reuse" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+
 # A missing capture time cannot rule reuse out.
 {
 	line 1 75 10500 78 290
@@ -204,15 +227,94 @@ jq_is "a reuse of the latest equal run is left out" "[n for n, _ in d['summary']
 } >"$W/at-null.jsonl"
 run "$W/at-null.jsonl" --format json
 jq_is "equal values without a capture time are a reuse" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+has "a missing capture time is named in the warning" "2 回目は 1 回目と 12 個の値がすべて同じで、計測日時（2026/11/24 12:00:00 / -）からは 60 秒以上離れていると確かめられないので、PSI が結果を使い回したとみて除外した（/analysis/https-example-com/r2）"
+hasnt "a missing capture time is not called apart" "計測日時が離れている"
 
-# A capture time that is not YYYY/M/D H:MM:SS (the English UI) is compared as a string.
+# Lighthouse's "Captured at" (what the English UI gave before 2026-12-15) is read to the minute:
+# the same minute is a reuse, two minutes apart are at least 61 s apart.
 {
 	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 1 75 10500 78 290
 	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 2 75 10500 78 290
 	AT='"Captured at Nov 24, 2026, 12:02 PM GMT+9"' line 3 75 10500 78 290
 } >"$W/at-text.jsonl"
 run "$W/at-text.jsonl" --format json
-jq_is "unparsed capture times: equal is a reuse, different is counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 3]"
+jq_is "minute capture times: the same minute is a reuse, two minutes apart are counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 3]"
+has "the same minute is called a reuse" "2 回目は 1 回目と 12 個の値がすべて同じなので、PSI が結果を使い回したとみて除外した"
+has "two minutes apart are called apart" "3 回目は 1 回目と 12 個の値がすべて同じだが、計測日時が離れている"
+
+# One minute apart can be 1 s or 119 s: not shown to be 60 s apart, so left out, and not called apart.
+{
+	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 1 75 10500 78 290
+	AT='"Captured at Nov 24, 2026, 12:01 PM GMT+9"' line 2 75 10500 78 290
+} >"$W/at-minute.jsonl"
+run "$W/at-minute.jsonl" --format json
+jq_is "one minute apart to the minute is left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+has "one minute apart says the times cannot show it" "2 回目は 1 回目と 12 個の値がすべて同じで、計測日時（Captured at Nov 24, 2026, 12:00 PM GMT+9 / Captured at Nov 24, 2026, 12:01 PM GMT+9）からは 60 秒以上離れていると確かめられない"
+hasnt "one minute apart is not called apart" "計測日時が離れている"
+run "$W/at-minute.jsonl" --lang en
+has "--lang en unsure warning" "run 2 skipped: all twelve values equal run 1, and the capture times (Captured at Nov 24, 2026, 12:00 PM GMT+9 / Captured at Nov 24, 2026, 12:01 PM GMT+9) do not show the runs were 60 seconds or more apart"
+
+# The Japanese form without seconds is read to the minute as well.
+{
+	AT='"2026/11/24 12:00"' line 1 75 10500 78 290
+	AT='"2026/11/24 12:01"' line 2 75 10500 78 290
+	AT='"2026/11/24 12:03"' line 3 75 10500 78 290
+} >"$W/at-ja-minute.jsonl"
+run "$W/at-ja-minute.jsonl" --format json
+jq_is "Japanese minutes: one minute apart is left out, two are counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 3]"
+
+# Capture times that cannot be read at all cannot show the distance either.
+{
+	AT='"sometime"' line 1 75 10500 78 290
+	AT='"much later"' line 2 75 10500 78 290
+} >"$W/at-unreadable.jsonl"
+run "$W/at-unreadable.jsonl" --format json
+jq_is "unreadable capture times are left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+hasnt "unreadable capture times are not called apart" "計測日時が離れている"
+
+# PSI's own "Report from" line (English UI) is read to the second, noon included: 11:59:30 AM and
+# 12:00:20 PM are 50 s apart (a reuse); 12:00:20 PM and 12:01:30 PM are 70 s apart.
+{
+	AT='"Report from Nov 24, 2026, 11:59:30 AM"' line 1 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 12:00:20 PM"' line 2 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 12:01:30 PM"' line 3 75 10500 78 290
+} >"$W/at-en.jsonl"
+run "$W/at-en.jsonl" --format json
+jq_is "English seconds: 50 s across noon is a reuse, 70 s later is counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 3]"
+has "English seconds: the reuse is named" "2 回目は 1 回目と 12 個の値がすべて同じなので、PSI が結果を使い回したとみて除外した"
+has "English seconds: 70 s apart is called apart" "3 回目は 1 回目と 12 個の値がすべて同じだが、計測日時が離れている"
+
+# Chrome may put a narrow no-break space (U+202F) before AM/PM.
+NNBSP="$(printf '\342\200\257')"
+{
+	AT="\"Report from Nov 24, 2026, 11:59:00${NNBSP}AM\"" line 1 75 10500 78 290
+	AT="\"Report from Nov 24, 2026, 12:00:01${NNBSP}PM\"" line 2 75 10500 78 290
+} >"$W/at-nnbsp.jsonl"
+if grep -q "$NNBSP" "$W/at-nnbsp.jsonl"; then ok "the U+202F fixture holds the character"; else bad "the U+202F fixture holds the character"; fi
+run "$W/at-nnbsp.jsonl" --format json
+jq_is "a narrow no-break space before AM/PM is read (61 s apart)" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2]"
+
+# The English rows of 2026-12-15 (example.com, hl=en): runs 3 and 5 equal run 1 in all twelve values and
+# are 69 s apart. Run 4 is a forced time-out on run 5's tab. With PSI's "Report from" line all are kept;
+# with Lighthouse's "Captured at" (11:54 / 11:55) run 5 could not be told from a reuse.
+en_row() {
+	printf '{"reportPath":"/analysis/https-example-com/%s","capturedAt":"%s","error":null,"mobile":{"score":100,"fcp":%s,"lcp":900,"tbt":0,"cls":0,"si":%s},"desktop":{"score":100,"fcp":%s,"lcp":%s,"tbt":0,"cls":0,"si":%s}}\n' "$1" "$2" "$3" "$3" "$4" "$4" "$4"
+}
+en_rows() {
+	en_row tfatxc "$1 11:52$2 AM$3" 900 200
+	en_row ec96gx "$1 11:53$4 AM$3" 800 300
+	en_row mxjwrp "$1 11:54$5 AM$3" 900 200
+	printf '{"reportPath":"/analysis/https-example-com/1406pu","capturedAt":null,"error":"timed out after 1s waiting for: mobile, desktop","mobile":null,"desktop":null}\n'
+	en_row 1406pu "$1 11:55$6 AM$3" 900 200
+	en_row gdlti0 "$1 11:57$7 AM$3" 900 300
+}
+en_rows "Report from Dec 15, 2026," ":16" "" ":49" ":42" ":51" ":16" >"$W/real-en.jsonl"
+run "$W/real-en.jsonl" --format json
+jq_is "real English rows: every run is kept" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2, 3, 5, 6]"
+has "real English rows: run 5 is warned about as equal to run 3" "5 回目は 3 回目と 12 個の値がすべて同じだが、計測日時が離れている（Report from Dec 15, 2026, 11:54:42 AM / Report from Dec 15, 2026, 11:55:51 AM）"
+en_rows "Captured at Dec 15, 2026," "" " GMT+9" "" "" "" "" >"$W/real-en-minutes.jsonl"
+run "$W/real-en-minutes.jsonl" --format json
+jq_is "the same rows read to the minute leave run 5 out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2, 3, 6]"
 
 # Metrics that could not be read (null) are not twelve equal values.
 {
@@ -283,6 +385,48 @@ has "baseline warnings are prefixed" "psi-median: warning: baseline: 3 回目は
 has "CLS improvement is negative" "| CLS | 0.001（0.120 → -0.119） | 0.001（0.050 → -0.049） |"
 has "TBT change in ms" "| TBT | 60 ms（90 ms → -30 ms） | 210 ms（300 ms → -90 ms） |"
 
+# Changes that round to zero from below are shown as +0.0 s / +0.000, never -0.0 / -0.000.
+{
+	printf '{"reportPath":"/analysis/https-example-com/z1","capturedAt":"2026/11/24 12:00:00","error":null,"mobile":{"score":75,"fcp":1100,"lcp":10500,"tbt":60,"cls":0.001,"si":2500},"desktop":{"score":84,"fcp":400,"lcp":1900,"tbt":210,"cls":0.001,"si":1200}}\n'
+} >"$W/zero-after.jsonl"
+{
+	printf '{"reportPath":"/analysis/https-example-com/z0","capturedAt":"2026/11/20 12:00:00","error":null,"mobile":{"score":75,"fcp":1100,"lcp":10540,"tbt":60.4,"cls":0.0014,"si":2500},"desktop":{"score":84,"fcp":400,"lcp":1900,"tbt":210,"cls":0.001,"si":1200}}\n'
+} >"$W/zero-before.jsonl"
+run "$W/zero-after.jsonl" --baseline "$W/zero-before.jsonl"
+status "changes rounding to zero exit 0" 0
+has "an LCP 40 ms faster shows +0.0 s" "| LCP | 10.5 s（10.5 s → +0.0 s） |"
+has "a CLS 0.0004 lower shows +0.000" "| CLS | 0.001（0.001 → +0.000） |"
+has "a TBT 0.4 ms lower shows +0 ms" "| TBT | 60 ms（60 ms → +0 ms） |"
+hasnt "no negative zero anywhere" "→ -0"
+has "an equal score shows +0" "| モバイル | 75 | **75** | 75 | +0 |"
+
+# Scores that are not integers (hand-written rows) are compared without a Traceback.
+{
+	printf '{"reportPath":"/analysis/https-example-com/f1","capturedAt":"2026/11/24 12:00:00","error":null,"mobile":{"score":75.0,"fcp":1100,"lcp":10500,"tbt":60,"cls":0.001,"si":2500},"desktop":{"score":84.5,"fcp":400,"lcp":1900,"tbt":210,"cls":0.001,"si":1200}}\n'
+} >"$W/float.jsonl"
+run "$W/float.jsonl" --baseline "$W/before.jsonl"
+status "float scores with a baseline exit 0" 0
+hasnt "float scores with a baseline do not raise" "Traceback"
+has "a whole float score change is shown as points" "| モバイル | 75.0 | **75.0** | 62 | +13 |"
+has "a fractional score change keeps one decimal" "| デスクトップ | 84.5 | **84.5** | 57 | +27.5 |"
+
+# A baseline with no usable run is an input error, like the measured runs.
+printf '# nothing yet\n' >"$W/base-empty.jsonl"
+run "$W/three.jsonl" --baseline "$W/base-empty.jsonl"
+status "an empty baseline exits 1" 1
+has "an empty baseline says so" "psi-median: baseline: no usable run"
+hasnt "an empty baseline prints no table" "| モバイル |"
+printf '{"reportPath":"/analysis/https-example-com/e1","capturedAt":null,"error":"timed out after 40s waiting for: mobile, desktop","mobile":null,"desktop":null}\n' >"$W/base-allerr.jsonl"
+run "$W/three.jsonl" --baseline "$W/base-allerr.jsonl" --format json
+status "a baseline of failed runs exits 1" 1
+has "a baseline of failed runs names the error" "psi-median: warning: baseline: 1 回目はエラーのため除外した: timed out after 40s"
+has "a baseline of failed runs says no usable run" "psi-median: baseline: no usable run"
+printf '{"reportPath":"/analysis/https-example-com/m1","capturedAt":null,"error":null,"mobile":{"score":60,"fcp":1100,"lcp":9000,"tbt":90,"cls":0.001,"si":2500},"desktop":null}\n' >"$W/base-mobile.jsonl"
+run "$W/three.jsonl" --baseline "$W/base-mobile.jsonl"
+status "a baseline with mobile only still exits 0" 0
+has "a baseline with mobile only compares mobile" "| モバイル | 75 | 73 | 85 | **75** | 60 | +15 |"
+has "a baseline with mobile only leaves desktop blank" "| デスクトップ | 78 | 84 | 98 | **84** | - |  |"
+
 # Errors --------------------------------------------------------------------------------------
 
 printf '{"reportPath":"x","error":null,\n' >"$W/broken.jsonl"
@@ -299,7 +443,7 @@ run "$W/empty.jsonl"
 status "no runs exits 1" 1
 has "no runs says so" "no usable run"
 
-printf '{"reportPath":"/a/b/c","error":"timed out after 150s waiting for: mobile, desktop","mobile":null,"desktop":null}\n' >"$W/allerr.jsonl"
+printf '{"reportPath":"/a/b/c","error":"timed out after 40s waiting for: mobile, desktop","mobile":null,"desktop":null}\n' >"$W/allerr.jsonl"
 run "$W/allerr.jsonl"
 status "only failed runs exits 1" 1
 
