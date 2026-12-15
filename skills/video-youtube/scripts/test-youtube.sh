@@ -9,6 +9,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="${1:-$HERE/youtube.cjs}"
+SCRIPT="$(cd "$(dirname "$SCRIPT")" && pwd)/$(basename "$SCRIPT")" # Node takes a bare relative path for a package.
 TEMPLATES="$(cd "$(dirname "$SCRIPT")/../references" && pwd)"
 REAL_PATH="$PATH"
 W="$(mktemp -d)"
@@ -248,6 +249,8 @@ broken "Japanese: two exclamation marks end a sentence" 'これで終わりで�
 次はお客様の画面を見てみましょう。'
 broken "Japanese: a space between two words is a pause" 'ご覧いただきありがとうございました また次の動画でお会いしましょう' 'ご覧いただきありがとうございました
 また次の動画でお会いしましょう'
+broken "a name in initials goes on" 'Prices can be shown in U.S. Dollars or in Japanese yen.' 'Prices can be shown in U.S. Dollars
+or in Japanese yen.'
 broken "a sentence that ends with a capital ends" 'Choose option A. The points are added as soon as the order is paid for.' 'Choose option A.
 
 The points are added as soon
@@ -697,6 +700,9 @@ placeholder "circles of the other kind" '価格は◯◯円です' 'a placeholde
 placeholder "one that runs over the end of a line" '[PLAYLIST URL — add
 after the playlist exists]' 'line 25: a placeholder: [PLAYLIST URL — add after the playlist exists]'
 placeholder "thick brackets" '【ここに再生リストの URL】' 'a placeholder: 【ここに再生リストの URL】'
+placeholder "thick brackets over the end of a line" '【ここに再生リストの
+URL】' 'a placeholder: 【ここに再生リストの URL】'
+placeholder "a note to write something in" '【ここに商品名を記入】' 'a placeholder: 【ここに商品名を記入】'
 placeholder "a name in capitals, in brackets" 'Docs: [PRODUCT_URL]' 'a placeholder: [PRODUCT_URL]'
 placeholder "circles in brackets" '［〇〇ストア］の商品です' 'a placeholder: ［〇〇ストア］'
 placeholder "a long one" "[PLAYLIST URL: $A50 $A50 $A50 $A50 $A50]" 'a placeholder: [PLAYLIST URL: '

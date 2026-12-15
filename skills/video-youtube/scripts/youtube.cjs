@@ -75,7 +75,7 @@ const MORAU = /ても\|ら/; // 「してもらう」 is one phrase.
 const OPENING = /[（「『【〔《〈[({]/;
 const CLOSING = /[）」』】〕》〉\])}]/;
 // A full stop that never ends a sentence. After the others ("etc.", "Inc."), the next letter tells.
-const ABBREVIATION = /(?:^|[^A-Za-z])(?:[Ee]\.g|[Ii]\.e|[Vv]s|[Aa]pprox|Mr|Mrs|Ms|Dr|Prof|St)\.$/;
+const ABBREVIATION = /(?:^|[^A-Za-z])(?:[Ee]\.g|[Ii]\.e|[Vv]s|[Aa]pprox|Mr|Mrs|Ms|Dr|Prof|St|[A-Z]\.[A-Z])\.$/;
 const CONJUNCTION = /^(?:and|or|but|so|because|while|when|where|which|before|after|then|with|if|until|unless)\b/i;
 
 // How good each place to break a text is, best first. HARD cuts through a word.
@@ -465,7 +465,7 @@ function blocksIn(file) {
 }
 
 // Text in brackets that asks to be filled in. "[Subtitles]" or a shortcode, "[points_link]", does not.
-const TO_FILL_JA = /ここに.*(?:URL|リンク|入|書|記|貼|追加)|未定/; // In 【】, which a Japanese title may well hold.
+const TO_FILL_JA = /ここに[^]*(?:URL|リンク|タイトル|入|書|記|貼|追加)|未定/; // In 【】, which a Japanese title may well hold.
 const TO_FILL = /\b(?:URL|LINK|TITLE|CHAPTERS?|PLAYLIST|INSERT|ADD|TODO|TBD|PLACEHOLDER)\b|\b(?:[Ii]nsert|[Yy]our) |ここに|未定/;
 // Left over wherever it stands. "todo" in small letters is a Spanish word.
 const LEFT_OVER = /\b(?:TODO|TBD|FIXME|XXX+|PLACEHOLDER)\b|[〇○●◯]{2,}|https?:\/\/(?:[\w-]+\.)*example\.[a-z.]+|[Ll]orem ipsum/g;
