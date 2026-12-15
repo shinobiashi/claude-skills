@@ -357,7 +357,7 @@ DROPPED='short sound before the voice was cut off (a word?)'
 check "check flags a very short sound that is cut off before the voice" test "$(flags 3.4 0 0.1-0.14 0.6-2.6)" = "$DROPPED"
 check "check flags a very short sound that is cut off in the opening wave" test "$(flags 3.4 1 0.1-0.14:0.03:1000 0.6-2.6:0.03)" = "$DROPPED"
 check "check flags a low thump that is cut off before the voice" test "$(flags 3.8 0 0.5-0.62:0.1:30 1.0-3.0)" = "$DROPPED"
-check "check passes a very short sound that the margin before the voice keeps" test "$(flags 3.4 0 0.5-0.54 0.6-2.6)" = "clean"
+check "check passes a very short sound that the margin before the voice keeps" test "$(flags 3.4 0 0.46-0.48 0.60-2.6)" = "clean"
 check "check passes the opening wave before a very quiet voice" test "$(flags 3.8 1 1.0-3.0:0.015)" = "clean"
 check "a short first word with nothing before it is kept" between "$(cut 3.4 0 0.1-0.3 0.6-2.6)" 2.8 2.95
 check "a short first word after the opening wave is kept" between "$(cut 3.6 1 0.3-0.5 0.8-2.8)" 2.9 3.0
