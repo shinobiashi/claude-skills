@@ -138,10 +138,54 @@ const AUDITS = [
 
 // Each scenario: roots(elapsed ms) and the page text.
 const SCENARIOS = {
-	parse: { roots: () => [ mobile(), desktop() ], text: 'レポート\n2026/11/24 12:13:22 にキャプチャ\n' },
+	// The page text around the two capture times, as both UIs showed them on 2026-12-15: PSI's own
+	// line (to the second) comes first, Lighthouse's "Captured at" (to the minute in English) later.
+	parse: {
+		roots: () => [ mobile(), desktop() ],
+		text: '2026/11/24 12:13:22 に作成したレポート\nCaptured at 2026年11月24日 12:13 JST\n',
+	},
 	'captured-en': {
 		roots: () => [ mobile(), desktop() ],
-		text: 'Report\nCaptured at Nov 24, 2026, 12:13 PM GMT+9\nInitial page load\n',
+		text: 'Report from Nov 24, 2026, 12:13:22 PM\nCaptured at Nov 24, 2026, 12:13 PM GMT+9\nInitial page load\n',
+	},
+	// Lighthouse's line comes first: still PSI's line, wherever it is on the page.
+	'captured-en-order': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'Captured at Nov 24, 2026, 12:13 PM GMT+9\nReport from Nov 24, 2026, 12:13:22 PM\n',
+	},
+	'captured-lighthouse-only': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'Captured at Nov 24, 2026, 12:13 PM GMT+9\n',
+	},
+	// A date in the page's own text, before PSI's line, in either UI.
+	'captured-site-date-en': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'Notice 2026/11/20 09:00 updated\nReport from Nov 24, 2026, 12:13:22 PM\nCaptured at Nov 24, 2026, 12:13 PM GMT+9\n',
+	},
+	'captured-site-report-en': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'Weekly Report from Nov 20, 2026, 9:00 AM published\nReport from Nov 24, 2026, 12:13:22 PM\n',
+	},
+	'captured-mid-line-ja': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'お知らせ 2026/11/20 09:00 に作成したレポート\n2026/11/24 12:13:22 に作成したレポート\n',
+	},
+	'captured-mid-line-lighthouse': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'Note: Captured at Nov 20, 2026, 9:00 AM GMT+9 (old)\nCaptured at Nov 24, 2026, 12:13 PM GMT+9\n',
+	},
+	'captured-site-date-ja': {
+		roots: () => [ mobile(), desktop() ],
+		text: '2026/11/20 09:00 お知らせ\n2026/11/24 12:13:22 に作成したレポート\n',
+	},
+	// More text after the time on PSI's line, and a narrow no-break space before PM.
+	'captured-en-trailing': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'Report from Nov 24, 2026, 12:13:22\u202fPM Copy link\n',
+	},
+	'captured-ja-lighthouse-only': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'Captured at 2026年11月24日 12:13 JST\n',
 	},
 	'error-page': {
 		roots: () => [],
@@ -287,7 +331,35 @@ is "capture time from the Japanese UI" "d.out.capturedAt" '"2026/11/24 12:13:22"
 took "rendered reports are read without waiting" 0 1000
 
 run "$REPORT" captured-en
-is "capture time from the English UI" "d.out.capturedAt" '"Captured at Nov 24, 2026, 12:13 PM GMT+9"'
+is "capture time from the English UI, to the second" "d.out.capturedAt" '"Report from Nov 24, 2026, 12:13:22 PM"'
+
+run "$REPORT" captured-en-order
+is "PSI's own line wins over an earlier Captured at" "d.out.capturedAt" '"Report from Nov 24, 2026, 12:13:22 PM"'
+
+run "$REPORT" captured-lighthouse-only
+is "Captured at (minutes) only when there is no report line" "d.out.capturedAt" '"Captured at Nov 24, 2026, 12:13 PM GMT+9"'
+
+run "$REPORT" captured-site-date-en
+is "English UI: a date in the page text does not win over Report from" "d.out.capturedAt" '"Report from Nov 24, 2026, 12:13:22 PM"'
+
+run "$REPORT" captured-site-report-en
+is "English UI: Report from counts only at the start of a line" "d.out.capturedAt" '"Report from Nov 24, 2026, 12:13:22 PM"'
+
+run "$REPORT" captured-mid-line-ja
+is "Japanese UI: PSI's line counts only at the start of a line" "d.out.capturedAt" '"2026/11/24 12:13:22"'
+
+run "$REPORT" captured-mid-line-lighthouse
+is "Captured at counts only at the start of a line" "d.out.capturedAt" '"Captured at Nov 24, 2026, 12:13 PM GMT+9"'
+
+run "$REPORT" captured-site-date-ja
+is "Japanese UI: a date in the page text does not win over PSI's line" "d.out.capturedAt" '"2026/11/24 12:13:22"'
+
+run "$REPORT" captured-en-trailing
+# Compared in JavaScript: JSON.stringify writes U+202F as the character itself.
+is "Report from stops at AM/PM (U+202F before it)" "d.out.capturedAt === 'Report from Nov 24, 2026, 12:13:22\u202fPM'" "true"
+
+run "$REPORT" captured-ja-lighthouse-only
+is "Japanese UI without PSI's line: Captured at" "d.out.capturedAt" '"Captured at 2026年11月24日 12:13 JST"'
 
 run "$REPORT" error-page
 is "Lighthouse error page is reported" "d.out.error" '"Lighthouse returned error: NO_FCP. The page did not paint any content."'

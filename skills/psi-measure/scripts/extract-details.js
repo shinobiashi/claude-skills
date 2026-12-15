@@ -19,6 +19,10 @@
 // passed nor informative, by audit id plus the displayed savings. Output is
 // capped at about 950 characters because javascript_tool truncates longer
 // results.
+//
+// Durations are read in the Japanese and the English UI only: a UI with a
+// decimal comma ("1,2 s") would be read as 12 seconds without an error, so
+// open the report with "&hl=en" (or "&hl=ja") in such a browser.
 
 // Wrapped in an async function so that running it twice on the same page
 // does not redeclare top-level constants in the REPL.

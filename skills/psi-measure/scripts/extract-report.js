@@ -13,7 +13,9 @@
 //
 // Times are in milliseconds, CLS is unitless. Values are parsed from the
 // rendered text, so both the Japanese ("1.1 秒", "60 ミリ秒") and the English
-// ("1.1 s", "60 ms") UI work.
+// ("1.1 s", "60 ms") UI work. Other languages are not supported: a UI with a
+// decimal comma ("1,1 s") would be read as 11 seconds without an error, so
+// open the analysis with "&hl=en" (or "&hl=ja") in such a browser.
 //
 // Keep the output short: javascript_tool truncates results at about 1,000
 // characters, and it blocks results that contain a query string (so the
@@ -126,15 +128,28 @@ await ( async () => {
 	};
 
 	const missing = FORM_FACTORS.filter( ( ff ) => ! reportFor( ff ) );
-	const captured = document.body.innerText.match(
-		/Captured at [^\n]{1,40}|\d{4}\/\d{1,2}\/\d{1,2} \d{1,2}:\d{2}(?::\d{2})?/
-	);
+	// The time PSI made the report, to the second: the line "2026/12/15
+	// 11:52:16 に作成したレポート" in the Japanese UI, "Report from Dec 15,
+	// 2026, 11:52:16 AM" in the English one (seen 2026-12-15). psi-median.py
+	// tells a reused result from a new run by it. Each pattern is the whole
+	// form of that line from its start, so a date elsewhere on the page (the
+	// site's own text) is not taken for it. Lighthouse's "Captured at …" line
+	// (to the minute) is read only when PSI's line is not there.
+	const text = document.body.innerText;
+	const captured =
+		text.match(
+			/^[ \t]*(\d{4}\/\d{1,2}\/\d{1,2} \d{1,2}:\d{2}(?::\d{2})?)\s*に作成したレポート/m
+		) ||
+		text.match(
+			/^[ \t]*(Report from [A-Z][a-z]{2,8}\.? \d{1,2}, \d{4},? \d{1,2}:\d{2}(?::\d{2})?\s?[AP]M)/m
+		) ||
+		text.match( /^[ \t]*(Captured at [^\n]{1,40})/m );
 
 	// When both reports were read the run is good, even if an error-like line
 	// appears somewhere else on the page.
 	return JSON.stringify( {
 		reportPath: location.pathname,
-		capturedAt: captured ? captured[ 0 ] : null,
+		capturedAt: captured ? captured[ 1 ].trim() : null,
 		error: missing.length
 			? pageError() ||
 			  `timed out after ${ TIMEOUT_MS / 1000 }s waiting for: ${ missing.join( ', ' ) }`
