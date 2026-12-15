@@ -151,13 +151,15 @@ function voiceBounds(file) {
   if (!head.length) return { ...base, start: 0, end: l.seconds, burstEnd: 0, dropped: false, found: false };
   const all = loudRuns(l);
   const long = (r) => r.end - r.start;
+  const atStop = (r) => l.seconds - r.end < 0.2 && long(r) < 0.3; // As the key press that stops the recording.
   // The start is the earlier of the two readings: a low voice under a steady higher sound can be over the
   // threshold only with its low frequencies. Without the filter, what is there from the start is the opening
-  // wave, and a short sound may be a thump.
-  const low = all.find((r) => r.start >= 0.05 && long(r) > 0.15);
+  // wave, unless it goes on for over 1 s (the wave: 0.56 s at most in 110 real takes) or what is left may be no
+  // more than the key press that stops the recording, and a short sound may be a thump.
+  const low = all.find((r) => (r.start < 0.05 ? Math.min(r.end, head[0].start) - r.start > 1 || atStop(head[0]) : long(r) > 0.15));
   const start = low ? Math.min(low.start, head[0].start) : head[0].start;
   // Sounds too short to be taken for the voice, before the margin: they are cut off, but check() tells.
-  const dropped = [...loudRuns(h, burst, 0), ...all.filter((r) => r.start >= 0.05)].some((r) => r.start < start - LEAD);
+  const dropped = [...loudRuns(h, burst, 0), ...loudRuns(l, 0, 0).filter((r) => r.start >= 0.05)].some((r) => r.start < start - LEAD);
   // The end is the later of the two readings: a last syllable that fades out can be under the threshold in
   // one of them. A short sound right at the end, after a pause, is the key press that stops the recording, but
   // only when a longer sound before it is sure to be the voice. A short sound near the start may be a noise,
@@ -165,7 +167,7 @@ function voiceBounds(file) {
   const sure = (r) => r.start >= 0.35 || long(r) >= 0.45;
   const endOf = (runs) => {
     const last = () => runs[runs.length - 1];
-    while (runs.length > 1 && l.seconds - last().end < 0.2 && long(last()) < 0.3 && last().start - runs[runs.length - 2].end >= 0.2 && runs.slice(0, -1).some((r) => sure(r) && long(r) > long(last()))) runs.pop();
+    while (runs.length > 1 && atStop(last()) && last().start - runs[runs.length - 2].end >= 0.2 && runs.slice(0, -1).some((r) => sure(r) && long(r) > long(last()))) runs.pop();
     return runs.length ? last().end : 0;
   };
   return { ...base, start, end: Math.max(endOf(all), endOf(head)), burstEnd: burst * h.step, dropped, found: true };
