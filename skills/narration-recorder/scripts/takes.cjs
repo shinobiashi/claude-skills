@@ -28,6 +28,7 @@ const TAIL = 0.3; // Seconds kept after the voice.
 const GAP = 0.15; // Silence added after each take when takes are joined.
 const BURST = 0.1; // A sound at the very start of a recording, no longer than this, is cut off.
 const TICK = 0.04; // A recording opens with such a sound by itself, no longer than this (109 of 110 real takes).
+const WAVE = 0.7; // A low sound from the very start that lasts longer is not the wave a recording opens with (0.56 s at most in 110 real takes).
 const VOICE_BAND = 'highpass=f=80'; // Leaves out what is too low to be a voice.
 const PACE = { words: 140 / 60, chars: 6.5 }; // Units per second assumed until a take has been recorded.
 
@@ -151,15 +152,17 @@ function voiceBounds(file) {
   if (!head.length) return { ...base, start: 0, end: l.seconds, burstEnd: 0, dropped: false, found: false };
   const all = loudRuns(l);
   const long = (r) => r.end - r.start;
-  const atStop = (r) => l.seconds - r.end < 0.2 && long(r) < 0.3; // As the key press that stops the recording.
+  const lasting = (r) => long(r) > 0.15; // As long as a word: a thump or a click is shorter.
   // The start is the earlier of the two readings: a low voice under a steady higher sound can be over the
   // threshold only with its low frequencies. Without the filter, what is there from the start is the opening
-  // wave, unless it goes on for over 1 s (the wave: 0.56 s at most in 110 real takes) or what is left may be no
-  // more than the key press that stops the recording, and a short sound may be a thump.
-  const low = all.find((r) => (r.start < 0.05 ? Math.min(r.end, head[0].start) - r.start > 1 || atStop(head[0]) : long(r) > 0.15));
+  // wave, unless it is too long for that.
+  const opening = all.find((r) => r.start < 0.05);
+  const low = all.find((r) => (r === opening ? Math.min(r.end, head[0].start) - r.start > WAVE : lasting(r)));
   const start = low ? Math.min(low.start, head[0].start) : head[0].start;
-  // Sounds too short to be taken for the voice, before the margin: they are cut off, but check() tells.
-  const dropped = [...loudRuns(h, burst, 0), ...loudRuns(l, 0, 0).filter((r) => r.start >= 0.05)].some((r) => r.start < start - LEAD);
+  // Sounds too short to be taken for the voice, before the margin: they are cut off, but check() tells. So it
+  // does of what opens the recording, if nothing that is left is as long as a word (a key press).
+  const opened = opening !== undefined && opening.end < head[0].start && !low && !head.some(lasting);
+  const dropped = opened || [...loudRuns(h, burst, 0), ...loudRuns(l, 0, 0).filter((r) => r.start >= 0.05)].some((r) => r.start < start - LEAD);
   // The end is the later of the two readings: a last syllable that fades out can be under the threshold in
   // one of them. A short sound right at the end, after a pause, is the key press that stops the recording, but
   // only when a longer sound before it is sure to be the voice. A short sound near the start may be a noise,
@@ -167,7 +170,7 @@ function voiceBounds(file) {
   const sure = (r) => r.start >= 0.35 || long(r) >= 0.45;
   const endOf = (runs) => {
     const last = () => runs[runs.length - 1];
-    while (runs.length > 1 && atStop(last()) && last().start - runs[runs.length - 2].end >= 0.2 && runs.slice(0, -1).some((r) => sure(r) && long(r) > long(last()))) runs.pop();
+    while (runs.length > 1 && l.seconds - last().end < 0.2 && long(last()) < 0.3 && last().start - runs[runs.length - 2].end >= 0.2 && runs.slice(0, -1).some((r) => sure(r) && long(r) > long(last()))) runs.pop();
     return runs.length ? last().end : 0;
   };
   return { ...base, start, end: Math.max(endOf(all), endOf(head)), burstEnd: burst * h.step, dropped, found: true };

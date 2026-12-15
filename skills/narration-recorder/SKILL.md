@@ -109,7 +109,7 @@ node "$S/takes.cjs" check <台本> <テイクを置くディレクトリ> [<グ�
 | `MISSING` | まだ録っていない |
 | `the text has changed since this take` | 録ったあとで台本が変わった。録り直す |
 | `voice starts at the very start` / `runs to the end of the take (cut off?)` | 押してすぐ読み始めた（または、録音の最初から音が鳴っていた）・読み終える前に止めた。頭や語尾が欠けていないか聞き、欠けていれば録り直す |
-| `short sound before the voice was cut off (a word?)` | 声の前の、ごく短い音か低い音を切った。たいていは物音。`raw/` を聞いて、語の頭なら録り直す |
+| `short sound before the voice was cut off (a word?)` | 声の前の、ごく短い音か低い音を切った（たいていは物音）。または、残ったのが 0.15 秒以下の音だけで、声ではなくキーの音かもしれない。`raw/` を聞いて、語の頭なら録り直す |
 | `peak near full scale (clipping?)` | 音割れ。マイクから離れるか入力を下げて録り直す |
 | `loudness … dB from the median` | ほかの文より 2.5 dB 以上大きい・小さい。別の日に録り足した文で起きやすい |
 | `pause of … s inside` | 文の中に 1.5 秒を超える間がある |
