@@ -30,6 +30,7 @@ const MIN_LINE = 10;
 const MIN_SHARE = 0.2; // A sentence is not split where one side would be shorter than this share of it.
 const LATE = 0.1; // Seconds the narration may run past its scene (rounded beats), and a mark may be early.
 const JOIN_SLACK = 0.05; // Seconds per scene by which a joined video may be shorter than the sum of its scenes.
+const MOST_SLACK = 0.5; // And in all, however many scenes: the last times are wrong by as much.
 const HOLD = 0.5; // Seconds a joined video must go on after its last scene to count as having a hold.
 const SILENT = 2; // Seconds without a voice at the end of a scene that are worth a note.
 
@@ -41,6 +42,7 @@ class Problem extends Error {}
 class Usage extends Error {}
 
 const count = (text) => [...text].length;
+const hashtags = (text) => (text.match(/(?<![^\s])[#＃][\p{L}\p{N}_]+/gu) || []).length;
 
 // ---- Text -------------------------------------------------------------------------------------------------
 
@@ -272,7 +274,7 @@ function beatsIn(file, name) {
 function tailOf(video, scenes) {
   const end = scenes[scenes.length - 1].end;
   const length = seconds(video);
-  const slack = JOIN_SLACK * (scenes.length + 1);
+  const slack = Math.min(MOST_SLACK, JOIN_SLACK * (scenes.length + 1));
   if (length < end - slack) {
     throw new Problem(`${video} is ${length.toFixed(2)} s, shorter than its ${scenes.length} scenes together (${end.toFixed(2)} s): join it again, or the scenes overlap in it and the times here do not hold`);
   }
@@ -578,8 +580,8 @@ function check([notes], { scenes: scenesDir, video }) {
   const text = description.map((r) => r.text).join('\n').trim();
   if (text) {
     atMost('description', count(text), LIMIT.description);
-    const tagged = (text.match(/(?<![^\s])[#＃][\p{L}\p{N}_]+/gu) || []).length;
-    atMost('hashtags', tagged, LIMIT.hashtags);
+    // Those of the video: the description's, and those of the title that has the most.
+    atMost('hashtags', hashtags(text) + Math.max(0, ...titles.map((r) => hashtags(r.text))), LIMIT.hashtags);
     angles(description);
     checkChapters(description, scenes, joined, say);
     if (scenes && missingNote(scenes)) say('LOOK', missingNote(scenes));

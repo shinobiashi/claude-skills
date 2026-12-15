@@ -493,6 +493,13 @@ beats 10 '{"beats":[{"text":"One.","seconds":9}]}'
 printf 402 >"$P/joined.mp4"
 srt --video "$P/joined.mp4"
 says "a hold is seen after many scenes too" "The joined video goes on for 2.00 s after 49.mp4"
+printf 399.51 >"$P/joined.mp4"
+srt --video "$P/joined.mp4"
+status "half a second may go missing over many scenes" 0
+rm "$P/out.srt"
+printf 399.49 >"$P/joined.mp4"
+srt --video "$P/joined.mp4"
+refused "but no more, however many there are" "is 399.49 s, shorter than its 40 scenes together (400.00 s)"
 
 # ---- chapters -----------------------------------------------------------------------------------------------
 echo "chapters"
@@ -670,6 +677,11 @@ notes "$TITLE" "$DESCRIPTION
 $(node -e 'console.log(Array.from({ length: 59 }, (_, i) => "#t" + i).join(" "))')" 'a' 'b'
 check
 expect_ng "61 hashtags" "NG    hashtags: 61 of 60"
+notes 'Points #a
+Points #a #b
+Points' "$DESCRIPTION" 'a' 'b'
+check
+has "the hashtags of the title with the most count too" "ok    hashtags: 4 of 60"
 notes "$TITLE" "$DESCRIPTION" "$(node -e 'console.log(Array(100).fill("aaaa").join(", "))'), bb" 'b'
 check
 expect_ng "tags over 500 characters" "NG    tags: 502 of 500"
