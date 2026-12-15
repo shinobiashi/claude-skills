@@ -7,12 +7,13 @@
 //       Japanese character two: 42 letters, 21 characters).
 //   node youtube.cjs chapters <scenes dir> [<script.md>] [--video <joined.mp4>]
 //       prints the chapter list, one "0:00 Title" per scene, with the titles of the script's "## 1. Title".
-//   node youtube.cjs check <notes.md> [--scenes <scenes dir>]
+//   node youtube.cjs check <notes.md> [--scenes <scenes dir>] [--video <joined.mp4>]
 //       checks the text blocks of the notes (references/notes-template.*.md): lengths, placeholders, chapters.
-//       With --scenes, every chapter time must be the start of a scene as it is now.
+//       With --scenes, every chapter time must be the start of a scene as it is now; with --video too, the last
+//       chapter runs to the end of the joined video, as it does for "chapters".
 //
 // <scenes dir>  holds the finished scenes, 01.mp4, 02.mp4, ...: a scene starts where the ones before it end.
-//               Other files (02-old.mp4, the joined video) are left alone.
+//               Other files (02-old.mp4, the joined video) are left alone. The voice of a scene starts with it.
 // <beats dir>   holds NN.beats.json (narration-recorder's takes.cjs join): each sentence with its seconds, the
 //               silence after it included. "gap" is that silence; a file without it has none to subtract.
 //               A scene without a beats file has no subtitles, and still moves the ones after it.
@@ -28,7 +29,9 @@ const LINE = 42; // Columns in a line of a subtitle.
 const MIN_LINE = 10;
 const MIN_SHARE = 0.2; // A sentence is not split where one side would be shorter than this share of it.
 const LATE = 0.1; // Seconds the narration may run past its scene (rounded beats), and a mark may be early.
-const JOIN_SLACK = 0.05; // Seconds per scene by which a joined video may differ from the sum of its scenes.
+const JOIN_SLACK = 0.05; // Seconds per scene by which a joined video may be shorter than the sum of its scenes.
+const HOLD = 0.5; // Seconds a joined video must go on after its last scene to count as having a hold.
+const SILENT = 2; // Seconds without a voice at the end of a scene that are worth a note.
 
 // The limits of YouTube, as its help and API pages gave them on 2026-12-15 (SKILL.md has the links).
 const LIMIT = { title: 100, description: 5000, tags: 500, hashtags: 60, chapters: 3, chapterSeconds: 10 };
@@ -60,10 +63,18 @@ function width(text, cjk = CJK.test(text)) {
 // What a Japanese line must not start with, and what it must not end with.
 const NOT_FIRST = /[、。，．！？!?,.:;：；・…‥ー～〜）」』】〕》〉\])}”’%％ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ々ゝゞヽヾ]/;
 const NOT_LAST = /[（「『【〔《〈[({“‘¥￥$＄#＃]/;
-const LATIN = /[A-Za-z0-9\u00c0-\u024f_@&+/'.:-]/;
+const LATIN = /[A-Za-z0-9\u00c0-\u024f_@&+/'.:?!=%#~-]/;
 const KATAKANA = /[\p{Script=Katakana}ー]/u;
 const HIRAGANA = /[\p{Script=Hiragana}]/u;
 const PARTICLE = /(?:[はがをにでともへやて]|から|まで|なら|たら|ので|れば|けど)$/;
+// Words that only look as if they ended with a particle.
+const NOT_PARTICLE = /(?:子ども|こども|あと|ひと|もと|そと|おと|うで|そで|ふで)$/;
+// Where a phrase ends even when hiragana follows.
+const PHRASE_END = /(?:を|ので|のに|ように|ために|ながら|ことが|ことも|ときは|ても)$/;
+const OPENING = /[（「『【〔《〈[({]/;
+const CLOSING = /[）」』】〕》〉\])}]/;
+// A full stop that never ends a sentence. After the others ("etc.", "Inc."), the next letter tells.
+const ABBREVIATION = /(?:^|[^A-Za-z])(?:[Ee]\.g|[Ii]\.e|[Vv]s|[Aa]pprox|Mr|Mrs|Ms|Dr|Prof|St|[A-Z])\.$/;
 const CONJUNCTION = /^(?:and|or|but|so|because|while|when|where|which|before|after|then|with|if|until|unless)\b/i;
 
 // How good each place to break a text is, best first. HARD cuts through a word.
@@ -73,52 +84,66 @@ const PHRASE = 2;
 const SOFT = 3;
 const ROUGH = 4;
 const HARD = 5;
+const NEAR = 12; // Characters on either side of a break that its rank is judged by.
 // What a break costs against two lines of even length, in columns. A Japanese phrase cut in two reads worse than
 // two uneven lines do.
 const COST = [0, 0, 5, 10, 40, 80];
 const COST_CJK = [0, 2, 20, 30, 50, 80];
 
-function rankCjk(before, after) {
+// `before` and `after` are the characters next to the break; `space` says that it is at a space.
+function rankCjk(before, after, space) {
   const last = [...before].pop();
   const first = [...after][0];
-  if (/[。．！？!?][」』）)]?$/.test(before)) return SENTENCE;
+  if (NOT_FIRST.test(first) || NOT_LAST.test(last)) return HARD;
+  if (LATIN.test(last) && LATIN.test(first)) return space ? ROUGH : HARD;
+  if (KATAKANA.test(last) && KATAKANA.test(first)) return space ? ROUGH : HARD;
+  // What is quoted goes on: 「…？」と思う.
+  if (/[。．！？!?][」』]$/.test(before) && HIRAGANA.test(first)) return ROUGH;
+  // "!" and "?" end a sentence after a Japanese character, not in a name ("Yahoo!") or an address.
+  if (/(?:[。．！？]|[^\x00-\x7f][!?])[」』）)]?$/.test(before)) return SENTENCE;
   if (/[、，；：]$/.test(before)) return CLAUSE;
-  if (LATIN.test(last) && LATIN.test(first)) return HARD;
-  if (KATAKANA.test(last) && KATAKANA.test(first)) return HARD;
-  if (last === 'を' || (PARTICLE.test(before) && !HIRAGANA.test(first))) return PHRASE;
-  if (last === 'の' && !HIRAGANA.test(first)) return SOFT;
+  if (PARTICLE.test(before) && !NOT_PARTICLE.test(before) && !HIRAGANA.test(first)) return PHRASE;
+  if (PHRASE_END.test(before) || (last === 'の' && !HIRAGANA.test(first))) return SOFT;
   return ROUGH;
 }
 
 function rankSpaced(before, after) {
-  if (/[.!?]["'”’)]*$/.test(before)) return SENTENCE;
+  if (/[.!?]["'”’)]*$/.test(before)) {
+    if (ABBREVIATION.test(before) || (/\bNo\.$/.test(before) && /^\d/.test(after))) return ROUGH;
+    // "Inc. in Japan": a sentence does not start with a small letter.
+    return /^["'“‘(]*\p{Ll}/u.test(after) ? SOFT : SENTENCE;
+  }
   if (/[,:;–—][”’"')]*$/.test(before)) return CLAUSE;
   return CONJUNCTION.test(after) ? PHRASE : SOFT;
 }
 
-// Every place a text can be broken in two: [{ before, after, rank, share }], share being the shorter side's.
+// Every place a text can be broken in two: [{ before, after, rank, a, b, share }], a and b being the columns of
+// the two sides, and share that of the shorter one.
 function breaks(text) {
   const cjk = CJK.test(text);
   const chars = [...text];
-  const total = width(text, cjk);
+  const columns = [0]; // Of the text up to each character.
+  for (const c of chars) columns.push(columns[columns.length - 1] + width(c, cjk));
+  const total = columns[chars.length];
   const found = [];
+  let brackets = 0;
   for (let i = 1; i < chars.length; i++) {
+    if (OPENING.test(chars[i - 1])) brackets += 1;
+    else if (CLOSING.test(chars[i - 1])) brackets = Math.max(0, brackets - 1);
     if (chars[i - 1] === ' ') continue; // Broken at the space itself.
+    if (NO_WIDTH.test(chars[i])) continue; // An accent or a joiner stays with its character.
     const space = chars[i] === ' ';
-    const before = chars.slice(0, i).join('');
-    const after = chars.slice(space ? i + 1 : i).join('');
+    const next = space ? i + 1 : i;
+    const near = chars.slice(Math.max(0, i - NEAR), i).join('');
+    const after = chars.slice(next, next + NEAR).join('');
     let rank = HARD;
-    if (cjk) {
-      if (space) rank = Math.min(rankSpaced(before, after), SOFT);
-      else if (!NOT_FIRST.test(chars[i]) && !NOT_LAST.test(chars[i - 1])) rank = rankCjk(before, after);
-    } else if (space) {
-      rank = rankSpaced(before, after);
-    } else if (NO_WIDTH.test(chars[i])) {
-      continue;
-    }
-    const a = width(before, cjk);
-    const b = width(after, cjk);
-    found.push({ before, after, rank, a, b, share: Math.min(a, b) / total });
+    if (cjk) rank = rankCjk(near, after, space);
+    else if (space) rank = rankSpaced(near, after);
+    // What is in brackets is better kept together.
+    if (brackets && rank < ROUGH) rank += 1;
+    const a = columns[i];
+    const b = total - columns[next];
+    found.push({ rank, a, b, share: Math.min(a, b) / total, get before() { return chars.slice(0, i).join(''); }, get after() { return chars.slice(next).join(''); } });
   }
   return found;
 }
@@ -197,13 +222,19 @@ function list(dir, pattern) {
 // The scenes in playing order: [{ number, name, start, end }].
 function scenesIn(dir) {
   let at = 0;
-  const scenes = list(dir, /^\d+\.mp4$/).map((f) => {
+  const scenes = list(dir, /^\d+\.mp4$/i).map((f) => {
     const start = at;
     at += seconds(f.file);
     return { number: f.number, name: f.name, start, end: at };
   });
   if (!scenes.length) throw new Problem(`No scenes (01.mp4, 02.mp4, ...) in ${dir}`);
   return scenes;
+}
+
+// The numbers missing between the scenes, as a warning: without a scene, all the times after it are too early.
+function missingNote(scenes) {
+  const missing = scenes.slice(1).flatMap((s, i) => Array.from({ length: s.number - scenes[i].number - 1 }, (_, k) => scenes[i].number + 1 + k));
+  return missing.length ? `No scene ${missing.join(', ')}: if the video has it, every time after it is too early` : '';
 }
 
 function beatsIn(file, name) {
@@ -239,8 +270,8 @@ function tailOf(video, scenes) {
 
 function tailNote({ tail }, scenes) {
   const last = scenes[scenes.length - 1].name;
-  return tail < JOIN_SLACK * (scenes.length + 1)
-    ? `The joined video ends with ${last}.`
+  return tail < HOLD
+    ? `The joined video ends with ${last} (${tail.toFixed(2)} s apart).`
     : `The joined video goes on for ${tail.toFixed(2)} s after ${last}: no chapter starts there and no subtitle covers it.`;
 }
 
@@ -262,6 +293,7 @@ function cuesFor(beatsDir, scenes, line, note) {
       continue;
     }
     let at = scene.start;
+    let voice = at;
     for (const beat of beatsIn(f.file, f.name)) {
       const end = at + beat.spoken;
       if (end > scene.end + LATE) {
@@ -277,7 +309,9 @@ function cuesFor(beatsDir, scenes, line, note) {
         from = to;
       });
       at += beat.seconds;
+      voice = end;
     }
+    if (scene.end - voice > SILENT) note(`${scene.name} goes on for ${(scene.end - voice).toFixed(2)} s after its last sentence: a hold, or ${f.name} is from another take`);
   }
   if (files.size) throw new Problem(`No scene for ${[...files.values()].map((f) => f.name).join(', ')}`);
   if (!cues.length) throw new Problem(`No beats files (01.beats.json, 02.beats.json, ...) in ${beatsDir}`);
@@ -303,6 +337,7 @@ function srt([beatsDir, scenesDir, out], { video, line = LINE }) {
   const notes = [];
   const scenes = scenesIn(scenesDir);
   const cues = cuesFor(beatsDir, scenes, line, (n) => notes.push(n));
+  if (missingNote(scenes)) notes.push(missingNote(scenes));
   if (video) notes.push(tailNote(tailOf(video, scenes), scenes));
   verify(cues, line);
   try {
@@ -327,6 +362,9 @@ function clock(t) {
   const m = Math.floor(t / 60) % 60;
   return h ? `${h}:${p(m)}:${p(t % 60)}` : `${m}:${p(t % 60)}`;
 }
+
+// The end of the last chapter, in whole seconds.
+const endOf = (scenes, joined) => Math.floor(joined ? joined.length : scenes[scenes.length - 1].end);
 
 // What keeps YouTube from making chapters of these times (whole seconds). `end` is the end of the video, when known.
 function chapterProblems(times, end) {
@@ -360,9 +398,15 @@ function chapters([scenesDir, script], { video }) {
   // A scene without a title gets a placeholder that "check" stops at.
   scenes.forEach((s, i) => console.log(`${clock(times[i])} ${titles.get(s.number) || `[TITLE of scene ${s.number}]`}`));
   if (joined) console.error('NOTE  ' + tailNote(joined, scenes));
-  const problems = chapterProblems(times, Math.floor(joined ? joined.length : scenes[scenes.length - 1].end));
+  if (missingNote(scenes)) console.error('NOTE  ' + missingNote(scenes));
+  const problems = chapterProblems(times, endOf(scenes, joined));
+  for (const n of titles.keys()) {
+    if (!scenes.some((s) => s.number === n)) problems.push(`the script has a scene ${n} ("${titles.get(n)}"), ${scenesDir} has not: every time after it is too early`);
+  }
   for (const p of problems) console.error('NG    ' + p);
-  if (problems.length) console.error('Leave out the line of a short scene: it becomes part of the chapter before it.');
+  const short = times.map((t, i) => (i + 1 < times.length ? times[i + 1] : endOf(scenes, joined)) - t < LIMIT.chapterSeconds);
+  if (short[0]) console.error('The list must start at 0:00: give that line the title of the next scene, and leave the next line out.');
+  if (short.slice(1).some(Boolean)) console.error('Leave out the line of a short scene: it becomes part of the chapter before it.');
   return !problems.length;
 }
 
@@ -409,21 +453,42 @@ function blocksIn(file) {
   return blocks.filter((b) => b.language === 'text' || b.language === '');
 }
 
-const TO_FILL = /url|link|title|chapter|playlist|placeholder|todo|tbd|insert|your |リンク|タイトル|チャプター|再生リスト|ここに|未定|記入/i;
-// Upper case only for the first four: "todo" is a Spanish word.
-const LEFT_OVER = /\b(?:TODO|TBD|FIXME|XXX+)\b|\{\{.*?\}\}|[〇○●]{2,}|\bexample\.(?:com|org|net|jp)\b|[Ll]orem ipsum|[Pp]laceholder|PLACEHOLDER/;
+// Text in brackets that asks to be filled in. "[Subtitles]" or a shortcode, "[points_link]", does not.
+const TO_FILL = /\b(?:URL|LINK|TITLE|CHAPTERS?|PLAYLIST|INSERT|ADD|TODO|TBD|PLACEHOLDER)\b|\b(?:[Ii]nsert|[Yy]our) |ここに|未定/;
+// Left over wherever it stands. "todo" in small letters is a Spanish word.
+const LEFT_OVER = /\b(?:TODO|TBD|FIXME|XXX+|PLACEHOLDER|[A-Z]+_URL)\b|[〇○●◯]{2,}|https?:\/\/(?:www\.)?example\.[a-z.]+|[Ll]orem ipsum/g;
+// May be one, may be what the text is about.
+const DOUBTFUL = /\{\{.*?\}\}|\bexample\.(?:com|org|net|jp|co\.jp)\b|\b[Pp]laceholder\b|\bYYYY-MM-DD\b|（ここに[^）]*）/g;
 
-// The placeholders of one row: [{ level, text }].
-function placeholders(row) {
+// The placeholders of a text: [{ level, text, row }], row counted from 0. One may run over the end of a line.
+function placeholders(text) {
   const found = [];
-  for (const m of row.matchAll(/[[［]([^\]］]*)[\]］](\([^)\s]*\))?/g)) {
-    if (m[2]) found.push({ level: 'NG', text: `a Markdown link, which YouTube shows as it is: ${m[0]}` });
-    else if (TO_FILL.test(m[1])) found.push({ level: 'NG', text: `a placeholder: ${m[0]}` });
-    else found.push({ level: 'LOOK', text: `square brackets, a placeholder? ${m[0]}` });
-  }
-  const left = LEFT_OVER.exec(row.replace(/[[［][^\]］]*[\]］]/g, ''));
-  if (left) found.push({ level: 'NG', text: `a placeholder: ${left[0]}` });
-  return found;
+  const add = (level, index, what) => found.push({ level, row: text.slice(0, index).split('\n').length - 1, text: what.replace(/\s*\n\s*/g, ' ') });
+  const rest = text.replace(/[[［【]([^[\]［］【】]{0,200})[\]］】](\([^)\s]*\))?/g, (all, inner, address, index) => {
+    const title = all.startsWith('【');
+    if (address) add('NG', index, `a Markdown link, which YouTube shows as it is: ${all}`);
+    else if (TO_FILL.test(inner)) add('NG', index, `a placeholder: ${all}`);
+    else if (title) return all; // Usual in Japanese titles.
+    else add('LOOK', index, `square brackets, a placeholder? ${all}`);
+    return all.replace(/[^\n]/g, ' ');
+  });
+  for (const m of rest.matchAll(LEFT_OVER)) add('NG', m.index, `a placeholder: ${m[0]}`);
+  const sure = rest.replace(LEFT_OVER, (all) => ' '.repeat(all.length));
+  for (const m of sure.matchAll(DOUBTFUL)) add('LOOK', m.index, `a placeholder? ${m[0]}`);
+  return found.sort((x, y) => x.row - y.row);
+}
+
+// The addresses in a text, without the punctuation that follows one.
+function addresses(text) {
+  return (text.match(/https?:\/\/[^\s<>"「」『』（）【】［］、。]+/g) || []).map((found) => {
+    let url = found;
+    for (;;) {
+      const open = (url.match(/\(/g) || []).length;
+      const shut = (url.match(/\)/g) || []).length;
+      if (/[.,;:!?'\]]$/.test(url) || (url.endsWith(')') && shut > open)) url = url.slice(0, -1);
+      else return url;
+    }
+  });
 }
 
 // The length of the tags as YouTube counts them: a separator between two, and quotes around one with a space.
@@ -435,7 +500,7 @@ function tagsLength(text) {
 const CHAPTER = /^\s*((?:\d+:)?\d{1,2}:\d{2})(?!\d)/;
 const toSeconds = (text) => text.split(':').reduce((a, n) => a * 60 + Number(n), 0);
 
-function checkChapters(rows, scenes, say) {
+function checkChapters(rows, scenes, joined, say) {
   const found = rows.map((r) => ({ line: r.line, at: (CHAPTER.exec(r.text) || [])[1] })).filter((r) => r.at);
   if (!found.length) {
     say('LOOK', 'description: no chapters (a "0:00 Title" line for each)');
@@ -445,8 +510,7 @@ function checkChapters(rows, scenes, say) {
     c.time = toSeconds(c.at);
     if (c.at.split(':').slice(1).some((n) => Number(n) > 59)) say('NG', `line ${c.line}: ${c.at} is not a time`);
   }
-  const end = scenes && Math.floor(scenes[scenes.length - 1].end);
-  for (const p of chapterProblems(found.map((c) => c.time), end)) say('NG', 'chapters: ' + p);
+  for (const p of chapterProblems(found.map((c) => c.time), scenes && endOf(scenes, joined))) say('NG', 'chapters: ' + p);
   if (!scenes) {
     say('LOOK', 'chapters: the times were not compared with the scenes (--scenes <dir>)');
     return;
@@ -462,9 +526,11 @@ function checkChapters(rows, scenes, say) {
   }
 }
 
-function check([notes], { scenes: scenesDir }) {
+function check([notes], { scenes: scenesDir, video }) {
+  if (video && !scenesDir) throw new Usage('--video needs --scenes');
   const blocks = blocksIn(notes);
   const scenes = scenesDir && scenesIn(scenesDir);
+  const joined = video && tailOf(video, scenes);
   let problems = 0;
   const say = (level, text) => {
     if (level === 'NG') problems += 1;
@@ -496,7 +562,8 @@ function check([notes], { scenes: scenesDir }) {
     const tagged = (text.match(/(?<![^\s])[#＃][\p{L}\p{N}_]+/gu) || []).length;
     atMost('hashtags', tagged, LIMIT.hashtags);
     angles(description);
-    checkChapters(description, scenes, say);
+    checkChapters(description, scenes, joined, say);
+    if (scenes && missingNote(scenes)) say('LOOK', missingNote(scenes));
   }
 
   const tags = rowsOf('tags', false).map((r) => r.text).join('\n');
@@ -504,14 +571,14 @@ function check([notes], { scenes: scenesDir }) {
   rowsOf('pinned comment', false);
 
   for (const b of blocks) {
+    for (const p of placeholders(b.rows.map((r) => r.text).join('\n'))) say(p.level, `line ${b.rows[p.row].line}: ${p.text}`);
+    if (['title', 'description'].includes(b.section)) continue; // Told about "<" above.
     for (const r of b.rows) {
-      for (const p of placeholders(r.text)) say(p.level, `line ${r.line}: ${p.text}`);
       const angled = /<[^<>\s][^<>]*>/.exec(r.text);
-      if (angled && !['title', 'description'].includes(b.section)) say('NG', `line ${r.line}: a placeholder: ${angled[0]}`);
+      if (angled) say('NG', `line ${r.line}: a placeholder: ${angled[0]}`);
     }
   }
-  const urls = new Set(blocks.flatMap((b) => b.rows).flatMap((r) => r.text.match(/https?:\/\/[\x21-\x7e]+/g) || []).map((u) => u.replace(/[.,;:!?)\]'"]+$/, '')));
-  for (const u of urls) say('URL', u);
+  for (const u of new Set(blocks.flatMap((b) => b.rows).flatMap((r) => addresses(r.text)))) say('URL', u);
   console.log(problems ? `RESULT: ${problems} problem(s)` : 'RESULT: no problems; open every URL and read the LOOK lines');
   return !problems;
 }
@@ -521,7 +588,7 @@ function check([notes], { scenes: scenesDir }) {
 const COMMANDS = {
   srt: { run: srt, least: 3, most: 3, options: ['video', 'line'] },
   chapters: { run: chapters, least: 1, most: 2, options: ['video'] },
-  check: { run: check, least: 1, most: 1, options: ['scenes'] },
+  check: { run: check, least: 1, most: 1, options: ['scenes', 'video'] },
 };
 
 function main(argv) {
@@ -551,7 +618,7 @@ function main(argv) {
   return command.run(args, options);
 }
 
-module.exports = { width, breaks, wrap, cuesOf, mark, clock, chapterProblems, tagsLength, placeholders };
+module.exports = { width, cuesOf, verify };
 
 if (require.main === module) {
   try {

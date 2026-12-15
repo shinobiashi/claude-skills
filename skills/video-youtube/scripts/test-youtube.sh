@@ -195,24 +195,84 @@ is "24 characters take two lines by default" "$(grep -vcE '^[0-9]*$|-->' <<<"$SR
 srt --line 50
 is "and one line with --line 50" "$(grep -vcE '^[0-9]*$|-->' <<<"$SRT")" "1"
 
+# broken NAME TEXT LINES: the cues of one sentence, an empty line between two.
+broken() {
+	beats 01 "{\"beats\":[{\"text\":\"$2\",\"seconds\":6}]}"
+	srt
+	is "$1" "$(grep -vE '^[0-9]+$|-->' <<<"$SRT")" "$3"
+}
+fresh rules
+scene 01 7
+broken "a short form does not end a sentence" 'Classic checkout vs. Checkout block: both show the same points field.' 'Classic checkout vs. Checkout block:
+both show the same points field.'
+broken "nor does a full stop before a small letter" 'Points Wallet is made by Shinobiashi Inc. in Japan, and it is sold on the Marketplace.' 'Points Wallet is made by
+Shinobiashi Inc. in Japan,
+
+and it is sold on the Marketplace.'
+broken "nor does the one of a number" 'Most stores pick No. 5 in the list for their first program.' 'Most stores pick No. 5 in the
+list for their first program.'
+broken "but \"etc.\" before a capital does" 'It covers refunds, cancellations, etc. The customer sees every change.' 'It covers refunds, cancellations, etc.
+
+The customer sees every change.'
+broken "a line breaks before a conjunction" 'You can add some points by hand and write a note for the customer.' 'You can add some points by hand
+and write a note for the customer.'
+broken "what is in brackets is kept together" 'Points do not expire at all (unless you set a limit) in this store.' 'Points do not expire at all
+(unless you set a limit) in this store.'
+broken "Japanese: broken after a particle" 'ポイントの残高は商品ページとカート画面の両方に表示できます。' 'ポイントの残高は商品ページと
+カート画面の両方に表示できます。'
+broken "Japanese: a word that ends like a particle is kept whole" '子ども向けおもちゃと子ども服のカテゴリーだけを対象にできます。' '子ども向けおもちゃと子ども服の
+カテゴリーだけを対象にできます。'
+broken "Japanese: a name of two words is kept whole" 'このショートコードを貼ると Points Wallet の残高が表示されます。' 'このショートコードを貼ると
+Points Wallet の残高が表示されます。'
+broken "Japanese: a number keeps its unit, across a space" 'お支払いの合計額が税込 10,000 円未満なら送料は 800 円。' 'お支払いの合計額が
+税込 10,000 円未満なら送料は 800 円。'
+broken "Japanese: no line starts with the particle after a name" 'サポートは Shinobiashi Inc. の日本語チームが担当します。' 'サポートは Shinobiashi Inc. の
+日本語チームが担当します。'
+broken "Japanese: a name with an exclamation mark goes on" '楽天市場や Yahoo! ショッピングの店舗とは、ポイントの残高を共有しません。' '楽天市場や Yahoo! ショッピングの店舗とは、
+ポイントの残高を共有しません。'
+broken "Japanese: a label in brackets is kept whole" '設定の「ポイントの有効期限（日数）」に三百六十五と入力します。' '設定の「ポイントの有効期限（日数）」に
+三百六十五と入力します。'
+broken "Japanese: only hiragana is broken at the end of a phrase" 'これはとてもかんたんなのでだれでもすぐにつかいはじめることができます。' 'これはとてもかんたんなので
+
+だれでもすぐにつかいはじめることが
+できます。'
+broken "Japanese: what is quoted goes on" '「えっ、もう終わり？」と思うくらい、すぐに終わります。' '「えっ、もう終わり？」と思うくらい、
+すぐに終わります。'
+GA="$(printf 'か\343\202\231')" # "が" as macOS writes it in two: か and the mark on its own.
+broken "a letter and its mark become one character" "ポイント${GA}つきます。" 'ポイントがつきます。'
+
 # Texts put together from a fixed seed: whatever comes in, a cue must fit, nothing may be lost, and the Japanese
 # rules must hold wherever a word did not have to be cut.
+# The columns are counted here on their own, not with the width() under test. The words below are all either plain
+# Latin (one column) or Japanese (two), but for the signs a Japanese line draws wide.
 PROPERTY="$(node -e '
-const { cuesOf, width } = require(process.argv[1]);
-let seed = 19;
-const next = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+const { cuesOf } = require(process.argv[1]);
+let state = 19;
+const next = (n) => { // mulberry32
+  state = (state + 0x6d2b79f5) | 0;
+  let t = Math.imul(state ^ (state >>> 15), 1 | state);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) % n;
+};
+const columns = (l, ja) => [...l].reduce((a, c) => a + (/[ -~é]/.test(c) || (!ja && /[“”…]/.test(c)) ? 1 : 2), 0);
 const words = {
-  en: ["the", "a", "points", "and", "so", "or", "checkout,", "done.", "WooCommerce", "internationalization", "twenty-six", "x", "https://example.com/a/very/long/path/to/a/page/about/the/wallet/and/more", "“quoted”", "why?", "it:", "café"],
-  ja: ["ポイント", "は、", "を", "に", "の", "顧客", "失効します。", "プリペイドポイント", "ウォレット", "「残高」", "REST API", "WP-CLI", " ", "二千六百円", "（税込）", "っ", "ー", "…", "でき", "ます", "500", "Subscriptions", "スーパーカリフラジリスティックエクスピアリドーシャス", "が", "、", "。", "𠮷野家", "👍"],
+  en: ["the", "a", "points", "and", "so", "or", "checkout,", "done.", "WooCommerce", "internationalization", "twenty-six", "x", "https://example.com/a/very/long/path/to/a/page/about/the/wallet/and/more", "“quoted”", "why?", "it:", "café", "e.g.", "(see", "below)"],
+  ja: ["ポイント", "は、", "を", "に", "の", "顧客", "失効します。", "プリペイドポイント", "ウォレット", "「残高」", "REST API", "WP-CLI", " ", "二千六百円", "（税込）", "っ", "ー", "…", "でき", "ます", "500", "Subscriptions", "スーパーカリフラジリスティックエクスピアリドーシャス", "が", "、", "。", "𠮷野家", "👍", "Yahoo!", "子ども"],
 };
 const bad = [];
+const used = new Set();
+const texts = new Set();
 let cues = 0;
 for (let i = 0; i < 6000; i++) {
   const kind = i % 2 ? "ja" : "en";
-  const parts = Array.from({ length: 1 + next(40) }, () => words[kind][next(words[kind].length)]);
+  const parts = Array.from({ length: 1 + next(30) }, () => words[kind][next(words[kind].length)]);
   const text = parts.join(kind === "en" ? " " : "").replace(/\s+/g, " ").trim();
   if (!text) continue;
   const line = [42, 50, 10, 21][next(4)];
+  parts.forEach((w) => used.add(kind + w));
+  used.add(line);
+  texts.add(text);
+  const ja = /[ぁ-んァ-ヴ一-龠𠮷]/u.test(text);
   let cut = false;
   const out = cuesOf(text, line, () => { cut = true; });
   cues += out.length;
@@ -220,22 +280,24 @@ for (let i = 0; i < 6000; i++) {
   if (squeeze(out.flatMap((c) => c.lines).join("")) !== squeeze(text)) bad.push("text lost: " + text);
   for (const c of out) {
     if (c.lines.length > 2) bad.push("three lines: " + text);
-    if (c.lines.some((l) => width(l) > line || !l.trim())) bad.push("width " + line + ": " + JSON.stringify(c.lines));
+    if (c.lines.some((l) => columns(l, ja && /[ぁ-んァ-ヴ一-龠𠮷]/u.test(l)) > line || !l.trim())) bad.push("width " + line + ": " + JSON.stringify(c.lines));
   }
-  if (kind === "ja" && !cut) {
+  if (ja && !cut) {
     const lines = out.flatMap((c) => c.lines);
     lines.slice(1).forEach((l, j) => {
       const before = lines[j];
-      // A space in the sentence is a place to break, whatever is next to it.
-      if (text.includes(before.slice(-3) + " " + l.slice(0, 3))) return;
+      const space = text.includes(before.slice(-3) + " " + l.slice(0, 3));
       if (/^[、。）」ーっ…]/.test(l)) bad.push("starts with " + l[0] + ": " + JSON.stringify(lines));
       if (/[「（]$/.test(before)) bad.push("ends with an opening bracket: " + JSON.stringify(lines));
-      if (/[ァ-ヴー]$/.test(before) && /^[ァ-ヴー]/.test(l)) bad.push("katakana cut: " + JSON.stringify(lines));
-      if (/[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(l)) bad.push("Latin cut: " + JSON.stringify(lines));
+      if (!space && /[ァ-ヴー]$/.test(before) && /^[ァ-ヴー]/.test(l)) bad.push("katakana cut: " + JSON.stringify(lines));
+      if (!space && /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(l)) bad.push("Latin cut: " + JSON.stringify(lines));
     });
   }
 }
-console.log(bad.length ? bad.length + " bad, " + bad[0] : cues > 10000 ? "fine" : "too few cues: " + cues);
+if (used.size !== words.en.length + words.ja.length + 4) bad.push("only " + used.size + " of the words and widths were used");
+if (texts.size < 5000) bad.push("only " + texts.size + " different texts");
+if (cues < 10000) bad.push("only " + cues + " cues");
+console.log(bad.length ? bad.length + " bad, " + bad[0] : "fine");
 ' "$SCRIPT" 2>&1)"
 is "6,000 generated texts: every cue fits, no text is lost, and the Japanese rules hold" "$PROPERTY" "fine"
 
@@ -312,8 +374,11 @@ scene 01 ""
 srt
 refused "a clip ffprobe says nothing about" "(nothing)"
 scene 01 10
-OUT="$(PATH="$(dirname "$(command -v node)")" node "$SCRIPT" srt "$P/beats" "$P/scenes" "$P/out.srt" 2>&1)"; RC=$?; ERR="$OUT"
-if [ -x "$(dirname "$(command -v node)")/ffprobe" ]; then ok "no ffprobe (skipped: it is next to node)"; else refused "no ffprobe" "ffprobe was not found"; fi
+# ffprobe may be in the same directory as node (Homebrew): a directory with node alone.
+mkdir -p "$W/nodeonly"
+ln -s "$(command -v node)" "$W/nodeonly/node"
+OUT="$(PATH="$W/nodeonly" node "$SCRIPT" srt "$P/beats" "$P/scenes" "$P/out.srt" 2>&1)"; RC=$?; ERR="$OUT"
+refused "no ffprobe" "ffprobe was not found"
 printf 'the one before' >"$P/out.srt"
 beats 01 '{"beats":[{"text":"One."}]}'
 srt
@@ -324,6 +389,35 @@ beats 01 '{"beats":[{"text":"One.","seconds":2}]}'
 run srt "$P/beats" "$P/scenes" "$P/nowhere/out.srt"
 status "an output that cannot be written: exit 1" 1
 says "an output that cannot be written: says why" "Cannot write $P/nowhere/out.srt: ENOENT"
+
+# The last look before the file is written. Nothing above lets such a cue through, so it is asked directly.
+# last NAME CUES MESSAGE
+last() { is "the last look: $1" "$(node -e 'const { verify } = require(process.argv[1]); try { verify(JSON.parse(process.argv[2]), 42); console.log("passed"); } catch (e) { console.log(e.message); }' "$SCRIPT" "$2")" "$3"; }
+last "a good list passes" '[{"start":0,"end":5,"lines":["a"]},{"start":5,"end":6,"lines":["b","c"]}]' "passed"
+last "a time that is not a number" '[{"start":0,"end":null,"lines":["a"]}]' "Cue 1 (a) has no time. Nothing was written"
+last "cues that overlap" '[{"start":0,"end":5,"lines":["a"]},{"start":4,"end":6,"lines":["b"]}]' "Cue 2 (b) starts before the one before it ends. Nothing was written"
+last "three lines" '[{"start":0,"end":5,"lines":["a","b","c"]}]' "Cue 1 (a / b / c) has more than two lines. Nothing was written"
+last "a line that is too wide" '[{"start":0,"end":5,"lines":["あいうえおかきくけこさしすせそたちつてとなに"]}]' "Cue 1 (あいうえおかきくけこさしすせそたちつてとなに) is wider than 42 columns. Nothing was written"
+
+echo "the scenes as they are"
+
+fresh takes
+scene 01 12
+scene 02 12
+beats 01 '{"gap":0.5,"beats":[{"text":"Another take.","seconds":10}]}'
+beats 02 '{"gap":0.5,"beats":[{"text":"Another take.","seconds":10.5}]}'
+srt
+status "a scene that goes on after its last sentence succeeds" 0
+says "but it is pointed at" "01.mp4 goes on for 2.50 s after its last sentence: a hold, or 01.beats.json is from another take"
+if grep -q '02.mp4 goes on' <<<"$ERR"; then bad "two seconds or less are not"; show "$ERR"; else ok "two seconds or less are not"; fi
+mv "$P/scenes/02.mp4" "$P/scenes/04.mp4"
+mv "$P/beats/02.beats.json" "$P/beats/04.beats.json"
+srt
+says "a number that is missing is named" "No scene 2, 3: if the video has it, every time after it is too early"
+mv "$P/scenes/04.mp4" "$P/scenes/02.MP4"
+mv "$P/beats/04.beats.json" "$P/beats/02.beats.json"
+srt
+has "a clip named .MP4 counts" "2 cues, the last ends at 00:00:22,000 (2 scenes, 00:00:24,000)"
 
 echo "--video"
 
@@ -338,13 +432,26 @@ status "a joined video with an end card succeeds" 0
 says "what it adds is measured" "The joined video goes on for 2.02 s after 03.mp4: no chapter starts there and no subtitle covers it."
 printf 36.05 >"$P/joined.mp4"
 srt --video "$P/joined.mp4"
-says "a joined video that adds nothing" "The joined video ends with 03.mp4."
+says "a joined video that adds nothing" "The joined video ends with 03.mp4 (0.05 s apart)."
+printf 35.81 >"$P/joined.mp4"
+srt --video "$P/joined.mp4"
+status "a joined video a few frames shorter than its scenes is fine" 0
 rm "$P/out.srt"
 printf 34.5 >"$P/joined.mp4"
 srt --video "$P/joined.mp4"
 refused "a joined video shorter than its scenes" "is 34.50 s, shorter than its 3 scenes together (36.00 s)"
 run chapters "$P/scenes" --video "$P/joined.mp4"
 status "chapters refuses it too" 1
+printf 35.79 >"$P/joined.mp4"
+srt --video "$P/joined.mp4"
+refused "a joined video shorter by more than the frames of its joins" "is 35.79 s, shorter than its 3 scenes together"
+
+fresh manyscenes
+for n in $(seq 10 49); do scene "$n" 10; done
+beats 10 '{"beats":[{"text":"One.","seconds":9}]}'
+printf 402 >"$P/joined.mp4"
+srt --video "$P/joined.mp4"
+says "a hold is seen after many scenes too" "The joined video goes on for 2.00 s after 49.mp4"
 
 # ---- chapters -----------------------------------------------------------------------------------------------
 echo "chapters"
@@ -377,6 +484,7 @@ run chapters "$P/scenes" "$P/script.md"
 status "a scene under 10 seconds: exit 1" 1
 has "the list is still printed" "1:11 Expiry"
 says "the short one is named" "NG    the chapter at 1:02 is 9 s long: YouTube needs 10 s or more"
+is "and what to do about it" "$(tail -1 <<<"$ERR")" "Leave out the line of a short scene: it becomes part of the chapter before it."
 scene 03 43.866
 scene 04 9.2
 run chapters "$P/scenes" "$P/script.md"
@@ -388,6 +496,27 @@ rm "$P/scenes/03.mp4" "$P/scenes/04.mp4"
 run chapters "$P/scenes" "$P/script.md"
 status "two chapters: exit 1" 1
 says "two chapters are too few" "2 chapter(s): YouTube needs 3 or more"
+
+is "and there is no short scene to leave out" "$(grep -c 'Leave out' <<<"$ERR")" "0"
+says "a scene of the script that is not there is named" 'NG    the script has a scene 3 ("Earning rules")'
+
+fresh opening
+scene 00 3
+scene 01 15
+scene 02 47.91
+scene 03 44
+run chapters "$P/scenes"
+status "a short opening scene: exit 1" 1
+is "its line cannot be left out: the list starts at 0:00" "$(tail -1 <<<"$ERR")" "The list must start at 0:00: give that line the title of the next scene, and leave the next line out."
+is "a scene that starts a tenth of a second early counts as the next second" "$(tail -1 <<<"$OUT")" "1:06 [TITLE of scene 3]"
+scene 02 47.89
+run chapters "$P/scenes"
+is "earlier than that, it does not" "$(tail -1 <<<"$OUT")" "1:05 [TITLE of scene 3]"
+printf '## 1. What it is\n\n## 2. Rules\n\n## 3. Expiry\n\n## 4. Not made yet\n' >"$P/script.md"
+scene 00 12
+run chapters "$P/scenes" "$P/script.md"
+status "a script with a scene that is not there: exit 1" 1
+says "the missing scene is named" 'NG    the script has a scene 4 ("Not made yet"), '"$P/scenes has not: every time after it is too early"
 
 fresh longvideo
 scene 01 3599.95
@@ -458,11 +587,19 @@ done
 
 # expect_ng NAME LINE: the last check failed on that line.
 expect_ng() { status "$1: exit 1" 1; has "$1: is named" "$2"; }
+# expect_look NAME LINE: the last check passed, and points at something.
+expect_look() { status "$1: passes" 0; has "$1: is pointed at" "$2"; }
 A50='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 notes "$A50$A50" "$DESCRIPTION" 'a' 'b'
 check
 status "a title of 100 characters passes" 0
 has "but search results would cut it" "LOOK  title, line 8: 100 columns"
+notes "${A50}bbbbbbbbbbbbbbbbbbbb" "$DESCRIPTION" 'a' 'b'
+check
+hasnt "a title of 70 columns is not cut" "LOOK  title"
+notes "${A50}bbbbbbbbbbbbbbbbbbbbb" "$DESCRIPTION" 'a' 'b'
+check
+has "a title of 71 is" "LOOK  title, line 8: 71 columns"
 notes "$TITLE
 ${A50}${A50}b" "$DESCRIPTION" 'a' 'b'
 check
@@ -494,6 +631,18 @@ expect_ng "61 hashtags" "NG    hashtags: 61 of 60"
 notes "$TITLE" "$DESCRIPTION" "$(node -e 'console.log(Array(100).fill("aaaa").join(", "))'), bb" 'b'
 check
 expect_ng "tags over 500 characters" "NG    tags: 502 of 500"
+notes "$TITLE" "$DESCRIPTION
+See a#b and https://woocommerce.com/points/#rules" 'points
+rewards,loyalty' 'b'
+check
+has "a # inside a word or an address is no hashtag" "ok    hashtags: 2 of 60"
+has "tags on lines of their own count too" "ok    tags: 22 of 500"
+notes "$TITLE" "$DESCRIPTION
+Docs: https://ja.wikipedia.org/wiki/ポイント and (https://example.org/wiki/Foo_(bar)), https://woocommerce.com/products/points/!" 'a' 'b'
+check
+has "an address with Japanese in it is listed whole" "URL   https://ja.wikipedia.org/wiki/ポイント"
+is "one in brackets, with brackets of its own" "$(grep -c '^URL   https://example.org/wiki/Foo_(bar)$' <<<"$OUT")" "1"
+is "an address that is there twice is listed once" "$(grep -c '^URL   https://woocommerce.com/products/points/$' <<<"$OUT")" "1"
 
 echo "check: placeholders"
 # placeholder NAME TEXT LINE
@@ -503,17 +652,36 @@ placeholder "the one that was left in" '[PLAYLIST URL — add after the playlist
 placeholder "a Japanese one" '［ここに URL］' 'a placeholder: ［ここに URL］'
 placeholder "TODO" 'TODO: the price' 'a placeholder: TODO'
 placeholder "circles" '価格は〇〇円です' 'a placeholder: 〇〇'
-placeholder "a template tag" 'Made by {{ company }}.' 'a placeholder: {{ company }}'
-placeholder "an example address" 'https://example.com/points' 'a placeholder: example.com'
+placeholder "circles of the other kind" '価格は◯◯円です' 'a placeholder: ◯◯'
+placeholder "one that runs over the end of a line" '[PLAYLIST URL — add
+after the playlist exists]' 'line 25: a placeholder: [PLAYLIST URL — add after the playlist exists]'
+placeholder "thick brackets" '【ここに再生リストの URL】' 'a placeholder: 【ここに再生リストの URL】'
+placeholder "a name in capitals" 'Docs: PRODUCT_URL' 'a placeholder: PRODUCT_URL'
+placeholder "an example address" 'https://example.com/points' 'a placeholder: https://example.com'
+placeholder "an example address in Japan" 'https://www.example.co.jp/points' 'a placeholder: https://www.example.co.jp'
+for word in TBD FIXME XXX PLACEHOLDER 'Lorem ipsum'; do placeholder "$word" "The price: $word" "a placeholder: $word"; done
+# doubtful NAME TEXT LINE: may be what the text is about.
+doubtful() { notes "$TITLE" "$DESCRIPTION
+$2" 'a' 'b'; check; expect_look "$1" "$3"; }
+doubtful "a template tag" 'Use {{order_number}} in the mail.' 'a placeholder? {{order_number}}'
+doubtful "an example mail address" 'Such as support@example.com.' 'a placeholder? example.com'
+doubtful "the word itself" 'Edit the placeholder text of every field.' 'a placeholder? placeholder'
+doubtful "a date pattern" 'Dates are YYYY-MM-DD.' 'a placeholder? YYYY-MM-DD'
+doubtful "a note in round brackets" '再生リスト（ここに URL）' 'a placeholder? （ここに URL）'
+doubtful "a shortcode" 'Paste [saai_points_link] anywhere.' 'square brackets, a placeholder? [saai_points_link]'
 placeholder "a Markdown link" 'Get it [here](https://woocommerce.com/)' 'a Markdown link, which YouTube shows as it is: [here](https://woocommerce.com/)'
 notes "$TITLE" "$DESCRIPTION" 'a' 'Docs: <docs address>'
 check
 expect_ng "one in the pinned comment" 'a placeholder: <docs address>'
+notes '【日本語字幕・チャプター付き】ポイントの使い方' "$DESCRIPTION" 'a' 'b'
+check
+status "a title with thick brackets passes" 0
+hasnt "and nothing is said about them" "placeholder"
 notes '[Free] Points for WooCommerce' "$DESCRIPTION
 Todo sobre los puntos. 5 > 4 no." 'a' 'b'
 check
 has "other square brackets are only pointed at" 'LOOK  line 8: square brackets, a placeholder? [Free]'
-hasnt "a Spanish \"todo\" is a word" 'a placeholder: '
+hasnt "a Spanish \"todo\" is a word" 'a placeholder: Todo'
 
 echo "check: chapters"
 # times NAME CHAPTERS LINE
@@ -540,8 +708,23 @@ notes "$TITLE" '0:00 One
 1:02 Three' 'a' 'b'
 check
 expect_ng "a chapter of five seconds, without --scenes" 'chapters: the chapter at 0:00 is 5 s long'
+times "minutes past 59 in a time with hours" '0:00 One
+0:15 Two
+1:75:00 Three' 'line 16: 1:75:00 is not a time'
 scene 04 9
 times "a last chapter that is too short" "$CHAPTERS" 'chapters: the chapter at 1:46 is 9 s long'
+# What "chapters --video" passed, "check --video" passes: the last one runs to the end of the joined video.
+printf 117.5 >"$P/joined.mp4"
+check --scenes "$P/scenes" --video "$P/joined.mp4"
+status "with --video it runs to the end of the joined video" 0
+printf 100 >"$P/joined.mp4"
+check --scenes "$P/scenes" --video "$P/joined.mp4"
+status "a joined video shorter than its scenes is refused here too" 1
+says "and the message says so" "is 100.00 s, shorter than its 4 scenes together"
+mv "$P/scenes/03.mp4" "$P/held.mp4"
+check --scenes "$P/scenes"
+has "a scene that is missing is pointed at" 'LOOK  No scene 3: if the video has it'
+mv "$P/held.mp4" "$P/scenes/03.mp4"
 scene 04 20
 notes "$TITLE" '0:00 One
 0:15 Two
@@ -564,6 +747,9 @@ printf '## Title\n\n1. **Points Wallet** (12)\n\n## Description\n\n```text\nOne.
 check
 expect_ng "a title outside a block" 'NG    title: no ```text block under its "## " heading'
 expect_ng "a description in two blocks" 'NG    description: 2 text blocks (lines 7, 11), there must be one'
+printf '## Title\n\n````text\nOne\n```\nTODO\n````\n\n## Description\n\n```text\nTwo\n```\n' >"$P/notes.md"
+check
+has "a longer fence is closed by one as long" 'line 6: a placeholder: TODO'
 printf '## Title\n\n```text\nOne\n\n## Description\n' >"$P/notes.md"
 check
 status "a block that is never closed is refused" 1
@@ -585,13 +771,14 @@ usage "an unknown command" "Unknown command: subtitles" subtitles
 usage "the name of an object's method" "Unknown command: constructor" constructor
 usage "too few arguments" "Wrong number of arguments for srt" srt "$P/beats" "$P/scenes"
 usage "too many arguments" "Wrong number of arguments for check" check a.md b.md
-usage "an option of another command" "Unknown option for check: --video" check a.md --video b.mp4
+usage "an option of another command" "Unknown option for check: --line" check a.md --line 42
+usage "a joined video without the scenes" "--video needs --scenes" check a.md --video b.mp4
 usage "an option without a value" "--video needs a value" chapters "$P/scenes" --video
 usage "an option with an empty value" "--scenes needs a value" check a.md --scenes ''
 usage "an option in place of a value" "--video needs a value" srt a b c.srt --video --line 42
 usage "lines that are too short" "--line must be a whole number of columns, 10 or more" srt a b c.srt --line 9
 usage "lines that are not a number" "--line must be a whole number" srt a b c.srt --line 42.5
-says "the usage names the three commands" "node youtube.cjs check <notes.md> [--scenes <scenes dir>]"
+says "the usage names the three commands" "node youtube.cjs check <notes.md> [--scenes <scenes dir>] [--video <joined.mp4>]"
 
 # ---- The real ffprobe ---------------------------------------------------------------------------------------
 echo "with the real ffmpeg"
