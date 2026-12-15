@@ -364,6 +364,8 @@ check "check flags a take cut down to what may be the key press that stops it" t
 check "check flags a take cut down to a click" test "$(flags 2.0 0 0-3:0.01:4000 0.04-0.5:0.02:85 0.84-0.92:0.1:2000)" = "$DROPPED"
 check "check passes a single word after the opening wave" test "$(flags 1.7 1 1.0-1.2)" = "clean"
 check "check passes a single word after the opening wave, stopped right after it" test "$(flags 1.32 1 1.0-1.2)" = "clean"
+check "check passes a very short word with nothing before it" test "$(flags 1.7 0 1.0-1.1)" = "clean"
+check "check does not call a very short word at the very start cut off before the voice" test "$(flags 1.0 0 0.04-0.16)" = "$AT_ONCE"
 check "check passes a quiet word that only the filtered levels show" test "$(flags 2.6 1 0-3:0.02:40 1.0-1.6:0.012:1000)" = "clean"
 check "check passes a very short sound that the margin before the voice keeps" test "$(flags 3.4 0 0.46-0.48 0.60-2.6)" = "clean"
 check "check passes the opening wave before a very quiet voice" test "$(flags 3.8 1 1.0-3.0:0.015)" = "clean"
