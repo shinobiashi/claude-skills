@@ -294,6 +294,7 @@ has "English seconds: 70 s apart is called apart" "3 回目は 1 回目と 12 �
 } >"$W/at-midnight.jsonl"
 run "$W/at-midnight.jsonl" --format json
 jq_is "12:00:30 AM is 40 s after 11:59:50 PM the day before (a reuse)" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+has "12 AM is read, so the warning says reused, not unsure" "2 回目は 1 回目と 12 個の値がすべて同じなので、PSI が結果を使い回したとみて除外した"
 
 # One time to the minute, the other to the second: 12:00 PM (12:00:00 to 12:00:59) and 12:01:00 PM
 # are 1 to 60 s apart, so the minute's width counts.
@@ -303,6 +304,14 @@ jq_is "12:00:30 AM is 40 s after 11:59:50 PM the day before (a reuse)" "[n for n
 } >"$W/at-mixed.jsonl"
 run "$W/at-mixed.jsonl" --format json
 jq_is "a minute and a second 60 s apart as shown are left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+# The same in the other order: the time to the second first, the minute (12:00:00 to 12:00:59) after it.
+{
+	AT='"Report from Nov 24, 2026, 12:01:00 PM"' line 1 75 10500 78 290
+	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 2 75 10500 78 290
+} >"$W/at-mixed-rev.jsonl"
+run "$W/at-mixed-rev.jsonl" --format json
+jq_is "a second then a minute 60 s apart as shown are left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+run "$W/at-mixed.jsonl"
 has "a minute and a second: the times cannot show it" "2 回目は 1 回目と 12 個の値がすべて同じで、計測日時（Captured at Nov 24, 2026, 12:00 PM GMT+9 / Report from Nov 24, 2026, 12:01:00 PM）からは 60 秒以上離れていると確かめられない"
 
 # A month name that is not one cannot be read (and is not taken for another month).

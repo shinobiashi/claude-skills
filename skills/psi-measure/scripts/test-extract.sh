@@ -166,6 +166,14 @@ const SCENARIOS = {
 		roots: () => [ mobile(), desktop() ],
 		text: 'Weekly Report from Nov 20, 2026, 9:00 AM published\nReport from Nov 24, 2026, 12:13:22 PM\n',
 	},
+	'captured-mid-line-ja': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'お知らせ 2026/11/20 09:00 に作成したレポート\n2026/11/24 12:13:22 に作成したレポート\n',
+	},
+	'captured-mid-line-lighthouse': {
+		roots: () => [ mobile(), desktop() ],
+		text: 'Note: Captured at Nov 20, 2026, 9:00 AM GMT+9 (old)\nCaptured at Nov 24, 2026, 12:13 PM GMT+9\n',
+	},
 	'captured-site-date-ja': {
 		roots: () => [ mobile(), desktop() ],
 		text: '2026/11/20 09:00 お知らせ\n2026/11/24 12:13:22 に作成したレポート\n',
@@ -336,6 +344,12 @@ is "English UI: a date in the page text does not win over Report from" "d.out.ca
 
 run "$REPORT" captured-site-report-en
 is "English UI: Report from counts only at the start of a line" "d.out.capturedAt" '"Report from Nov 24, 2026, 12:13:22 PM"'
+
+run "$REPORT" captured-mid-line-ja
+is "Japanese UI: PSI's line counts only at the start of a line" "d.out.capturedAt" '"2026/11/24 12:13:22"'
+
+run "$REPORT" captured-mid-line-lighthouse
+is "Captured at counts only at the start of a line" "d.out.capturedAt" '"Captured at Nov 24, 2026, 12:13 PM GMT+9"'
 
 run "$REPORT" captured-site-date-ja
 is "Japanese UI: a date in the page text does not win over PSI's line" "d.out.capturedAt" '"2026/11/24 12:13:22"'
