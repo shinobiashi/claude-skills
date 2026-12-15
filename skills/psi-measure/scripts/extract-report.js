@@ -13,7 +13,9 @@
 //
 // Times are in milliseconds, CLS is unitless. Values are parsed from the
 // rendered text, so both the Japanese ("1.1 秒", "60 ミリ秒") and the English
-// ("1.1 s", "60 ms") UI work.
+// ("1.1 s", "60 ms") UI work. Other languages are not supported: a UI with a
+// decimal comma ("1,1 s") would be read as 11 seconds without an error, so
+// open the analysis with "&hl=en" (or "&hl=ja") in such a browser.
 //
 // Keep the output short: javascript_tool truncates results at about 1,000
 // characters, and it blocks results that contain a query string (so the
@@ -126,9 +128,16 @@ await ( async () => {
 	};
 
 	const missing = FORM_FACTORS.filter( ( ff ) => ! reportFor( ff ) );
-	const captured = document.body.innerText.match(
-		/Captured at [^\n]{1,40}|\d{4}\/\d{1,2}\/\d{1,2} \d{1,2}:\d{2}(?::\d{2})?/
-	);
+	// The time PSI made the report, to the second: "2026/12/15 11:52:16 に作成
+	// したレポート" in the Japanese UI, "Report from Dec 15, 2026, 11:52:16 AM"
+	// in the English one (seen 2026-12-15). psi-median.py tells a reused result
+	// from a new run by it. Lighthouse's own "Captured at …" line has minutes
+	// only in English, so it is read only when the other line is not there.
+	const text = document.body.innerText;
+	const captured =
+		text.match( /\d{4}\/\d{1,2}\/\d{1,2} \d{1,2}:\d{2}(?::\d{2})?/ ) ||
+		text.match( /Report from [^\n]{1,40}/ ) ||
+		text.match( /Captured at [^\n]{1,40}/ );
 
 	// When both reports were read the run is good, even if an error-like line
 	// appears somewhere else on the page.
