@@ -385,6 +385,7 @@ echo "the end of the voice"
 check "the key press that stops the recording is cut off" between "$(cut 3.05 0 0.5-2.5 2.9-2.98)" 2.4 2.5
 check "a single short word is not taken for that key press when a noise comes before it" between "$(cut 1.4 1 0.1-0.16:0.1:1000 1.0-1.25)" 1.3 1.4
 check "nor when that noise is longer than the word" between "$(cut 1.32 1 0.1-0.4:0.1:1000 1.0-1.2)" 1.2 1.32
+check "nor when a short noise comes later" between "$(cut 1.5 0 0.5-0.56:0.1:1000 1.1-1.35)" 1.1 1.2
 check "the key press that stops the recording is cut off after a voice that starts at once" between "$(cut 1.55 0 0.1-1.0 1.4-1.48)" 1.2 1.35
 check "the key press that stops the recording is cut off after a single short word" between "$(cut 1.35 0 0.5-0.75 1.2-1.28)" 0.65 0.75
 check "an ending that only the low frequencies carry is kept" between "$(cut 3.8 0 0.5-2.5 2.5-3.0:0.04:50)" 2.9 3.0
