@@ -27,7 +27,7 @@ const LEAD = 0.15; // Seconds kept before the voice.
 const TAIL = 0.3; // Seconds kept after the voice.
 const GAP = 0.15; // Silence added after each take when takes are joined.
 const BURST = 0.1; // A sound at the very start of a recording, no longer than this, is cut off.
-const TICK = 0.04; // The longest such sound that a recording opens with by itself (110 real takes).
+const TICK = 0.04; // A recording opens with such a sound by itself, no longer than this (109 of 110 real takes).
 const VOICE_BAND = 'highpass=f=80'; // Leaves out what is too low to be a voice.
 const PACE = { words: 140 / 60, chars: 6.5 }; // Units per second assumed until a take has been recorded.
 
@@ -143,18 +143,21 @@ function voiceBounds(file) {
   const l = levels(file);
   const h = levels(file, VOICE_BAND);
   const base = { seconds: l.seconds, noise: l.noise, voice: l.voice, peak: l.peak };
-  let burst = 0;
-  while (burst < h.db.length && h.db[burst] > h.threshold) burst += 1;
+  // A dip under 0.05 s does not end the sound: the parts of a word are not each a noise.
+  let burst = h.db[0] > h.threshold ? 1 : 0;
+  for (let i = burst; burst && i < h.db.length && (i - burst) * h.step < 0.05; i++) if (h.db[i] > h.threshold) burst = i + 1;
   if (burst * h.step > BURST) burst = 0;
   const head = loudRuns(h, burst);
   if (!head.length) return { ...base, start: 0, end: l.seconds, burstEnd: 0, found: false };
   // The end is the later of the two readings: a last syllable that fades out can be under the threshold in
-  // one of them. A short sound right at the end, after a pause, is the key press that stops the recording,
-  // unless nothing before it is longer: then it is the voice (a line of one word), and what is before it a noise.
+  // one of them. A short sound right at the end, after a pause, is the key press that stops the recording, but
+  // only when a longer sound before it is sure to be the voice. A short sound near the start may be a noise,
+  // and then the last one is the voice (a line of one word).
+  const long = (r) => r.end - r.start;
+  const sure = (r) => r.start >= 0.35 || long(r) >= 0.45;
   const endOf = (runs) => {
     const last = () => runs[runs.length - 1];
-    const long = (r) => r.end - r.start;
-    while (runs.length > 1 && l.seconds - last().end < 0.2 && long(last()) < 0.3 && last().start - runs[runs.length - 2].end >= 0.2 && runs.slice(0, -1).some((r) => long(r) > long(last()))) runs.pop();
+    while (runs.length > 1 && l.seconds - last().end < 0.2 && long(last()) < 0.3 && last().start - runs[runs.length - 2].end >= 0.2 && runs.slice(0, -1).some((r) => sure(r) && long(r) > long(last()))) runs.pop();
     return runs.length ? last().end : 0;
   };
   const start = head[0].start;

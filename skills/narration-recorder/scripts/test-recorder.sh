@@ -360,13 +360,17 @@ check "the opening wave is cut off a take read after a wait" between "$(cut 3.8 
 check "the opening wave is cut off a quiet voice too" between "$(cut 3.8 1 1.0-3.0:0.03)" 2.4 2.5
 check "a tick at the very start is cut off" between "$(cut 3.4 0 0-0.09:0.1:1000 0.6-2.6)" 2.4 2.5
 check "a longer sound at the very start is kept" between "$(cut 3.4 0 0-0.2 0.6-2.6)" 2.8 2.95
+# A dip of 20 ms does not end a sound: 0.14 s and 0.3 s of a word, not 0.08 s of noise and a rest.
+check "a short word at the very start is kept across a dip in it" between "$(cut 3.4 0 0-0.08 0.1-0.14 0.6-2.6)" 2.85 2.95
+check "a longer word at the very start is kept whole across a dip in it" between "$(cut 3.4 0 0-0.08 0.1-0.3 0.6-2.6)" 2.85 2.95
+check "check flags a word at the very start with a dip in it" test "$(flags 3.4 0 0-0.08 0.1-0.14 0.6-2.6)" = "$AT_ONCE"
 check "check flags a longer sound at the very start" test "$(flags 3.4 0 0-0.2 0.6-2.6)" = "$AT_ONCE"
 # 0.06 s from the start of the recording, but only 0.04 s from the end of the tick.
 check "check flags a voice right after the tick of the opening wave" test "$(flags 2.9 1 0.065-2.05:0.03)" = "$AT_ONCE"
 check "check passes a voice 0.1 s after the tick" test "$(flags 2.9 1 0.12-2.1:0.03)" = "clean"
 check "check passes a short first word after the opening wave" test "$(flags 3.6 1 0.3-0.5 0.8-2.8)" = "clean"
 # A sound at the very start that is cut off may be the end of a syllable when the voice goes on right after it.
-check "check flags a voice that goes on right after the sound cut off at the very start" test "$(flags 3.2 0 0-0.08 0.2-2.4)" = "$AT_ONCE"
+check "check flags a voice that goes on right after the sound cut off at the very start" test "$(flags 3.2 0 0-0.08 0.32-2.4)" = "$AT_ONCE"
 check "check passes a voice that comes a while after the sound cut off at the very start" test "$(flags 3.4 0 0-0.09:0.1:1000 0.6-2.6)" = "clean"
 # The step that opens the recording is a click: the largest jump between two samples of the first 0.02 s.
 cut 2.9 1 0.1-2.1 >/dev/null
@@ -380,6 +384,8 @@ console.log(jump);
 echo "the end of the voice"
 check "the key press that stops the recording is cut off" between "$(cut 3.05 0 0.5-2.5 2.9-2.98)" 2.4 2.5
 check "a single short word is not taken for that key press when a noise comes before it" between "$(cut 1.4 1 0.1-0.16:0.1:1000 1.0-1.25)" 1.3 1.4
+check "nor when that noise is longer than the word" between "$(cut 1.32 1 0.1-0.4:0.1:1000 1.0-1.2)" 1.2 1.32
+check "the key press that stops the recording is cut off after a voice that starts at once" between "$(cut 1.55 0 0.1-1.0 1.4-1.48)" 1.2 1.35
 check "the key press that stops the recording is cut off after a single short word" between "$(cut 1.35 0 0.5-0.75 1.2-1.28)" 0.65 0.75
 check "an ending that only the low frequencies carry is kept" between "$(cut 3.8 0 0.5-2.5 2.5-3.0:0.04:50)" 2.9 3.0
 check "a quiet voice is kept to its end beside a low rumble" between "$(cut 3.3 0 0.5-2.5:0.01 0.5-1.2:0.1:30)" 2.4 2.5
