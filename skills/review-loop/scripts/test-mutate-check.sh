@@ -925,7 +925,9 @@ printf '\033[?25l\033[38:2::255:0:0m\033[1 q  1) [chromium] â€º a.spec.ts:3:5 â€
 exit 1
 EOF
 chmod +x line28.sh color28.sh broken28.sh badbyte28.sh csi28.sh
-has_esc() { grep -qF -- "$ESC" <<<"$OUT"; }
+# From "--- restored" on (the verdict, the list, the quoted errors): the
+# --stat of the mutation above it is git's, coloured under color.diff=always.
+has_esc() { grep -qF -- "$ESC" <<<"$(LC_ALL=C sed -n '/^--- restored/,$p' <<<"$OUT")"; }
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./line28.sh \
 	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
@@ -950,12 +952,15 @@ OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./broken28.sh \
 	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "coloured error: BROKEN, quoting the line without colour" "$( [ "$STATUS" -eq 1 ] && grep -q '^BROKEN' <<<"$OUT" && grep -qxF -- 'PHP Parse error:  syntax error, unexpected token "}" in guard.php on line 3' <<<"$OUT" && ! has_esc && echo 0 || echo 1 )"
-# In a UTF-8 locale, BSD sed refuses the byte ranges of the pattern (and a
-# byte that is not UTF-8 is not a character there): taken out under LC_ALL=C.
-OUT="$(LC_ALL=en_US.UTF-8 bash "$SCRIPT" --file guard.php --test-cmd ./badbyte28.sh \
-	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
-STATUS=$?
-check "escape and a non-UTF-8 byte, UTF-8 locale: CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && grep -qxF -- "${H28}" <<<"$OUT" && echo 0 || echo 1 )"
+# In a UTF-8 locale BSD sed refuses the byte ranges of the pattern
+# (en_US.UTF-8: "invalid character range"), or takes them and stops at the byte
+# that is not UTF-8 (C.UTF-8: "illegal byte sequence"): taken out under LC_ALL=C.
+for loc in en_US.UTF-8 C.UTF-8; do
+	OUT="$(LC_ALL="$loc" bash "$SCRIPT" --file guard.php --test-cmd ./badbyte28.sh \
+		--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "escape and a non-UTF-8 byte, $loc: CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && grep -qxF -- "${H28}" <<<"$OUT" && echo 0 || echo 1 )"
+done
 # A sed that fails is said and concludes nothing (exit 2, its line last, which
 # mutate-batch.py takes as the reason); it is not read as "no failure header".
 mkdir -p "$W/sed28"

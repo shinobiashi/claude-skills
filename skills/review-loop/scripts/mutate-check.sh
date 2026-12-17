@@ -441,9 +441,10 @@ fi
 # run (FORCE_COLOR) starts each header with a colour. The named test failed,
 # the verdict was NOT CAUGHT BY THE NAMED TEST and no failing test was listed
 # (issue #66). The lines listed and quoted below are the ones without escapes.
-# LC_ALL=C: in a UTF-8 locale BSD sed refuses the byte ranges ("invalid
-# character range"). It keeps NUL bytes, which grep -a reads below. A sed that
-# fails is said, not read as "no failure header".
+# LC_ALL=C: in a UTF-8 locale BSD sed refuses the byte ranges (en_US.UTF-8:
+# "invalid character range"), or takes them and stops at a byte that is not
+# UTF-8 (C.UTF-8: "illegal byte sequence"). It keeps NUL bytes, which grep -a
+# reads below. A sed that fails is said, not read as "no failure header".
 ESC="$(printf '\033')"
 PLAIN_FILE="$WORK_DIR/out-plain.txt"
 if ! LC_ALL=C sed "s|${ESC}\[[0-?]*[ -/]*[@-~]||g" "$OUT_FILE" >"$PLAIN_FILE"; then
