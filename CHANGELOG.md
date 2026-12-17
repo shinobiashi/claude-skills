@@ -524,7 +524,7 @@
   テストの後に、出力から CSI（`ESC [`・パラメーター・中間・終端のバイト）を `LC_ALL=C sed` で除いた写しを作り、失敗の見出しと BROKEN の行はそこから拾う（一覧と BROKEN の引用も、除いた後の行になる）。
   UTF-8 のロケールの BSD sed はパターンのバイトの範囲を `invalid character range` で断るので、`LC_ALL=C` を付ける。sed が失敗したときは「一致なし」と読まず、理由の行を出して exit 2 にする（ファイルは戻した後）。
   `mutate-batch.py` を通したときも、同じ件は NOT CAUGHT と数えられていた。SKILL.md の「失敗の見出し」に Playwright（`1) [chromium] › file:line › name`）とエスケープの扱いを書いた。
-  `test-mutate-check.sh` に、`line` の形・色の付いた見出し 2 件（`--only` あり・なし）・色の付いた BROKEN の行・UTF-8 のロケールと不正なバイト・sed の失敗の場面を足して 162 件、`test-mutate-batch.sh` に `line` の形の場面を足して 188 件（旧版ではそれぞれ 9 件・1 件が落ちる）。直した版を実際の Playwright（`line`、`list` と `FORCE_COLOR=1`）の spec に当て、CAUGHT になることを確かめた
+  `test-mutate-check.sh` に、`line` の形・数字以外の CSI（`?` の付いた引数・`:` 区切りの色・中間のバイト）・色の付いた見出し 2 件（`--only` あり・なし）・色の付いた BROKEN の行・UTF-8 のロケールと不正なバイト・sed の失敗の場面を足して 163 件、`test-mutate-batch.sh` に `line` の形の場面を足して 188 件（旧版ではそれぞれ 10 件・1 件が落ちる。bash 3.2 でも通る）。直した版を実際の Playwright（`line`、`list` と `FORCE_COLOR=1`）の spec に当て、CAUGHT になることを確かめた
 - `install.sh`: 配置先のスキル（`~/.claude/skills/<名前>`）がシンボリックリンクなら、何も配置・比較せずに止まる（issue #58）。
   これまでは `rsync -a --delete "skills/<名前>/" "<配置先>/<名前>/"` がリンクをたどり（行き先の末尾の `/` の有無によらない。macOS の openrsync で確認）、リンク先の中身をスキルで置き換え、スキルに無いファイルを消していた（exit 0。手で試すために別の作業ツリーへ `ln -s` していると、その作業ツリーのファイルが消える）。
   `--check` もリンクをたどって比べ、リンクであることを言わずに `[ok]` を出していた。壊れたリンクでは `mkdir` のエラーで途中終了し、前の名前のスキルはもう配置されていた。

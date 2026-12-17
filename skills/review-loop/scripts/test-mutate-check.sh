@@ -913,7 +913,18 @@ printf 'Running 2 tests using 1 worker \377\n'
 printf '\033[1A\033[2K  1) [chromium] › a.spec.ts:3:5 › guard › named test ─────\n'
 exit 1
 EOF
-chmod +x line28.sh color28.sh broken28.sh badbyte28.sh
+# Any CSI, not only digits and ";": a private parameter ("?25l", hide the
+# cursor), colour with ":" between the parameters, an intermediate byte
+# (" q", the cursor's shape).
+cat > csi28.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	exit 0
+fi
+printf '\033[?25l\033[38:2::255:0:0m\033[1 q  1) [chromium] › a.spec.ts:3:5 › guard › named test ─────\033[m\n'
+exit 1
+EOF
+chmod +x line28.sh color28.sh broken28.sh badbyte28.sh csi28.sh
 has_esc() { grep -qF -- "$ESC" <<<"$OUT"; }
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./line28.sh \
 	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
@@ -922,6 +933,10 @@ check "escape before the header: the named failure is CAUGHT" "$( [ "$STATUS" -e
 check "escape before the header: the header is listed whole, without the escape" "$(grep -qxF -- "$H28" <<<"$OUT" && echo 0 || echo 1)"
 check "escape before the header: no escape anywhere in the output" "$(has_esc && echo 1 || echo 0)"
 check "escape before the header: file restored" "$(clean_tree && echo 0 || echo 1)"
+OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./csi28.sh \
+	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "other CSI before the header (?, :, intermediate byte): CAUGHT, listed whole" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && grep -qxF -- "$H28" <<<"$OUT" && ! has_esc && echo 0 || echo 1 )"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./color28.sh --only \
 	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
