@@ -250,6 +250,8 @@ linked_copy() {
 still_link() {
 	if [ -L "$T/$2" ] && [ "$(readlink "$T/$2")" = "$3" ]; then ok "$1"; else bad "$1 ($T/$2 is not a link to $3)"; fi
 }
+# has_line LABEL LINE: a whole line of $OUT is LINE (has matches a part of a line).
+has_line() { if LC_ALL=C grep -qxF -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (no line: $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
 # link_kept LABEL NAME: the link linked made is still there, and what it points to is as it was.
 link_kept() {
 	still_link "$1: $2 is still a link" "$2" "../outside-$2"
@@ -265,7 +267,7 @@ has "a linked skill after another: the link is named" "'$T/beta' -> ../outside-b
 hasnt "a linked skill after another: alpha is not named" "$T/alpha"
 has "a linked skill after another: the heading" "installed skills that are symbolic links (nothing was installed or compared)"
 has "a linked skill after another: why, installing" "Installing would write through a link into what it points to"
-has "a linked skill after another: how to remove it" "  rm $T/beta"
+has_line "a linked skill after another: how to remove it" "  rm $T/beta"
 hasnt "a linked skill after another: no header" "skills/ →"
 hasnt "a linked skill after another: nothing reported as installed" "[install]"
 absent "a linked skill after another: the one before it is not installed either" "$T/alpha"
@@ -279,9 +281,24 @@ RC=$?
 status "a linked skill, stderr: exit 1" 1
 has "a linked skill, stderr: the heading" "installed skills that are symbolic links"
 has "a linked skill, stderr: the link" "'$T/beta' -> ../outside-beta"
-has "a linked skill, stderr: how to remove it" "  rm $T/beta"
+has_line "a linked skill, stderr: how to remove it" "  rm $T/beta"
 OUT="$("$BASH" "$REPO/install.sh" beta 2>/dev/null)"
 if [ -z "$OUT" ]; then ok "a linked skill, stdout: nothing"; else bad "a linked skill, stdout: nothing"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi
+
+# The rm line, run as printed, removes the link and nothing else when the path needs quoting.
+reset
+Q="$SB/it's a dir"
+mkdir -p "$Q" "$SB/outside-q"
+echo keep >"$SB/outside-q/precious.txt"
+ln -s ../outside-q "$Q/beta"
+OUT="$(CLAUDE_SKILLS_DIR="$Q" "$BASH" "$REPO/install.sh" beta 2>&1)"
+RC=$?
+status "a path that needs quoting: exit 1" 1
+RM_LINE="$(LC_ALL=C grep -E '^  rm ' <<<"$OUT")"
+"$BASH" -c "$RM_LINE" >/dev/null 2>&1
+if [ ! -L "$Q/beta" ] && [ ! -e "$Q/beta" ]; then ok "a path that needs quoting: the rm line removes the link"; else bad "a path that needs quoting: the rm line removes the link (ran: $RM_LINE)"; fi
+present "a path that needs quoting: what the link pointed to is kept" "$SB/outside-q/precious.txt"
+present "a path that needs quoting: the directory holding it is kept" "$Q"
 
 reset
 linked beta
@@ -308,8 +325,8 @@ run alpha beta gamma
 status "two linked skills: exit 1" 1
 has "two linked skills: the first is named" "'$T/alpha' -> ../outside-alpha"
 has "two linked skills: the second is named" "'$T/gamma' -> ../outside-gamma"
-has "two linked skills: how to remove the first" "  rm $T/alpha"
-has "two linked skills: how to remove the second" "  rm $T/gamma"
+has_line "two linked skills: how to remove the first" "  rm $T/alpha"
+has_line "two linked skills: how to remove the second" "  rm $T/gamma"
 hasnt "two linked skills: beta is not named" "$T/beta"
 absent "two linked skills: beta not installed" "$T/beta"
 link_kept "two linked skills" alpha
