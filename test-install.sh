@@ -261,8 +261,11 @@ reset
 linked beta
 run alpha beta
 status "a linked skill after another: exit 1" 1
-has "a linked skill after another: the link is named" "'beta' -> ../outside-beta"
-hasnt "a linked skill after another: alpha is not named" "'alpha'"
+has "a linked skill after another: the link is named" "'$T/beta' -> ../outside-beta"
+hasnt "a linked skill after another: alpha is not named" "$T/alpha"
+has "a linked skill after another: the heading" "installed skills that are symbolic links (nothing was installed or compared)"
+has "a linked skill after another: why, installing" "Installing would write through a link into what it points to"
+has "a linked skill after another: how to remove it" "  rm $T/beta"
 hasnt "a linked skill after another: no header" "skills/ →"
 hasnt "a linked skill after another: nothing reported as installed" "[install]"
 absent "a linked skill after another: the one before it is not installed either" "$T/alpha"
@@ -271,16 +274,27 @@ link_kept "a linked skill after another" beta
 
 reset
 linked beta
+OUT="$("$BASH" "$REPO/install.sh" beta 2>&1 >/dev/null)"
+RC=$?
+status "a linked skill, stderr: exit 1" 1
+has "a linked skill, stderr: the heading" "installed skills that are symbolic links"
+has "a linked skill, stderr: the link" "'$T/beta' -> ../outside-beta"
+has "a linked skill, stderr: how to remove it" "  rm $T/beta"
+OUT="$("$BASH" "$REPO/install.sh" beta 2>/dev/null)"
+if [ -z "$OUT" ]; then ok "a linked skill, stdout: nothing"; else bad "a linked skill, stdout: nothing"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi
+
+reset
+linked beta
 run beta/
 status "a linked skill with a trailing slash: exit 1" 1
-has "a linked skill with a trailing slash: the link is named" "'beta' -> ../outside-beta"
+has "a linked skill with a trailing slash: the link is named" "'$T/beta' -> ../outside-beta"
 link_kept "a linked skill with a trailing slash" beta
 
 reset
 linked gamma
 run
 status "a linked skill, no names: exit 1" 1
-has "a linked skill, no names: the link is named" "'gamma' -> ../outside-gamma"
+has "a linked skill, no names: the link is named" "'$T/gamma' -> ../outside-gamma"
 hasnt "a linked skill, no names: nothing reported as installed" "[install]"
 absent "a linked skill, no names: alpha not installed" "$T/alpha"
 absent "a linked skill, no names: beta not installed" "$T/beta"
@@ -292,30 +306,43 @@ linked alpha
 linked gamma
 run alpha beta gamma
 status "two linked skills: exit 1" 1
-has "two linked skills: the first is named" "'alpha' -> ../outside-alpha"
-has "two linked skills: the second is named" "'gamma' -> ../outside-gamma"
-hasnt "two linked skills: beta is not named" "'beta'"
+has "two linked skills: the first is named" "'$T/alpha' -> ../outside-alpha"
+has "two linked skills: the second is named" "'$T/gamma' -> ../outside-gamma"
+has "two linked skills: how to remove the first" "  rm $T/alpha"
+has "two linked skills: how to remove the second" "  rm $T/gamma"
+hasnt "two linked skills: beta is not named" "$T/beta"
 absent "two linked skills: beta not installed" "$T/beta"
 link_kept "two linked skills" alpha
 link_kept "two linked skills" gamma
 
 reset
-ln -s ../nowhere "$T/alpha"
+ln -s ../nowhere "$T/beta"
 run alpha beta
 status "a dangling link: exit 1" 1
-has "a dangling link: named" "'alpha' -> ../nowhere"
+has "a dangling link: named" "'$T/beta' -> ../nowhere"
 hasnt "a dangling link: not reported as installed" "[install]"
 hasnt "a dangling link: no mkdir error" "mkdir:"
-absent "a dangling link: beta not installed" "$T/beta"
+absent "a dangling link: the one before it is not installed" "$T/alpha"
 absent "a dangling link: nothing made where it points" "$SB/nowhere"
-still_link "a dangling link: still a link" alpha ../nowhere
+still_link "a dangling link: still a link" beta ../nowhere
+
+reset
+place alpha
+place beta
+ln -s ../nowhere "$T/gamma"
+run --check
+status "check a dangling link, no names: exit 1" 1
+has "check a dangling link, no names: named" "'$T/gamma' -> ../nowhere"
+hasnt "check a dangling link, no names: nothing compared" "[ok]"
+hasnt "check a dangling link, no names: not reported as missing" "[missing]"
+still_link "check a dangling link, no names: still a link" gamma ../nowhere
 
 reset
 echo keep >"$SB/file"
 ln -s ../file "$T/alpha"
 run alpha
 status "a link to a file: exit 1" 1
-has "a link to a file: named" "'alpha' -> ../file"
+has "a link to a file: named" "'$T/alpha' -> ../file"
 if [ "$(cat "$SB/file")" = keep ]; then ok "a link to a file: the file is kept"; else bad "a link to a file: the file is kept"; fi
 still_link "a link to a file: still a link" alpha ../file
 
@@ -324,7 +351,8 @@ place alpha
 linked_copy beta
 run --check alpha beta
 status "check a linked skill: exit 1" 1
-has "check a linked skill: the link is named" "'beta' -> ../copy-beta"
+has "check a linked skill: the link is named" "'$T/beta' -> ../copy-beta"
+has "check a linked skill: why, checking" "--check would compare what it points to"
 hasnt "check a linked skill: nothing compared" "[ok]"
 hasnt "check a linked skill: no header" "skills/ →"
 still_link "check a linked skill: still a link" beta ../copy-beta
@@ -335,7 +363,7 @@ place gamma
 linked beta
 run --check
 status "check a linked skill, no names: exit 1" 1
-has "check a linked skill, no names: the link is named" "'beta' -> ../outside-beta"
+has "check a linked skill, no names: the link is named" "'$T/beta' -> ../outside-beta"
 hasnt "check a linked skill, no names: nothing compared" "[ok]"
 hasnt "check a linked skill, no names: no drift reported" "[DRIFT]"
 hasnt "check a linked skill, no names: no extra list" "Installed but not in this repo"

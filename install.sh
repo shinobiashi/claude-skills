@@ -71,21 +71,23 @@ else
     for d in "${SKILLS_DIR}"/*/; do SELECTED+=("$(basename "$d")"); done
 fi
 
-# An installed skill that is a symbolic link: "rsync --delete src/ dst/" follows the link
-# (the trailing slash) and replaces what it points to with the skill, deleting every file
-# the skill does not have; "--check" would compare what it points to and say nothing.
-# Checked for every selected skill before anything is installed or compared, as the names
-# are. Only the entries are checked: the target directory itself may be a link.
+# An installed skill that is a symbolic link: rsync follows a link to a directory, with or
+# without a trailing slash on the destination, and replaces what it points to with the skill,
+# deleting every file the skill does not have; "--check" would compare what it points to and
+# say nothing. Checked for every selected skill before anything is installed or compared, as
+# the names are. Only the entries are checked: the target directory itself may be a link.
 links=()
 for skill in "${SELECTED[@]}"; do
-    if [ -L "${TARGET_DIR}/${skill}" ]; then links+=("$skill"); fi
+    if [ -L "${TARGET_DIR}/${skill}" ]; then links+=("${TARGET_DIR}/${skill}"); fi
 done
 if [ "${#links[@]}" -gt 0 ]; then
-    echo "install.sh: installed skills that are symbolic links (nothing was installed or compared):" >&2
-    for skill in "${links[@]}"; do
-        echo "  '${skill}' -> $(readlink "${TARGET_DIR}/${skill}")" >&2
-    done
-    echo "rsync --delete would write into what a link points to. Remove the link (rm <path>, no trailing slash) and run again." >&2
+    {
+        echo "install.sh: installed skills that are symbolic links (nothing was installed or compared):"
+        for link in "${links[@]}"; do echo "  '${link}' -> $(readlink "$link")"; done
+        echo "Installing would write through a link into what it points to (rsync --delete follows it),"
+        echo "and --check would compare what it points to. Remove each link (no trailing slash) and run again:"
+        for link in "${links[@]}"; do printf '  rm %q\n' "$link"; done
+    } >&2
     exit 1
 fi
 
