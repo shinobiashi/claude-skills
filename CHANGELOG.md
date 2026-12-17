@@ -518,6 +518,13 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `review-loop`: `mutate-check.sh` が、端末のエスケープで始まる失敗の見出しを拾わず、捕まえた変異を NOT CAUGHT BY THE NAMED TEST（exit 1）と出していたのを直した（issue #66）。
+  失敗の見出しは行頭に固定した `FAILURE_LINE`（`^[[:space:]]*…`）で拾うので、見出しが CSI のエスケープで始まると当たらず、`--- failing tests ---` の一覧も出なかった。`--only` のときは、エスケープの付いた他のテストの失敗も見えなかった。
+  Playwright 1.59.1 で測ると、`line` レポーターは出力が端末でなくても失敗の前に `ESC[1A ESC[2K` を書き、`FORCE_COLOR=1` では `list` レポーターの見出しも色のエスケープで始まる。拾えたのは、色の無い `list` だけだった。
+  テストの後に、出力から CSI（`ESC [`・パラメーター・中間・終端のバイト）を `LC_ALL=C sed` で除いた写しを作り、失敗の見出しと BROKEN の行はそこから拾う（一覧と BROKEN の引用も、除いた後の行になる）。
+  UTF-8 のロケールの BSD sed は、パターンのバイトの範囲を `invalid character range` で断るか（en_US.UTF-8）、範囲は受け付けて UTF-8 でないバイトで `illegal byte sequence` で止まる（C.UTF-8）ので、`LC_ALL=C` を付ける。sed が失敗したときは「一致なし」と読まず、理由の行を出して exit 2 にする（ファイルは戻した後）。
+  `mutate-batch.py` を通したときも、同じ件は NOT CAUGHT と数えられていた。SKILL.md の「失敗の見出し」に Playwright（`1) [chromium] › file:line › name`）とエスケープの扱いを書いた。
+  `test-mutate-check.sh` に、`line` の形・数字以外の CSI（`?` の付いた引数・`:` 区切りの色・中間のバイト）・色の付いた見出し 2 件（`--only` あり・なし）・色の付いた BROKEN の行・UTF-8 のロケール（en_US.UTF-8・C.UTF-8）と不正なバイト・sed の失敗の場面を足して 164 件、`test-mutate-batch.sh` に `line` の形の場面を足して 188 件（旧版ではそれぞれ 11 件・1 件が落ちる。bash 3.2 でも、`color.diff=always` の git でも通る）。直した版を実際の Playwright（`line`、`list` と `FORCE_COLOR=1`）の spec に当て、CAUGHT になることを確かめた
 - `install.sh`: 配置先のスキル（`~/.claude/skills/<名前>`）がシンボリックリンクなら、何も配置・比較せずに止まる（issue #58）。
   これまでは `rsync -a --delete "skills/<名前>/" "<配置先>/<名前>/"` がリンクをたどり（行き先の末尾の `/` の有無によらない。macOS の openrsync で確認）、リンク先の中身をスキルで置き換え、スキルに無いファイルを消していた（exit 0。手で試すために別の作業ツリーへ `ln -s` していると、その作業ツリーのファイルが消える）。
   `--check` もリンクをたどって比べ、リンクであることを言わずに `[ok]` を出していた。壊れたリンクでは `mkdir` のエラーで途中終了し、前の名前のスキルはもう配置されていた。
