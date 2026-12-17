@@ -274,14 +274,19 @@ M=<Base directory for this skill>/scripts/mutate-check.sh
 ```
 
 `--expect` が照合する「失敗の見出し」は、既定で PHPUnit（`1) Class::test`）・Vitest（`× name` /
-`FAIL  file > suite > name`）・Jest（`✕ name` / `● Suite › name`）。Jest がファイルごとに出す `FAIL <パス>` 行はテスト名を含まないので数えない
+`FAIL  file > suite > name`）・Jest（`✕ name` / `● Suite › name`）・Playwright（`1) [chromium] › a.spec.ts:3:5 › describe › name`。
+`list`・`line` レポーターの失敗の見出しで、PHPUnit と同じ形として当たる。`--expect` はテスト名の一部でよい）。Jest がファイルごとに出す `FAIL <パス>` 行はテスト名を含まないので数えない
 （以前は数えていたため、狙ったテストだけが落ちても `--only` が「NOT CAUGHT CLEANLY」と誤判定した）。それ以外のランナーは `--failure-line <ERE>` で渡す。
 テストの出力に NUL のバイトがあっても、失敗の見出しと BROKEN の行は行として読む（`grep -a` の後に NUL を落とす。以前は grep が出力をバイナリとみなして
 `Binary file … matches` だけを返し〔GNU grep 3.5 以降は何も返さない〕、捕まえた変異が NOT CAUGHT BY THE NAMED TEST になり、壊れた実行が BROKEN にならなかった。issue #44）。
+照合の前に、出力から端末のエスケープ（CSI。色とカーソルの移動）を取り除き、`--- failing tests ---` の一覧と BROKEN の引用にも取り除いた後の行を出す。
+以前は、見出しがエスケープで始まると行頭の `^[[:space:]]*` に当たらなかった。そのため、名指したテストが落ちていても NOT CAUGHT BY THE NAMED TEST になり、一覧も出なかった。
+Playwright の `line` レポーターは、出力が端末でなくても失敗の前に `ESC[1A ESC[2K` を書く。`FORCE_COLOR` で色を付けると、`list` レポーターでも見出しが色のエスケープで始まる（issue #66。1.59.1 で確認）。
+取り除けなかった（`sed` が失敗した）ときは、判定せずに exit 2 で止まる。
 
 終了コード: `0` 捕捉できた（ガードは本当にテストされている） / `1` 捕捉できなかった
 （テストが通ってしまった、`--expect` と違うテストが落ちた、変異がコードを壊した〔BROKEN〕、
-`--only` で他のテストも落ちた） / `2` セットアップ失敗か、復元の失敗（何も判定していない）。
+`--only` で他のテストも落ちた） / `2` セットアップ失敗か、復元の失敗か、テストの出力を読めなかった（何も判定していない）。
 `--expect`・`--failure-line` が `grep -E` で読めない正規表現なら、控えを取る前・テストを走らせる前に exit 2 で止まる
 （以前は `grep` のエラーを「一致なし」と読み、テストを最後まで走らせてから NOT CAUGHT BY THE NAMED TEST と誤って判定した。issue #27）。
 
