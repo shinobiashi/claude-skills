@@ -62,6 +62,7 @@ bash install.sh --check dev-cycle       # 名前を渡したものだけを比�
 ```
 
 `skills/` の下に無い名前（打ち間違い・`..` のようなパス）が 1 つでもあれば、何も配置・比較せずにその名前を出して exit 1 で止まる。
+配置先のスキル（`~/.claude/skills/<名前>`）がシンボリックリンクのときも、`rsync --delete` がリンク先を書き換えるので、何も配置・比較せずにそのリンクを出して exit 1 で止まる（`~/.claude/skills/` 自体はリンクでよい）。
 `install.sh` を変えたら `bash test-install.sh` を流す（一時ディレクトリの中で動き、`~/.claude/skills/` には触れない）。
 
 更新後は Claude Code を再起動する。プロジェクト固有のスキル（例: `spw-*`）は各リポジトリの `.claude/skills/` に置き、ここには入れない。
