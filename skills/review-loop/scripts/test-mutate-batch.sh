@@ -1216,6 +1216,27 @@ OUT="$(batch cr.json)"; STATUS=$?
 check "lone CR: an OLD written with \\n applies" "$( [ "$STATUS" -eq 0 ] && has 'CAUGHT      cr early return' && echo 0 || echo 1 )"
 check "lone CR: the file keeps CR line ends while the tests run, restored byte for byte" "$(cmp -s "$W/cr-during" "$W/cr.expected" && cmp -s cr.php "$W/cr.orig" && echo 0 || echo 1 )"
 
+# ---- 41. a failure header that starts with a terminal escape (issue #66):
+#      Playwright's line reporter writes "ESC[1A ESC[2K" before each failure.
+#      mutate-check.sh read the header as no header at all, and the entry was
+#      NOT CAUGHT (NOT CAUGHT BY THE NAMED TEST).
+reset
+cat > line41.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	exit 0
+fi
+printf '\033[1A\033[2K[1/2] [chromium] › a.spec.ts:3:5 › guard › named test\n'
+printf '\033[1A\033[2K  1) [chromium] › a.spec.ts:3:5 › guard › named test ─────\n'
+exit 1
+EOF
+chmod +x line41.sh
+printf '{"file": "guard.php", "test_cmd": "./line41.sh", "mutations": [%s]}\n' \
+	'{"name": "escaped header", "replace": ["current_user_can", "__return_true"], "expect": "named test"}' > line41.json
+OUT="$(batch line41.json)"; STATUS=$?
+check "escaped header: the entry is CAUGHT" "$( [ "$STATUS" -eq 0 ] && has 'CAUGHT      escaped header' && has '1 of 1 entries: 1 CAUGHT' && echo 0 || echo 1 )"
+check "escaped header: the file is restored" "$(clean_tree && echo 0 || echo 1)"
+
 echo
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]

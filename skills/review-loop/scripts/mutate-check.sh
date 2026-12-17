@@ -27,12 +27,15 @@
 # Options:
 #   --expect <REGEX>   additionally require a failure header naming this test
 #                      (PHPUnit "1) Name", Vitest "× name" / "FAIL  file > name",
-#                      Jest "✕ name" / "● Suite › name"; override with
+#                      Jest "✕ name" / "● Suite › name", Playwright
+#                      "1) [project] › file:3:5 › name"; override with
 #                      --failure-line)
 #   --failure-line <ERE>  what a failure header looks like
 #                         (default: any of the above, see FAILURE_LINE)
 #                      Both are checked before anything runs: one that grep -E
-#                      cannot compile is a setup error
+#                      cannot compile is a setup error. Both are matched against
+#                      the output with its terminal escapes (colour, cursor
+#                      moves) taken out
 #   --only             with --expect: every failing test must match it, or the
 #                      verdict is NOT CAUGHT CLEANLY (the mutation broke more
 #                      than the guard). Without it, other failures only warn
@@ -64,7 +67,8 @@
 #   0  the mutation was caught (the guard is genuinely covered)
 #   1  the mutation was NOT caught (tests passed, the wrong test failed, the
 #      mutation broke the code, or --only saw other tests fail)
-#   2  RESTORE FAILED, or setup error — nothing was concluded. After
+#   2  RESTORE FAILED, setup error, or the test output could not be read
+#      (after the restore) — nothing was concluded. After
 #      RESTORE FAILED the copy taken before the run is kept and its path
 #      printed; when the bytes are back and only git still reports a change
 #      (a mode change, a staged file), the line says so and no copy is kept
@@ -94,7 +98,9 @@ TEST_CMD="${MUTATE_CHECK_TEST_CMD:-}"
 EXPECT=""
 # Failure headers that name the test: PHPUnit "1) Class::test", Vitest
 # "  × name 12ms" and " FAIL  file > suite > name", Jest "  ✕ name (5 ms)"
-# and "  ● Suite › name". Written as an alternation, not a bracket
+# and "  ● Suite › name", Playwright "  1) [chromium] › a.spec.ts:3:5 › name"
+# (the first form). They are matched with the output's terminal escapes taken
+# out (see PLAIN_FILE below). Written as an alternation, not a bracket
 # expression, so the multi-byte marks match in any locale. A "FAIL" line only
 # counts when it names a test (" > "): Jest's per-file summary "FAIL <path>"
 # names none, and counting it made --only report the file itself as "another
@@ -427,6 +433,23 @@ else
 	say "--- restored, working tree clean for $FILE ---"
 fi
 
+# The output is read with its terminal escapes taken out (CSI: ESC "[",
+# parameter, intermediate and final bytes — colour, cursor moves). A header
+# that started with one was not at the start of its line for FAILURE_LINE:
+# Playwright's line reporter writes "ESC[1A ESC[2K" (one line up, erase it)
+# before each failure even when its output is not a terminal, and a coloured
+# run (FORCE_COLOR) starts each header with a colour. The named test failed,
+# the verdict was NOT CAUGHT BY THE NAMED TEST and no failing test was listed
+# (issue #66). The lines listed and quoted below are the ones without escapes.
+# LC_ALL=C: in a UTF-8 locale BSD sed refuses the byte ranges ("invalid
+# character range"). It keeps NUL bytes, which grep -a reads below. A sed that
+# fails is said, not read as "no failure header".
+ESC="$(printf '\033')"
+PLAIN_FILE="$WORK_DIR/out-plain.txt"
+if ! LC_ALL=C sed "s|${ESC}\[[0-?]*[ -/]*[@-~]||g" "$OUT_FILE" >"$PLAIN_FILE"; then
+	die "could not read the test output: sed failed to take its terminal escapes out (the file is restored; nothing was concluded)"
+fi
+
 # Collected once, without a pipe: `grep -q` closes the pipe on its first
 # match, which SIGPIPEs the upstream grep, and `pipefail` would then report
 # the whole pipeline as failed — turning a match into a miss.
@@ -439,8 +462,8 @@ fi
 # leaving nothing): a named failure read as NOT CAUGHT BY THE NAMED TEST, and
 # a broken run was not BROKEN. The NUL bytes are then dropped: a $( ) that
 # meets one warns "ignored null byte in input" (bash 4.4 and later).
-FAILING="$(grep -a -E -e "$FAILURE_LINE" "$OUT_FILE" | tr -d '\0' || true)"
-BROKEN="$(grep -a -E -e "$BROKEN_LINE" "$OUT_FILE" | tr -d '\0' | head -3 || true)"
+FAILING="$(grep -a -E -e "$FAILURE_LINE" "$PLAIN_FILE" | tr -d '\0' || true)"
+BROKEN="$(grep -a -E -e "$BROKEN_LINE" "$PLAIN_FILE" | tr -d '\0' | head -3 || true)"
 OTHERS=""
 if [ -n "$EXPECT" ] && [ -n "$FAILING" ]; then
 	OTHERS="$(grep -Ev -e "$EXPECT" <<<"$FAILING" || true)"
