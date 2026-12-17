@@ -229,6 +229,198 @@ run --check beta
 status "check a name not installed: exit 1" 1
 has "check a name not installed: missing" "[missing] beta"
 
+# Symbolic links (issue #58) -------------------------------------------------------------------
+# An installed skill that is a link: rsync --delete would replace what it points to with the
+# skill. Everything a link points to lives under $SB, so reset rebuilds it after an older
+# install.sh has written into it. absent cannot say "not installed" for a link (-e follows it).
+
+# linked NAME: the installed NAME is a link to $SB/outside-NAME, which holds a file the skill does not have.
+linked() {
+	mkdir -p "$SB/outside-$1"
+	echo keep >"$SB/outside-$1/precious.txt"
+	ln -s "../outside-$1" "$T/$1"
+}
+# linked_copy NAME: the installed NAME is a link to $SB/copy-NAME, a copy of the skill
+# (comparing through the link finds no drift).
+linked_copy() {
+	cp -R "$REPO/skills/$1" "$SB/copy-$1"
+	ln -s "../copy-$1" "$T/$1"
+}
+# still_link LABEL NAME DEST: the installed NAME is still a link to DEST.
+still_link() {
+	if [ -L "$T/$2" ] && [ "$(readlink "$T/$2")" = "$3" ]; then ok "$1"; else bad "$1 ($T/$2 is not a link to $3)"; fi
+}
+# has_line LABEL LINE: a whole line of $OUT is LINE (has matches a part of a line).
+has_line() { if LC_ALL=C grep -qxF -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1 (no line: $2)"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi }
+# link_kept LABEL NAME: the link linked made is still there, and what it points to is as it was.
+link_kept() {
+	still_link "$1: $2 is still a link" "$2" "../outside-$2"
+	present "$1: the file where $2 points is kept" "$SB/outside-$2/precious.txt"
+	absent "$1: nothing written where $2 points" "$SB/outside-$2/SKILL.md"
+}
+
+reset
+linked beta
+run alpha beta
+status "a linked skill after another: exit 1" 1
+has "a linked skill after another: the link is named" "'$T/beta' -> ../outside-beta"
+hasnt "a linked skill after another: alpha is not named" "$T/alpha"
+has "a linked skill after another: the heading" "installed skills that are symbolic links (nothing was installed or compared)"
+has "a linked skill after another: why, installing" "Installing would write through a link into what it points to"
+has_line "a linked skill after another: how to remove it" "  rm $T/beta"
+hasnt "a linked skill after another: no header" "skills/ →"
+hasnt "a linked skill after another: nothing reported as installed" "[install]"
+absent "a linked skill after another: the one before it is not installed either" "$T/alpha"
+present "a linked skill after another: sentinel beside the target kept" "$SB/sentinel"
+link_kept "a linked skill after another" beta
+
+reset
+linked beta
+OUT="$("$BASH" "$REPO/install.sh" beta 2>&1 >/dev/null)"
+RC=$?
+status "a linked skill, stderr: exit 1" 1
+has "a linked skill, stderr: the heading" "installed skills that are symbolic links"
+has "a linked skill, stderr: the link" "'$T/beta' -> ../outside-beta"
+has_line "a linked skill, stderr: how to remove it" "  rm $T/beta"
+OUT="$("$BASH" "$REPO/install.sh" beta 2>/dev/null)"
+if [ -z "$OUT" ]; then ok "a linked skill, stdout: nothing"; else bad "a linked skill, stdout: nothing"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi
+
+# The rm line, run as printed, removes the link and nothing else when the path needs quoting.
+reset
+Q="$SB/it's a dir"
+mkdir -p "$Q" "$SB/outside-q"
+echo keep >"$SB/outside-q/precious.txt"
+ln -s ../outside-q "$Q/beta"
+OUT="$(CLAUDE_SKILLS_DIR="$Q" "$BASH" "$REPO/install.sh" beta 2>&1)"
+RC=$?
+status "a path that needs quoting: exit 1" 1
+RM_LINE="$(LC_ALL=C grep -E '^  rm ' <<<"$OUT")"
+"$BASH" -c "$RM_LINE" >/dev/null 2>&1
+if [ ! -L "$Q/beta" ] && [ ! -e "$Q/beta" ]; then ok "a path that needs quoting: the rm line removes the link"; else bad "a path that needs quoting: the rm line removes the link (ran: $RM_LINE)"; fi
+present "a path that needs quoting: what the link pointed to is kept" "$SB/outside-q/precious.txt"
+present "a path that needs quoting: the directory holding it is kept" "$Q"
+
+reset
+linked beta
+run beta/
+status "a linked skill with a trailing slash: exit 1" 1
+has "a linked skill with a trailing slash: the link is named" "'$T/beta' -> ../outside-beta"
+link_kept "a linked skill with a trailing slash" beta
+
+reset
+linked gamma
+run
+status "a linked skill, no names: exit 1" 1
+has "a linked skill, no names: the link is named" "'$T/gamma' -> ../outside-gamma"
+hasnt "a linked skill, no names: nothing reported as installed" "[install]"
+absent "a linked skill, no names: alpha not installed" "$T/alpha"
+absent "a linked skill, no names: beta not installed" "$T/beta"
+present "a linked skill, no names: a skill not in the repo kept" "$T/extra-skill/SKILL.md"
+link_kept "a linked skill, no names" gamma
+
+reset
+linked alpha
+linked gamma
+run alpha beta gamma
+status "two linked skills: exit 1" 1
+has "two linked skills: the first is named" "'$T/alpha' -> ../outside-alpha"
+has "two linked skills: the second is named" "'$T/gamma' -> ../outside-gamma"
+has_line "two linked skills: how to remove the first" "  rm $T/alpha"
+has_line "two linked skills: how to remove the second" "  rm $T/gamma"
+hasnt "two linked skills: beta is not named" "$T/beta"
+absent "two linked skills: beta not installed" "$T/beta"
+link_kept "two linked skills" alpha
+link_kept "two linked skills" gamma
+
+reset
+ln -s ../nowhere "$T/beta"
+run alpha beta
+status "a dangling link: exit 1" 1
+has "a dangling link: named" "'$T/beta' -> ../nowhere"
+hasnt "a dangling link: not reported as installed" "[install]"
+hasnt "a dangling link: no mkdir error" "mkdir:"
+absent "a dangling link: the one before it is not installed" "$T/alpha"
+absent "a dangling link: nothing made where it points" "$SB/nowhere"
+still_link "a dangling link: still a link" beta ../nowhere
+
+reset
+place alpha
+place beta
+ln -s ../nowhere "$T/gamma"
+run --check
+status "check a dangling link, no names: exit 1" 1
+has "check a dangling link, no names: named" "'$T/gamma' -> ../nowhere"
+hasnt "check a dangling link, no names: nothing compared" "[ok]"
+hasnt "check a dangling link, no names: not reported as missing" "[missing]"
+still_link "check a dangling link, no names: still a link" gamma ../nowhere
+
+reset
+echo keep >"$SB/file"
+ln -s ../file "$T/alpha"
+run alpha
+status "a link to a file: exit 1" 1
+has "a link to a file: named" "'$T/alpha' -> ../file"
+if [ "$(cat "$SB/file")" = keep ]; then ok "a link to a file: the file is kept"; else bad "a link to a file: the file is kept"; fi
+still_link "a link to a file: still a link" alpha ../file
+
+reset
+place alpha
+linked_copy beta
+run --check alpha beta
+status "check a linked skill: exit 1" 1
+has "check a linked skill: the link is named" "'$T/beta' -> ../copy-beta"
+has "check a linked skill: why, checking" "--check would compare what it points to"
+hasnt "check a linked skill: nothing compared" "[ok]"
+hasnt "check a linked skill: no header" "skills/ →"
+still_link "check a linked skill: still a link" beta ../copy-beta
+
+reset
+place alpha
+place gamma
+linked beta
+run --check
+status "check a linked skill, no names: exit 1" 1
+has "check a linked skill, no names: the link is named" "'$T/beta' -> ../outside-beta"
+hasnt "check a linked skill, no names: nothing compared" "[ok]"
+hasnt "check a linked skill, no names: no drift reported" "[DRIFT]"
+hasnt "check a linked skill, no names: no extra list" "Installed but not in this repo"
+link_kept "check a linked skill, no names" beta
+
+# A link that is not one of the skills selected is left alone, and is no reason to stop.
+reset
+linked beta
+run alpha
+status "a link not selected: exit 0" 0
+has "a link not selected: the named skill is installed" "[install] alpha"
+present "a link not selected: alpha in the target" "$T/alpha/SKILL.md"
+link_kept "a link not selected" beta
+run --check alpha
+status "a link not selected, check: exit 0" 0
+has "a link not selected, check: compared" "[ok]      alpha"
+
+reset
+linked linked-extra
+run
+status "a linked skill not in the repo: exit 0" 0
+has "a linked skill not in the repo: the skills are installed" "[install] gamma"
+link_kept "a linked skill not in the repo" linked-extra
+run --check
+status "a linked skill not in the repo, check: exit 0" 0
+has "a linked skill not in the repo, check: listed as extra" "[extra]   linked-extra"
+
+# The target directory itself may be a link.
+reset
+mv "$T" "$SB/real"
+ln -s real "$T"
+run alpha
+status "a linked target directory: exit 0" 0
+has "a linked target directory: installed" "[install] alpha"
+present "a linked target directory: alpha where the link points" "$SB/real/alpha/SKILL.md"
+if [ -L "$T" ] && [ "$(readlink "$T")" = real ]; then ok "a linked target directory: still a link"; else bad "a linked target directory: still a link"; fi
+run --check alpha
+status "a linked target directory, check: exit 0" 0
+has "a linked target directory, check: compared" "[ok]      alpha"
+
 # Help -----------------------------------------------------------------------------------------
 
 reset

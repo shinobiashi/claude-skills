@@ -11,6 +11,11 @@
 # If any name is not, the script lists every such name and exits 1 before it installs
 # or compares anything.
 #
+# If the installed copy of a skill it would install or compare is a symbolic link
+# (~/.claude/skills/<name> -> elsewhere), it lists every such link and exits 1, also
+# before it changes anything: rsync --delete would write into what the link points to.
+# ~/.claude/skills/ itself may be a link.
+#
 # ~/.claude/skills/ is treated as a build output of this repository:
 # edit skills here, run install.sh, and never hand-edit the installed copies.
 
@@ -64,6 +69,26 @@ if [ "${#NAMES[@]}" -gt 0 ]; then
 else
     SELECTED=()
     for d in "${SKILLS_DIR}"/*/; do SELECTED+=("$(basename "$d")"); done
+fi
+
+# An installed skill that is a symbolic link: rsync follows a link to a directory, with or
+# without a trailing slash on the destination, and replaces what it points to with the skill,
+# deleting every file the skill does not have; "--check" would compare what it points to and
+# say nothing. Checked for every selected skill before anything is installed or compared, as
+# the names are. Only the entries are checked: the target directory itself may be a link.
+links=()
+for skill in "${SELECTED[@]}"; do
+    if [ -L "${TARGET_DIR}/${skill}" ]; then links+=("${TARGET_DIR}/${skill}"); fi
+done
+if [ "${#links[@]}" -gt 0 ]; then
+    {
+        echo "install.sh: installed skills that are symbolic links (nothing was installed or compared):"
+        for link in "${links[@]}"; do echo "  '${link}' -> $(readlink "$link")"; done
+        echo "Installing would write through a link into what it points to (rsync --delete follows it),"
+        echo "and --check would compare what it points to. Remove each link (no trailing slash) and run again:"
+        for link in "${links[@]}"; do printf '  rm %q\n' "$link"; done
+    } >&2
+    exit 1
 fi
 
 install_skill() {
