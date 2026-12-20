@@ -861,6 +861,121 @@ check "NUL in the output: a broken run is still BROKEN, quoting the error" "$( [
 check "NUL in the output: no warning about the NUL byte of the BROKEN line" "$(grep -q 'ignored null byte' <<<"$OUT" && echo 1 || echo 0)"
 check "NUL in the output: file restored" "$(clean_tree && echo 0 || echo 1)"
 
+# ---- 28. a failure header that starts with a terminal escape (issue #66).
+#      Playwright's line reporter writes "ESC[1A ESC[2K" (one line up, erase
+#      it) before each failure, into a file too, and a coloured run
+#      (FORCE_COLOR) starts each header with a colour. FAILURE_LINE is anchored
+#      to the start of the line: the named test went unmatched (NOT CAUGHT BY
+#      THE NAMED TEST, nothing listed), and with --only the other failures went
+#      unseen. The output is now read with its escapes (CSI) taken out, and the
+#      lines listed and quoted are those without them. The bytes are the ones
+#      Playwright 1.59.1 writes (line, and list with FORCE_COLOR=1).
+ESC="$(printf '\033')"
+H28='  1) [chromium] › a.spec.ts:3:5 › guard › named test ─────'
+O28='  2) [chromium] › a.spec.ts:9:5 › guard › other test ─────'
+cat > line28.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	exit 0
+fi
+printf '\033[1A\033[2K[1/2] [chromium] › a.spec.ts:3:5 › guard › named test\n'
+printf '\033[1A\033[2K  1) [chromium] › a.spec.ts:3:5 › guard › named test ─────\n\n'
+printf '    Error: expect(received).toContain(expected)\n\n'
+printf '\033[1A\033[2K  1 failed\n    [chromium] › a.spec.ts:3:5 › guard › named test ─────\n'
+exit 1
+EOF
+cat > color28.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	exit 0
+fi
+printf '  \033[31m✘\033[39m  \033[2m1\033[22m \033[31m[chromium] › a.spec.ts:3:5 › guard › named test\033[39m\n'
+printf '\033[31m  1) [chromium] › a.spec.ts:3:5 › guard › named test \033[2m─────\033[22m\033[39m\n\n'
+printf '\033[31m  2) [chromium] › a.spec.ts:9:5 › guard › other test \033[2m─────\033[22m\033[39m\n\n'
+exit 1
+EOF
+cat > broken28.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	exit 0
+fi
+printf '\033[31m  1) [chromium] › a.spec.ts:3:5 › guard › named test\033[39m\n'
+printf '\033[31mPHP Parse error:  syntax error, unexpected token "}" in guard.php on line 3\033[39m\n'
+exit 1
+EOF
+# A byte that is not UTF-8 on a line before the header.
+cat > badbyte28.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	exit 0
+fi
+printf 'Running 2 tests using 1 worker \377\n'
+printf '\033[1A\033[2K  1) [chromium] › a.spec.ts:3:5 › guard › named test ─────\n'
+exit 1
+EOF
+# Any CSI, not only digits and ";": a private parameter ("?25l", hide the
+# cursor), colour with ":" between the parameters, an intermediate byte
+# (" q", the cursor's shape).
+cat > csi28.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	exit 0
+fi
+printf '\033[?25l\033[38:2::255:0:0m\033[1 q  1) [chromium] › a.spec.ts:3:5 › guard › named test ─────\033[m\n'
+exit 1
+EOF
+chmod +x line28.sh color28.sh broken28.sh badbyte28.sh csi28.sh
+# From "--- restored" on (the verdict, the list, the quoted errors): the
+# --stat of the mutation above it is git's, coloured under color.diff=always.
+has_esc() { grep -qF -- "$ESC" <<<"$(LC_ALL=C sed -n '/^--- restored/,$p' <<<"$OUT")"; }
+OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./line28.sh \
+	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "escape before the header: the named failure is CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && echo 0 || echo 1 )"
+check "escape before the header: the header is listed whole, without the escape" "$(grep -qxF -- "$H28" <<<"$OUT" && echo 0 || echo 1)"
+check "escape before the header: no escape anywhere in the output" "$(has_esc && echo 1 || echo 0)"
+check "escape before the header: file restored" "$(clean_tree && echo 0 || echo 1)"
+OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./csi28.sh \
+	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "other CSI before the header (?, :, intermediate byte): CAUGHT, listed whole" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && grep -qxF -- "$H28" <<<"$OUT" && ! has_esc && echo 0 || echo 1 )"
+OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./color28.sh --only \
+	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "coloured headers, --only: the other failure is seen (NOT CAUGHT CLEANLY)" "$( [ "$STATUS" -eq 1 ] && grep -q '^NOT CAUGHT CLEANLY' <<<"$OUT" && echo 0 || echo 1 )"
+check "coloured headers, --only: both listed whole, without colour" "$(grep -qxF -- "$H28" <<<"$OUT" && grep -qxF -- "$O28" <<<"$OUT" && ! has_esc && echo 0 || echo 1)"
+OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./color28.sh \
+	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "coloured headers: CAUGHT, warning of the other one" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && grep -q '^WARNING: 1 other failing test' <<<"$OUT" && echo 0 || echo 1 )"
+OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./broken28.sh \
+	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "coloured error: BROKEN, quoting the line without colour" "$( [ "$STATUS" -eq 1 ] && grep -q '^BROKEN' <<<"$OUT" && grep -qxF -- 'PHP Parse error:  syntax error, unexpected token "}" in guard.php on line 3' <<<"$OUT" && ! has_esc && echo 0 || echo 1 )"
+# In a UTF-8 locale BSD sed refuses the byte ranges of the pattern
+# (en_US.UTF-8: "invalid character range"), or takes them and stops at the byte
+# that is not UTF-8 (C.UTF-8: "illegal byte sequence"): taken out under LC_ALL=C.
+for loc in en_US.UTF-8 C.UTF-8; do
+	OUT="$(LC_ALL="$loc" bash "$SCRIPT" --file guard.php --test-cmd ./badbyte28.sh \
+		--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "escape and a non-UTF-8 byte, $loc: CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && grep -qxF -- "${H28}" <<<"$OUT" && echo 0 || echo 1 )"
+done
+# A sed that fails is said and concludes nothing (exit 2, its line last, which
+# mutate-batch.py takes as the reason); it is not read as "no failure header".
+mkdir -p "$W/sed28"
+cp "$W/mk19/mktemp" "$W/sed28/mktemp"
+printf '#!/bin/sh\necho "sed: stand-in failure" >&2\nexit 1\n' > "$W/sed28/sed"
+chmod +x "$W/sed28/sed" "$W/sed28/mktemp"
+reset19
+OUT="$(PATH="$W/sed28:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./line28.sh \
+	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "sed fails: exit 2, no verdict" "$( [ "$STATUS" -eq 2 ] && ! grep -q 'CAUGHT' <<<"$OUT" && echo 0 || echo 1 )"
+check "sed fails: says the output could not be read, on the last line" "$(tail -n 1 <<<"$OUT" | grep -q '^mutate-check.sh: could not read the test output' && echo 0 || echo 1)"
+check "sed fails: file restored, work directory removed" "$(clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1)"
+reset19
+
 echo ""
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]
