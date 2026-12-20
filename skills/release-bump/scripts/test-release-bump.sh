@@ -762,6 +762,9 @@ git checkout -q -b main
 bytes_php 1.0.0 > bytes.php
 bytes_readme 1.0.0 > readme.txt
 git add -A && git commit -q -m init && git tag 1.0.0
+# A tag named with the byte: macOS cannot write it as a loose ref (Illegal byte
+# sequence), but packed-refs holds it, as a clone of a repository that has it writes it.
+printf '%s refs/tags/caf%s\n' "$(git rev-parse HEAD)" "$B" >> .git/packed-refs
 merge_pr 11 f11 includes/a.php "<?php // a"; Y11="$SHA"
 merge_pr 12 f12 includes/b.php "<?php // b"; Y12="$SHA"
 merge_pr 13 f13 includes/c.php "<?php // c"; Y13="$SHA"
@@ -775,6 +778,7 @@ run8 detect
 [ "$RC" -eq 0 ] && has '^HEADING_STYLE=date$'; check "bytes: detect reads the heading style" $?
 [ "$(LC_ALL=C grep -c '^CARRIER' <<<"$OUT")" -eq 3 ] && has "^CARRIER${TAB}bytes\.php${TAB}4${TAB}" && has "^CARRIER${TAB}bytes\.php${TAB}6${TAB}" && has "^CARRIER${TAB}readme\.txt${TAB}3${TAB}Stable tag"; check "bytes: detect lists the 3 carriers" $?
 has "^MENTION${TAB}bytes\.php${TAB}7${TAB}" && has "^MENTION${TAB}readme\.txt${TAB}12${TAB}"; check "bytes: lines with the version and a byte that is not UTF-8 are mentions" $?
+[ "$(git tag --list | LC_ALL=C grep -c "^caf$B$")" -eq 1 ] && has '^PREVIOUS_TAG=1\.0\.0$'; check "bytes: a tag name with the byte (in packed-refs) is skipped, 1.0.0 is the previous tag" $?
 
 git checkout -q -b release/1.1.0 main
 bytes_php 1.1.0 > "$W/bytes-exp.php"
