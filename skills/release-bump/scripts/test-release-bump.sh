@@ -737,7 +737,7 @@ unset FAKE_PRS
 # the fixtures under LC_ALL=C.
 echo "== invalid UTF-8"
 run8() { OUT="$(LC_ALL=en_US.UTF-8 "$SCRIPT" "$@" 2>&1)"; RC=$?; }
-B="$(printf '\351')"   # é in Latin-1
+B=$'\351'   # é in Latin-1
 if printf 'caf%s\n' "$B" | LC_ALL=en_US.UTF-8 awk '/x/' >/dev/null 2>&1; then
 	echo "  NOTE - awk does not stop on a byte that is not UTF-8 here: the scenes below pass with or without LC_ALL=C"
 fi
@@ -755,7 +755,7 @@ bytes_readme() { # $1 = Stable tag, $2 = 1 for the 1.1.0 block
 printf '* **Fixed** - Caf%s menu (#11)\n* **Fixed** - Bytes next to the number (#12%s)\n* **Fixed** - The other thing (#13)\n' "$B" "$B" > "$W/bytes-entries.md"
 git init -q --bare "$W/bytes.git"
 git clone -q "$W/bytes.git" "$W/bytes" 2>/dev/null
-cd "$W/bytes"
+cd "$W/bytes" || exit 1
 git config user.email t@example.com
 git config user.name tester
 git checkout -q -b main
@@ -810,16 +810,20 @@ run8 tag 1.1.0 --dry-run
 [ "$RC" -eq 0 ] && has '^DRY-RUN'; check "bytes: tag finds the changelog heading" $?
 
 # A byte only in an older block: the heading style and the version lines read
-# fine, and bump got as far as rewriting the versions before it stopped.
+# fine, and bump got as far as rewriting the versions before it stopped. Its
+# CLAUDE.md writes the version after a full-width colon: under LC_ALL=C the
+# pattern (:|：) is two byte sequences, still one carrier.
 git init -q "$W/older"
-cd "$W/older"
+cd "$W/older" || exit 1
 git config user.email t@example.com
 git config user.name tester
 printf '<?php\n/**\n * Plugin Name: Older\n * Version: 1.0.0\n */\n' > older.php
+printf -- '- バージョン：1.0.0\n' > CLAUDE.md
 printf '=== Older ===\nStable tag: 1.0.0\n\n== Changelog ==\n\n= 1.0.0 - 2026-01-01 =\n* Plain (#1)\n\n= 0.9.0 - 2025-12-01 =\n* Caf%s first\n' "$B" > readme.txt
 git add -A && git commit -q -m init
 run8 bump 1.1.0 --date 2026-02-01
 [ "$RC" -eq 0 ] && LC_ALL=C grep -q '^ \* Version: 1\.1\.0$' older.php && [ "$(LC_ALL=C sed -n '6p' readme.txt)" = '= 1.1.0 - 2026-02-01 =' ]; check "bytes: a byte in an older block does not leave the versions bumped without a heading" $?
+has '^CLAUDE\.md:1: 1\.0\.0 -> 1\.1\.0$' && LC_ALL=C grep -qx -- '- バージョン：1\.1\.0' CLAUDE.md; check "bytes: 'バージョン：x.y.z' (full-width colon) is still a carrier under LC_ALL=C" $?
 unset FAKE_PRS
 
 echo ""
