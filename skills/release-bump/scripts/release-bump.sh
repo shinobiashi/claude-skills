@@ -106,11 +106,12 @@ set -euo pipefail
 
 # Every awk runs under LC_ALL=C, one call at a time (not exported: git, gh and
 # npm keep the user's locale). In a UTF-8 locale macOS awk stops with "towc:
-# multibyte conversion failure" (exit 2) at the first regex, tolower, split or
-# gsub on a line that is not valid UTF-8, so one Latin-1 byte in readme.txt cut
-# the changelog block short (prs) and left a bump with the versions rewritten
-# and no changelog heading. The programs want bytes anyway: their non-ASCII
-# patterns (バージョン, ：) are byte sequences, never in a bracket expression.
+# multibyte conversion failure" (exit 2) at the first regex match, tolower, or
+# split or gsub by a regex on a line that is not valid UTF-8: one Latin-1 byte
+# in readme.txt cut the changelog block short (prs) and left a bump with the
+# versions rewritten and no changelog heading, and one in a tag name stopped
+# previous_tag. The programs want bytes anyway: their non-ASCII patterns
+# (バージョン, ：) are byte sequences, never in a bracket expression.
 
 # this file, absolute: the script cds to the repository root before usage runs
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
