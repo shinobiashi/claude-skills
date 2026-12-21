@@ -265,13 +265,14 @@ run --help
 status "--help exits 0" 0
 has "--help shows the usage" "merge-sim.sh --plan"
 
-(
-    cd "$W" || exit 2
-    mkdir not-git
-    cd not-git || exit 2
-    run --base main a=b
-    status "outside a repository is an error" 2
-)
+# In this shell, not in ( … ): a check in a subshell counts there, and a failure here would
+# still end with "failed: 0" and exit 0.
+mkdir "$W/not-git"
+cd "$W/not-git" || exit 2
+run --base main a=b
+status "outside a repository is an error" 2
+has "says it is not a repository" "not a git repository"
+cd "$REPO" || exit 2
 
 echo
 echo "passed: $PASS, failed: $FAIL"
