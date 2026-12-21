@@ -236,6 +236,17 @@ git switch -c <ブランチ名>    # ブランチ命名規則に従う(既定: f
 4. 論理単位ごとに commit する(Conventional Commits・英語・`git add <path>` で明示的に追加。
    `git add -A` は使わない)。review-loop は未コミット差分もスナップショットで扱えるが、各ラウンドの対象と修正を
    commit 単位で追えるように、**実装は commit 済みの状態で Step 3 へ進む**
+   - **コミットの前に `git diff --cached --stat` でインデックスの中身を確かめる**。載っているのが、そのコミットに入れるつもりのものだけで
+     あることを見る。`git commit` はインデックスの全体を記録するので、`git add <path>` でファイルを明示しても、先に stage した変更
+     (`git rm` の削除、前に `git add` した別のファイル)は同じコミットに入る(2026-12-13、先に `git rm` した削除が、マイグレーションだけの
+     はずの 1 つ目のコミットに入り、テストの通らない中間のコミットができた)。`git add -A` を避けるだけでは防げない
+   - 入れたくない stage 済みの変更は `git restore --staged <path>` で外す(`git rm` の削除は、stage されていない削除に戻る)。
+     後のコミットに回す削除は、`git rm` でなく `rm` で消しておき、そのコミットで `git add <path>` する
+   - stage した変更を残したまま一部だけをコミットするなら `git commit -- <path>...`(渡したパスだけを記録し、ほかの stage した変更は
+     インデックスに残す)。ただし、渡したパスは作業ツリーの今の中身で記録される(`git add -p` で分けた stage は効かない)。
+     未追跡のファイルは先に `git add` する(しないと `pathspec … did not match` で止まる)。改名(`git mv`)は元と先の両方のパスを渡す
+     (先だけでは追加だけが入り、元の削除がインデックスに残る)。merge の途中では使えない(git が `cannot do a partial commit during a merge`
+     で断る)ので、merge のコミットは、入れたくない変更を `git restore --staged` で外してから作る
 5. **見た目の確認**(変更が表示に関わるとき): `wp-visual-diff` スキルで、変更前(`swap-run.sh --ref <ベースブランチ>`)と変更後を、
    プロジェクト設定の「見た目の確認」のページ・画面幅で比べる。commit の後に行う(`swap-run.sh` は未コミットの変更を既定で拒否する)。
    `compare.py` が exit 0、または差が意図したもの・既知のもの(`sizes="auto"`、同じ状態を 2 回測っても出るぶれ)であることを確かめ、
@@ -494,10 +505,12 @@ bot の重大度を鵜呑みにしない。該当ファイルと周辺コード�
 
 ```bash
 git add <path>...
+git diff --cached --stat    # 入れるつもりのファイルだけが載っているか(Step 2-4)
 git commit -m "fix: <summary>" -m "<問題のシナリオ 2〜3 行。対応した指摘 ID: G1-2, G1-3>" ...
 git push origin <ブランチ>
 ```
 
+コミットの前のインデックスの確かめ方と、一部だけをコミットする方法は Step 2-4 のとおり(記録用 `docs:` コミット・Step 8 のコミットも同じ)。
 論理的に独立した修正はコミットを分ける。push 後に `G<n>.md`(下記フォーマット)と状態ファイルを
 更新し、`docs: record dev-cycle gate round <n>` として commit・push する。記録をリポジトリに置かない場合は、
 更新するだけでコミットしない(次の依頼の `T` は修正の push の `T`)。
