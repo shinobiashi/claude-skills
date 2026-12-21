@@ -277,18 +277,39 @@ status "another skill and a text file changed: exit 0" 0
 hasnt "another skill and a text file changed: not alpha-extra" "alpha-extra"
 hasnt "another skill and a text file changed: not notes.txt" "notes.txt"
 
+# A link committed in the old version and kept, and an untracked link, are not scripts of their own.
 fresh
 printf '%s\n' 'skills/alpha/ignored/' >"$REPO/.gitignore"
-commit ignore
+ln -s b.sh "$REPO/skills/alpha/scripts/old-link.sh"
+commit "ignore and link"
 git -C "$REPO" update-ref refs/remotes/origin/main HEAD
 SHORT="$(git -C "$REPO" rev-parse --short HEAD)"
 put skills/alpha/ignored/x.sh ": # FIND: $F_UNSET"
 ln -s a.sh "$REPO/skills/alpha/scripts/link.sh"
 run alpha
-status "an ignored script and a link: exit 0" 0
-hasnt "an ignored script and a link: not the ignored script" "ignored/x.sh"
-hasnt "an ignored script and a link: not the link" "link.sh"
-not_logged "an ignored script and a link: the link is not checked" "arg=skills/alpha/scripts/link.sh"
+status "an ignored script and links: exit 0" 0
+has_line "an ignored script and links: same count" "  alpha: 4 -> 4"
+hasnt "an ignored script and links: not the ignored script" "ignored/x.sh"
+hasnt "an ignored script and links: not the links" "link.sh"
+not_logged "an ignored script and links: the new link is not checked" "arg=skills/alpha/scripts/link.sh"
+not_logged "an ignored script and links: the old link is not checked" "arg=skills/alpha/scripts/old-link.sh"
+
+# A merge that stopped on a conflict: git ls-files lists the path once for each stage, and the file
+# is still checked once.
+fresh
+git -C "$REPO" switch -q -c other
+put skills/alpha/scripts/a.sh '#!/usr/bin/env bash' ": # FIND: $F_QUOTE" ": # FIND: $F_UNUSED" ": # FIND: $F_UNSET"
+commit other
+git -C "$REPO" switch -q main
+put skills/alpha/scripts/a.sh '#!/usr/bin/env bash' ": # FIND: $F_QUOTE" ": # FIND: $F_UNUSED" ": # FIND: $F_CD"
+commit "main side"
+git -C "$REPO" merge -q other >/dev/null 2>&1
+run alpha
+status "a conflict: exit 1" 1
+has_line "a conflict: counted once" "  alpha: 4 -> 6"
+has_line "a conflict: one side" "  +1 (0 -> 1)  $(gcc_line skills/alpha/scripts/a.sh "$F_CD")"
+has_line "a conflict: the other side" "  +1 (0 -> 1)  $(gcc_line skills/alpha/scripts/a.sh "$F_UNSET")"
+hasnt "a conflict: the old findings not doubled" "(1 -> 3)"
 
 # Skills -----------------------------------------------------------------------------------------------
 
@@ -313,6 +334,19 @@ status "two skills, one with a new finding: exit 1" 1
 has_line "two skills, one with a new finding: alpha unchanged" "  alpha: 4 -> 4"
 has_line "two skills, one with a new finding: beta" "  beta: 1 -> 2"
 has_line "two skills, one with a new finding: the line" "  +1 (0 -> 1)  $(gcc_line skills/beta/scripts/c.sh "$F_UNSET")"
+
+# A name that would be a wildcard to git is taken as it is.
+fresh
+put 'skills/glob*/scripts/g.sh' '#!/usr/bin/env bash' ": # FIND: $F_QUOTE"
+put skills/globber/scripts/h.sh '#!/usr/bin/env bash' ": # FIND: $F_QUOTE"
+commit globs
+git -C "$REPO" update-ref refs/remotes/origin/main HEAD
+put skills/globber/scripts/h.sh '#!/usr/bin/env bash' ": # FIND: $F_UNSET"
+run 'glob*'
+status "a name with *: exit 0" 0
+has_line "a name with *: that skill alone" "  glob*: 1 -> 1"
+hasnt "a name with *: not the skill it would match" "globber"
+not_logged "a name with *: globber not checked" "arg=skills/globber/scripts/h.sh"
 
 # A skill that is not in the old version.
 fresh
