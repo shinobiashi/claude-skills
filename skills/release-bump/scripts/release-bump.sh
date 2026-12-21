@@ -104,6 +104,16 @@
 #     somebody notices (2.9.17: #228 and #230 were both added after the fact).
 set -euo pipefail
 
+# Every awk runs under LC_ALL=C, one call at a time (not exported: git, gh and
+# npm keep the user's locale). In a UTF-8 locale macOS awk stops (exit 2:
+# "towc: multibyte conversion failure", or "illegal byte sequence" in tolower)
+# at the first regex match, tolower, or split or gsub by a regex on a line that
+# is not valid UTF-8: one Latin-1 byte in readme.txt cut the changelog block
+# short (prs) and left a bump with the versions rewritten and no changelog
+# heading, and one in a tag name stopped previous_tag. The programs want bytes
+# anyway: their non-ASCII patterns (バージョン, ：) are byte sequences, never in
+# a bracket expression.
+
 # this file, absolute: the script cds to the repository root before usage runs
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 usage() { sed -n '2,/^set -euo pipefail$/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//'; }
@@ -181,7 +191,7 @@ normalize_dir() {
 # too) are not candidates.
 plugin_dir_candidates() {
 	git ls-files -- '*.php' \
-		| awk -F/ 'NF == 2 || NF == 3 { d = $1; for (i = 2; i < NF; i++) d = d "/" $i; print d }' \
+		| LC_ALL=C awk -F/ 'NF == 2 || NF == 3 { d = $1; for (i = 2; i < NF; i++) d = d "/" $i; print d }' \
 		| sort -u \
 		| { grep -vE '(^|/)(vendor|node_modules|tests?|dist|build)(/|$)|(^|/)\.' || true; } \
 		| while IFS= read -r d; do
@@ -281,7 +291,7 @@ resolve_plugin() {
 # there is none yet) and "bare" when it is `= x.y.z =`: a new heading follows
 # the readme's own style (cart-bridge-jp writes no dates).
 heading_style() {
-	awk '/^== Changelog ==/ { f = 1; next }
+	LC_ALL=C awk '/^== Changelog ==/ { f = 1; next }
 		f && /^= / { print ($0 ~ /^= [^ ]+ =[ \t]*$/) ? "bare" : "date"; done = 1; exit }
 		f && /^== / { exit }
 		END { if (!done) print "date" }' "$README"
@@ -308,7 +318,7 @@ regex_escape() { printf '%s' "$1" | sed 's/\./[.]/g'; }
 # `pro-v1.0.0` is not the free plugin's `v1.0.0`).
 previous_tag() {
 	git tag --list \
-		| awk -v p="$TAG_PREFIX" '
+		| LC_ALL=C awk -v p="$TAG_PREFIX" '
 			{
 				t = $0
 				if (p != "") {
@@ -353,7 +363,7 @@ classify_lines() { # $1 = version, $2 = plugin file
 		[ -z "$PDIR" ] || git grep -n -I -F -e "$v" -- ':(glob)*' \
 			':!*package-lock.json' ':!*composer.lock' ':!*.lock' 2>/dev/null || true
 	} \
-	| awk -F: -v ve="$ve" -v plugin="$plugin" -v pdir="$PDIR" '
+	| LC_ALL=C awk -F: -v ve="$ve" -v plugin="$plugin" -v pdir="$PDIR" '
 		{
 			file = $1; line = $2
 			text = $0; sub(/^[^:]*:[^:]*:/, "", text)
@@ -402,7 +412,7 @@ newest_block_at() { # $1 = ref ("" = working tree)
 	local content
 	if [ -n "$1" ]; then content="$(git show "$1:$README" 2>/dev/null)" || return 1
 	else content="$(cat "$README")"; fi
-	printf '%s\n' "$content" | awk '
+	printf '%s\n' "$content" | LC_ALL=C awk '
 		/^== Changelog ==/ { inlog = 1; next }
 		inlog && /^= / { if (found) exit; found = 1; print; next }
 		found && /^== / { exit }
@@ -410,14 +420,14 @@ newest_block_at() { # $1 = ref ("" = working tree)
 }
 
 newest_heading_version() { # from the working tree
-	awk '/^== Changelog ==/ { f = 1; next } f && /^= / { v = $2; print v; exit }' "$README"
+	LC_ALL=C awk '/^== Changelog ==/ { f = 1; next } f && /^= / { v = $2; print v; exit }' "$README"
 }
 
 # The '== Changelog ==' section of the working tree's readme. A version's
 # heading is looked up only there: an '== Upgrade Notice ==' entry written
 # before the bump has the same '= x.y.z =' form.
 changelog_section() {
-	awk '/^== Changelog ==/ { f = 1; next } f && /^== / { exit } f { print }' "$README"
+	LC_ALL=C awk '/^== Changelog ==/ { f = 1; next } f && /^== / { exit } f { print }' "$README"
 }
 
 changelog_heading() { # $1 = version; its first changelog heading, empty when there is none
@@ -436,7 +446,7 @@ changelog_heading() { # $1 = version; its first changelog heading, empty when th
 # the committers see (Japanized for WooCommerce 3.1.0: changelog 5822 words).
 # Prints "<section> <words> <limit>" per section that has words.
 readme_section_words() {
-	awk '
+	LC_ALL=C awk '
 		BEGIN {
 			split("description installation faq screenshots changelog upgrade_notice other_notes", e, " ")
 			for (i in e) expected[e[i]] = 1
@@ -619,7 +629,7 @@ cmd_prs() {
 rewrite_line() { # $1 = file, $2 = line number, $3 = old, $4 = new (first occurrence on that line)
 	local tmp
 	tmp="$(mktemp)"
-	awk -v n="$2" -v old="$3" -v new="$4" '
+	LC_ALL=C awk -v n="$2" -v old="$3" -v new="$4" '
 		NR == n { i = index($0, old); if (i > 0) $0 = substr($0, 1, i - 1) new substr($0, i + length(old)) }
 		{ print }' "$1" > "$tmp" && cat "$tmp" > "$1" && rm -f "$tmp"
 }
@@ -629,7 +639,7 @@ insert_changelog_block() { # $1 = version, $2 = date ("" = a heading without one
 	[ -z "$(changelog_heading "$1")" ] || die "$README already has a changelog heading for $1"
 	grep -q '^== Changelog ==' "$README" || die "$README has no '== Changelog ==' section"
 	tmp="$(mktemp)"
-	awk -v v="$1" -v d="$2" -v entries="$3" '
+	LC_ALL=C awk -v v="$1" -v d="$2" -v entries="$3" '
 		{ print }
 		/^== Changelog ==/ && !done {
 			print ""
@@ -737,7 +747,7 @@ cmd_add_entries() {
 	[ -n "$version" ] || die "add-entries: $README has no changelog heading"
 	[ -n "$(changelog_heading "$version")" ] || die "add-entries: no changelog heading for $version"
 	tmp="$(mktemp)"
-	added="$(awk -v ve="$(regex_escape "$version")" -v entries="$file" '
+	added="$(LC_ALL=C awk -v ve="$(regex_escape "$version")" -v entries="$file" '
 		BEGIN { n = 0; while ((getline line < entries) > 0) if (line != "") { n++; want[n] = line } }
 		function flush(   i) {
 			for (i = 1; i <= n; i++) if (!(want[i] in seen)) { print want[i]; added++ }
@@ -785,7 +795,7 @@ cmd_check() {
 	echo "branch:    $cur vs $remote/$branch"
 
 	# 1. carriers agree with the plugin header
-	carriers="$(classify_lines "$version" "$PLUGIN" | awk -F'\t' '$1 == "CARRIER" { print $2 ":" $3 }')"
+	carriers="$(classify_lines "$version" "$PLUGIN" | LC_ALL=C awk -F'\t' '$1 == "CARRIER" { print $2 ":" $3 }')"
 	n="$(printf '%s\n' "$carriers" | grep -c . || true)"
 	if [ "$n" -lt 2 ]; then
 		echo "WARN     carriers: only $n line(s) hold $version — run detect and look at MENTION lines"

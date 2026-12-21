@@ -13,12 +13,14 @@ FAIL=0
 TAB="$(printf '\t')"
 
 ok()   { PASS=$((PASS + 1)); echo "  ok   - $1"; }
-bad()  { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; [ -z "${OUT:-}" ] || printf '%s\n' "$OUT" | sed 's/^/         | /' | head -20; }
+bad()  { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; [ -z "${OUT:-}" ] || printf '%s\n' "$OUT" | LC_ALL=C sed 's/^/         | /' | head -20; }
 check() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi; }
 run()   { OUT="$("$SCRIPT" "$@" 2>&1)"; RC=$?; }
 # A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
 # writer with SIGPIPE, and a match reads as none (a check for an absent line would pass).
-has()   { grep -qE -- "$1" <<<"$OUT"; }
+# LC_ALL=C: $OUT can hold bytes that are not UTF-8 (== invalid UTF-8), which `.` and
+# [^...] do not match in a UTF-8 locale.
+has()   { LC_ALL=C grep -qE -- "$1" <<<"$OUT"; }
 
 # ---- fixtures ------------------------------------------------------------
 git init -q --bare "$W/upstream.git"
@@ -724,6 +726,108 @@ git checkout -q -- readme.txt
 run check
 has '^WARN +readme\.txt screenshots: 2604 words, past the WordPress\.org limit of 2500 .*shorten it'; check "length: a '## ' header starts a section, a '### ' line does not" $?
 git checkout -q -- readme.txt
+unset FAKE_PRS
+
+# ---- bytes that are not UTF-8 (issue #56) --------------------------------
+# In a UTF-8 locale macOS awk stops ("towc: multibyte conversion failure",
+# exit 2) at the first regex on such a line: one Latin-1 byte in readme.txt cut
+# the changelog block short (prs read every #N as unreferenced) and left a bump
+# with the versions rewritten and no heading. The script runs under
+# en_US.UTF-8 here whatever the caller's locale; the test's own tools read
+# the fixtures under LC_ALL=C.
+echo "== invalid UTF-8"
+run8() { OUT="$(LC_ALL=en_US.UTF-8 "$SCRIPT" "$@" 2>&1)"; RC=$?; }
+B=$'\351'   # é in Latin-1
+if printf 'caf%s\n' "$B" | LC_ALL=en_US.UTF-8 awk '/x/' >/dev/null 2>&1; then
+	echo "  NOTE - awk does not stop on a byte that is not UTF-8 here: the scenes below pass with or without LC_ALL=C"
+fi
+bytes_php() { # $1 = version
+	printf "<?php\n/**\n * Plugin Name: Bytes\n * Version: %s\n */\ndefine( 'BYTES_VERSION', '%s' );\n// Caf%s menu since 1.0.0\n" "$1" "$1" "$B"
+}
+# A byte before == Changelog ==, in the newest block, on a line that holds the
+# version and in the Upgrade Notice. With $2 = 1, the block bump writes for 1.1.0.
+bytes_readme() { # $1 = Stable tag, $2 = 1 for the 1.1.0 block
+	printf '=== Bytes ===\nContributors: caf%s\nStable tag: %s\n\n== Description ==\n\nCaf%s au lait.\n\n== Changelog ==\n\n' "$B" "$1" "$B"
+	if [ "${2:-}" = 1 ]; then printf '= 1.1.0 - 2026-02-01 =\n'; cat "$W/bytes-entries.md"; printf '\n'; fi
+	printf '= 1.0.0 - 2026-01-01 =\n* **Added** - Caf%s first, before 1.0.0\n\n== Upgrade Notice ==\n\n= 1.0.0 =\nCaf%s.\n' "$B" "$B"
+}
+# #11 on a line with the byte, #12 with the byte right after the number, #13 after both
+printf '* **Fixed** - Caf%s menu (#11)\n* **Fixed** - Bytes next to the number (#12%s)\n* **Fixed** - The other thing (#13)\n' "$B" "$B" > "$W/bytes-entries.md"
+git init -q --bare "$W/bytes.git"
+git clone -q "$W/bytes.git" "$W/bytes" 2>/dev/null
+cd "$W/bytes" || exit 1
+git config user.email t@example.com
+git config user.name tester
+git checkout -q -b main
+bytes_php 1.0.0 > bytes.php
+bytes_readme 1.0.0 > readme.txt
+git add -A && git commit -q -m init && git tag 1.0.0
+# A tag named with the byte: macOS cannot write it as a loose ref (Illegal byte
+# sequence), but packed-refs holds it, as a clone of a repository that has it writes it.
+printf '%s refs/tags/caf%s\n' "$(git rev-parse HEAD)" "$B" >> .git/packed-refs
+merge_pr 11 f11 includes/a.php "<?php // a"; Y11="$SHA"
+merge_pr 12 f12 includes/b.php "<?php // b"; Y12="$SHA"
+merge_pr 13 f13 includes/c.php "<?php // c"; Y13="$SHA"
+git push -q -u origin main 2>/dev/null
+export FAKE_PRS="11${TAB}${Y11}${TAB}-${TAB}fix: menu${TAB}includes/a.php
+12${TAB}${Y12}${TAB}-${TAB}fix: bytes${TAB}includes/b.php
+13${TAB}${Y13}${TAB}-${TAB}fix: other${TAB}includes/c.php
+"
+
+run8 detect
+[ "$RC" -eq 0 ] && has '^HEADING_STYLE=date$'; check "bytes: detect reads the heading style" $?
+[ "$(LC_ALL=C grep -c '^CARRIER' <<<"$OUT")" -eq 3 ] && has "^CARRIER${TAB}bytes\.php${TAB}4${TAB}" && has "^CARRIER${TAB}bytes\.php${TAB}6${TAB}" && has "^CARRIER${TAB}readme\.txt${TAB}3${TAB}Stable tag"; check "bytes: detect lists the 3 carriers" $?
+has "^MENTION${TAB}bytes\.php${TAB}7${TAB}" && has "^MENTION${TAB}readme\.txt${TAB}12${TAB}"; check "bytes: lines with the version and a byte that is not UTF-8 are mentions" $?
+[ "$(LC_ALL=C grep -c "^caf$B$" <<<"$(git tag --list)")" -eq 1 ] && has '^PREVIOUS_TAG=1\.0\.0$'; check "bytes: a tag name with the byte (in packed-refs) is skipped, 1.0.0 is the previous tag" $?
+
+git checkout -q -b release/1.1.0 main
+bytes_php 1.1.0 > "$W/bytes-exp.php"
+bytes_readme 1.1.0 1 > "$W/bytes-exp.txt"
+run8 bump 1.1.0 --date 2026-02-01 --entries "$W/bytes-entries.md"
+[ "$RC" -eq 0 ] && has '^DONE version=1\.1\.0 date=2026-02-01$'; check "bytes: bump succeeds" $?
+cmp -s bytes.php "$W/bytes-exp.php" && LC_ALL=C grep -q '^Stable tag: 1\.1\.0$' readme.txt; check "bytes: bump rewrites the header, the constant and the Stable tag" $?
+cmp -s readme.txt "$W/bytes-exp.txt"; check "bytes: bump writes the heading and the entries at the top of the changelog, every byte kept" $?
+# the next scenes start from the expected files, not from what bump wrote
+git checkout -q -- .
+cp "$W/bytes-exp.php" bytes.php && cp "$W/bytes-exp.txt" readme.txt
+git commit -q -am "chore: bump version to 1.1.0 and add changelog"
+
+run8 prs
+has 'read at the working tree' && has "^11${TAB}code${TAB}[0-9a-f]{7}${TAB}-${TAB}yes${TAB}fix: menu$" && has "^12${TAB}code${TAB}[0-9a-f]{7}${TAB}-${TAB}yes${TAB}" && has "^13${TAB}code${TAB}[0-9a-f]{7}${TAB}-${TAB}yes${TAB}"; check "bytes: prs (working tree) finds #11 on the line with the byte, #12 next to it and #13 after it" $?
+git push -q -u origin release/1.1.0 2>/dev/null
+run8 prs
+has 'read at origin/release/1\.1\.0' && has "^11${TAB}code${TAB}[0-9a-f]{7}${TAB}-${TAB}yes${TAB}" && has "^12${TAB}code${TAB}[0-9a-f]{7}${TAB}-${TAB}yes${TAB}" && has "^13${TAB}code${TAB}[0-9a-f]{7}${TAB}-${TAB}yes${TAB}"; check "bytes: prs (the release branch through git show) finds #11, #12 and #13" $?
+
+printf '* **Fixed** - Caf%s late (#14)\n' "$B" > "$W/bytes-more.md"
+run8 add-entries "$W/bytes-more.md"
+[ "$RC" -eq 0 ] && has '1 new line\(s\) under .= 1\.1\.0' && [ "$(LC_ALL=C awk -v want='* **Fixed** - The other thing (#13)' 'prev == want { print; exit } { prev = $0 }' readme.txt)" = "$(cat "$W/bytes-more.md")" ]; check "bytes: add-entries finds the newest heading and appends after the last bullet" $?
+git checkout -q -- readme.txt
+
+run8 check
+[ "$RC" -eq 0 ] && has '^OK +heading: = 1\.1\.0 - 2026-02-01 =$' && has '^OK +every code PR'; check "bytes: check finds the heading and every code PR" $?
+has '^OK +readme sections within the WordPress\.org word limits: .*changelog [0-9]+/5000'; check "bytes: check counts the readme sections" $?
+
+git checkout -q main
+git merge -q --no-ff -m "Merge pull request #15 from x/release/1.1.0" release/1.1.0
+git push -q origin main 2>/dev/null
+run8 tag 1.1.0 --dry-run
+[ "$RC" -eq 0 ] && has '^DRY-RUN'; check "bytes: tag finds the changelog heading" $?
+
+# A byte only in an older block: the heading style and the version lines read
+# fine, and bump got as far as rewriting the versions before it stopped. Its
+# CLAUDE.md writes the version after a full-width colon: under LC_ALL=C the
+# pattern (:|：) is two byte sequences, still one carrier.
+git init -q "$W/older"
+cd "$W/older" || exit 1
+git config user.email t@example.com
+git config user.name tester
+printf '<?php\n/**\n * Plugin Name: Older\n * Version: 1.0.0\n */\n' > older.php
+printf -- '- バージョン：1.0.0\n' > CLAUDE.md
+printf '=== Older ===\nStable tag: 1.0.0\n\n== Changelog ==\n\n= 1.0.0 - 2026-01-01 =\n* Plain (#1)\n\n= 0.9.0 - 2025-12-01 =\n* Caf%s first\n' "$B" > readme.txt
+git add -A && git commit -q -m init
+run8 bump 1.1.0 --date 2026-02-01
+[ "$RC" -eq 0 ] && LC_ALL=C grep -q '^ \* Version: 1\.1\.0$' older.php && [ "$(LC_ALL=C sed -n '6p' readme.txt)" = '= 1.1.0 - 2026-02-01 =' ]; check "bytes: a byte in an older block does not leave the versions bumped without a heading" $?
+has '^CLAUDE\.md:1: 1\.0\.0 -> 1\.1\.0$' && LC_ALL=C grep -qx -- '- バージョン：1\.1\.0' CLAUDE.md; check "bytes: 'バージョン：x.y.z' (full-width colon) is still a carrier under LC_ALL=C" $?
 unset FAKE_PRS
 
 echo ""

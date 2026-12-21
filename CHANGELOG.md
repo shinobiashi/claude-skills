@@ -518,6 +518,16 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `release-bump`: `release-bump.sh` の awk をすべて `LC_ALL=C` で動かす（issue #56。PR #55 の R1-X1）。
+  macOS の awk は UTF-8 のロケール（`en_US.UTF-8`・`C.UTF-8`）で、UTF-8 として正しくないバイトのある文字列に正規表現の照合・`tolower`・正規表現を区切りにした `split`・`gsub` を使うと止まる（exit 2。`tolower` は `illegal byte sequence`、ほかは `towc: multibyte conversion failure`。`index`・`substr`・`NF`・`==` は止まらない）。
+  `readme.txt` に Latin-1 のバイトが 1 つあると、旧版は次のように動いた（実測）。`prs` は最新の塊を読む awk が止まり（失敗は `|| true` で消える）、バイトのある行から後ろの `#N` を参照なし（ref=no）と読んだ（同じ行でバイトより前の `#N` も。バイトが `== Changelog ==` より前なら全部）。
+  `check` は同じ理由で参照のある PR を MISSING と出し、バイトが最新の見出しより前にあると見出しも無いと読んで、`tag` も見出しが無いとして断った。節の語数の行は、バイトがどこにあっても出さなかった（awk のエラーは stderr に出るが、`check` は失敗として扱わない）。
+  `add-entries` は awk のエラーで止まった。`detect` は、バイトが最新の見出しより前にあると `HEADING_STYLE=` を空で出し、版数を含む行にあると保存先を 1 行も出さずに止まった。タグ名にバイトがあると、`detect`・`prs`・`check`（`--since` なし）が前のタグを探す awk で止まった（macOS は loose ref に書けないが、clone の書く packed-refs には入る）。
+  `bump` は、最新の見出しより前のバイトでは見出しの形を読む awk で、版数を含む行のバイトでは保存先を分ける awk で止まった（何も書かない）。古い塊にだけバイトがあると、版数を書き換えた後に見出しを差し込む awk で止まり、見出しの無いまま版数だけが上がった。
+  issue に挙がった 4 か所（保存先の分類・最新の塊・最新の見出し・Changelog の節）だけを直すと、版数を含む行のバイトでも書きかけで止まるようになる（実測）ので、12 か所すべてに 1 つずつ付けた（`export` はしない。git・gh・npm のロケールは変えない）。
+  正規表現を使わない 3 か所（`plugin_dir_candidates`・`rewrite_line`・`check` の保存先の抽出）は止まらないが、後から足す awk も同じにするため付けた。保存先の分類の `バージョン(:|：)` は、C のロケールでもバイト列の選択肢として働く。
+  `scripts/test-release-bump.sh` に、各サブコマンドを `en_US.UTF-8` で不正なバイトのある readme・タグ名に当てる場面と、全角コロンの保存先の場面を足した（15 件。旧版では全角コロンの 1 件を除く 14 件が落ちる）。`has` は `$OUT` を `LC_ALL=C` で読む。シナリオテスト 160 件（bash 3.2 でも通る）。
+  `check` の翻訳呼び出しの判定（`git diff | grep -cE '^\+.*…'` と `git log -G`）も、UTF-8 のロケールでは呼び出しより前に不正なバイトのある行を数えないが、awk ではないので直していない
 - `review-loop`: `mutate-check.sh` が、端末のエスケープで始まる失敗の見出しを拾わず、捕まえた変異を NOT CAUGHT BY THE NAMED TEST（exit 1）と出していたのを直した（issue #66）。
   失敗の見出しは行頭に固定した `FAILURE_LINE`（`^[[:space:]]*…`）で拾うので、見出しが CSI のエスケープで始まると当たらず、`--- failing tests ---` の一覧も出なかった。`--only` のときは、エスケープの付いた他のテストの失敗も見えなかった。
   Playwright 1.59.1 で測ると、`line` レポーターは出力が端末でなくても失敗の前に `ESC[1A ESC[2K` を書き、`FORCE_COLOR=1` では `list` レポーターの見出しも色のエスケープで始まる。拾えたのは、色の無い `list` だけだった。
