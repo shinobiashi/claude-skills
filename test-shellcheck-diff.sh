@@ -339,14 +339,16 @@ has_line "two skills, one with a new finding: the line" "  +1 (0 -> 1)  $(gcc_li
 fresh
 put 'skills/glob*/scripts/g.sh' '#!/usr/bin/env bash' ": # FIND: $F_QUOTE"
 put skills/globber/scripts/h.sh '#!/usr/bin/env bash' ": # FIND: $F_QUOTE"
+put 'skills/br[a]/scripts/k.sh' '#!/usr/bin/env bash' ": # FIND: $F_QUOTE"
 commit globs
 git -C "$REPO" update-ref refs/remotes/origin/main HEAD
 put skills/globber/scripts/h.sh '#!/usr/bin/env bash' ": # FIND: $F_UNSET"
-run 'glob*'
-status "a name with *: exit 0" 0
-has_line "a name with *: that skill alone" "  glob*: 1 -> 1"
-hasnt "a name with *: not the skill it would match" "globber"
-not_logged "a name with *: globber not checked" "arg=skills/globber/scripts/h.sh"
+run 'glob*' 'br[a]'
+status "names with * and []: exit 0" 0
+has_line "names with * and []: glob* alone" "  glob*: 1 -> 1"
+has_line "names with * and []: br[a] (a wildcard that does not match itself)" "  br[a]: 1 -> 1"
+hasnt "names with * and []: not the skill glob* would match" "globber"
+not_logged "names with * and []: globber not checked" "arg=skills/globber/scripts/h.sh"
 
 # A skill that is not in the old version.
 fresh
@@ -548,6 +550,7 @@ run alpha
 unset RUN_PATH
 status "git archive fails: exit 2" 2
 has "git archive fails: its message" "fake git: archive failed"
+has "git archive fails: said so" "could not take skills/alpha out of $SHORT"
 
 # Clean-up on a signal ---------------------------------------------------------------------------------
 
