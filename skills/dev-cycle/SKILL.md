@@ -236,6 +236,26 @@ git switch -c <ブランチ名>    # ブランチ命名規則に従う(既定: f
 4. 論理単位ごとに commit する(Conventional Commits・英語・`git add <path>` で明示的に追加。
    `git add -A` は使わない)。review-loop は未コミット差分もスナップショットで扱えるが、各ラウンドの対象と修正を
    commit 単位で追えるように、**実装は commit 済みの状態で Step 3 へ進む**
+   - **コミットの前に `git diff --cached --stat` でインデックスの中身を確かめる**。普通の `git commit` では、載っているのが、そのコミットに
+     入れるつもりのものだけであることを見る(`git commit -- <path>...` で一部だけをコミットするときは、下の項目の確かめ方による)。
+     `git commit` はインデックスの全体を記録するので、`git add <path>` でファイルを明示しても、先に stage した変更
+     (`git rm` の削除、前に `git add` した別のファイル)は同じコミットに入る(2026-12-13、先に `git rm` した削除が、マイグレーションだけの
+     はずの 1 つ目のコミットに入り、テストの通らない中間のコミットができた)。`git add -A` を避けるだけでは防げない。
+     出力を読んでからコミットする(`git add … && git commit` のように 1 回の呼び出しでつながない)。コミットが成功したら、push の前にも
+     `git show --stat --format= HEAD` で記録されたものを見る(失敗したときの `git show` は前のコミットを出す。`git commit -- <path>` は
+     作業ツリーの版を記録するので、index の stat と違うことがある)
+   - 入れたくない stage 済みの変更は `git restore --staged <path>` で外す(`git rm` の削除は、stage されていない削除に戻る)。
+     後のコミットに回す削除は、`git rm` でなく `rm` で消しておき、そのコミットで `git add <path>` する
+   - stage した変更を残したまま一部だけをコミットするなら `git commit -- <path>...`(渡したパスだけを記録し、ほかの stage した変更は
+     インデックスに残す)。このときの `git diff --cached --stat` には、残しておくほかの stage した変更も並ぶので、それでは確かめない。
+     渡すパスの中身は `git diff HEAD --stat -- <path>...` で見る(コミットされるものと同じ出力になる)。
+     渡したパスは作業ツリーの今の中身で記録される(`git add -p` で分けた stage は効かない)。未追跡のファイルは先に `git add` する
+     (ファイルのパスで渡すと `pathspec … did not match` で止まるが、ディレクトリ・glob で渡すと、その下の未追跡のファイルは何も言わずに
+     落ち、exit 0 でコミットされる)。改名(`git mv`)は元と先の両方のパスを渡す(先だけでは追加だけが入り、元の削除がインデックスに残る)
+   - merge の途中では `git commit -- <path>` は使えない(git が `cannot do a partial commit during a merge` で断る)。merge のコミットに
+     別の変更を入れないよう、衝突の解決のほかは stage せず、別の修正は merge のコミットの後に回す。merge が触れたパス(衝突中のパスを含む)に
+     `git restore --staged` を当てない: index が自分の側の版に戻り、merge で入る変更がそのコミットから黙って落ちる(衝突中のパスは、
+     自分の側で解決したことになる)。merge の途中の `git diff --cached --stat` には、merge で入る変更も並ぶ
 5. **見た目の確認**(変更が表示に関わるとき): `wp-visual-diff` スキルで、変更前(`swap-run.sh --ref <ベースブランチ>`)と変更後を、
    プロジェクト設定の「見た目の確認」のページ・画面幅で比べる。commit の後に行う(`swap-run.sh` は未コミットの変更を既定で拒否する)。
    `compare.py` が exit 0、または差が意図したもの・既知のもの(`sizes="auto"`、同じ状態を 2 回測っても出るぶれ)であることを確かめ、
@@ -494,10 +514,21 @@ bot の重大度を鵜呑みにしない。該当ファイルと周辺コード�
 
 ```bash
 git add <path>...
-git commit -m "fix: <summary>" -m "<問題のシナリオ 2〜3 行。対応した指摘 ID: G1-2, G1-3>" ...
+git diff --cached --stat    # 入れるつもりのファイルだけが載っているか(Step 2-4)
+```
+
+```bash
+git commit -m "fix: <summary>" -m "<問題のシナリオ 2〜3 行。対応した指摘 ID: G1-2, G1-3>" ... &&
+  git show --stat --format= HEAD    # 記録されたファイル
+```
+
+```bash
 git push origin <ブランチ>
 ```
 
+3 つのブロックは別々の呼び出しで実行し、出力を読んでから次へ進む(ブロックどうしを `&&` でつながない)。2 つ目のブロックの中の `&&` は、
+コミットが失敗したときに `git show` が前の HEAD を出して、確かめたように見えるのを防ぐため。
+コミットの前のインデックスの確かめ方と、一部だけをコミットする方法は Step 2-4 のとおり(記録用 `docs:` コミット・Step 8 のコミットも同じ)。
 論理的に独立した修正はコミットを分ける。push 後に `G<n>.md`(下記フォーマット)と状態ファイルを
 更新し、`docs: record dev-cycle gate round <n>` として commit・push する。記録をリポジトリに置かない場合は、
 更新するだけでコミットしない(次の依頼の `T` は修正の push の `T`)。
