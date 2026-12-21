@@ -29,7 +29,7 @@ argument-hint: "start <x.y.z> [YYYY-MM-DD] | add [<PR#>...] | check | sync | tag
 | プラグインのディレクトリ | モノレポか（`plugins/<slug>/` など） | リポジトリ直下にプラグインのファイルがあれば直下。無ければ readme.txt とプラグインのファイルを持つ 1〜2 階層下のディレクトリが 1 つだけのときそこ（`detect` の `PLUGIN_DIR`）。2 つ以上なら `--plugin <dir>` を渡す |
 | タグの形式 | 接頭辞の有無（デプロイ workflow の `on.push.tags` と、版を取り出す `${GITHUB_REF_NAME#v}` など） | **接頭辞無し**。workflow が `v*.*.*` で動いて接頭辞を外すなら `--tag-prefix v`（Pro は `pro-v` など）。`detect` が前タグの形式を報告する。readme.txt の `= <TAG> ` 見出しから Release 本文を抜く workflow では、接頭辞を付けると本文が空になる |
 | changelog の書式 | readme.txt の既存エントリ | 直前 2 リリースのエントリから写す（例: `* **Added/Fixed/Changed/Security** - ...`、英語、末尾に `(#<issue or PR>)`）。見出しに日付を書かない readme（`= x.y.z =`）では、`bump` も日付を書かない（`detect` の `HEADING_STYLE=bare`） |
-| 版数を持つファイル | 版数の書き換え対象 | `detect` の CARRIER 行（プラグインヘッダー `Version:`、`define( '<PREFIX>_VERSION' )`、クラス定数・`$version`、それと同じファイルの docblock `@version`、`WC_AM_Client_*( ... )` の版数引数、readme.txt `Stable tag:`、package.json、CLAUDE.md の版数宣言 `Version:` / `バージョン:`） |
+| 版数を持つファイル | 版数の書き換え対象 | `detect` の CARRIER 行（プラグインヘッダー `Version:`、`define( '<PREFIX>_VERSION' )`、クラス定数・`$version`、それと同じファイルの docblock `@version`、`WC_AM_Client_*( ... )` の版数引数、readme.txt `Stable tag:`、package.json・composer.json の最上位の `version`（字下げの 1 段はファイルの最初の字下げした行から読む。2 スペース・4 スペース・タブ）、CLAUDE.md の版数宣言 `Version:` / `バージョン:`） |
 | 本流リモート | フォーク運用か | `upstream` があれば upstream、無ければ origin（`detect` の REMOTE） |
 | POT 再生成 | i18n の手順 | `npm run make-pot` / `make-json`（wp-env 必須なら起動して行う） |
 | タグ前の全マトリクス | タグ push の前に走らせるテスト | デプロイ workflow 自身が全マトリクスを回すなら不要。回さないなら `gh workflow run <testing.yml> -f scope=full` を main で先に回す |
@@ -111,7 +111,7 @@ R=<Base directory for this skill>/scripts/release-bump.sh
 - `check` は readme.txt の各セクションの語数を、WordPress.org の readme パーサー（`plugin-directory/readme/class-parser.php`）と同じ数え方で数える。
   上限は changelog と FAQ が 5,000 語、それ以外のセクションが 2,500 語（Upgrade Notice は無制限。知らない見出しのセクションは Description に足される）。
   上限の 90%（changelog なら 4,500 語）を超えると WARN を出す。WARN なので `check` の exit は変わらない
-- bash 3.2 / BSD awk で動く（Ubuntu の bash 5・mawk でも確認）。`bash scripts/test-release-bump.sh` でシナリオテスト（160 件）
+- bash 3.2 / BSD awk で動く（Ubuntu の bash 5・mawk でも確認）。`bash scripts/test-release-bump.sh` でシナリオテスト（167 件）
 
 ## モード
 

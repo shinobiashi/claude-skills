@@ -312,6 +312,16 @@ is_semver() { printf '%s' "$1" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-
 # processes backslash escapes in the value.
 regex_escape() { printf '%s' "$1" | sed 's/\./[.]/g'; }
 
+# One indent step of a JSON file (package.json, composer.json, package-lock.json):
+# the leading spaces or tabs of its first indented line, which is a top-level
+# key. Empty when the file is missing or has no indented line. npm keeps the
+# indent a file already has, so two spaces, four spaces and a tab all occur
+# (payjp-for-wc indents with four: issue #83).
+json_indent_unit() { # $1 = file
+	[ -f "$1" ] || return 0
+	LC_ALL=C awk 'match($0, /^[ \t]+[^ \t]/) { print substr($0, 1, RLENGTH - 1); exit }' "$1"
+}
+
 # Highest x.y.z tag. Without a tag prefix, with or without a v: prints the tag
 # as it is named, so `v2.9.14` and `2.9.16` are both found and the
 # numerically highest wins. With one, only <prefix>x.y.z (a monorepo's
@@ -351,8 +361,10 @@ previous_tag() {
 # are listed as MENTION. Another plugin below the plugin directory
 # (other_plugin_dirs) is not searched either.
 classify_lines() { # $1 = version, $2 = plugin file
-	local v="$1" plugin="$2" ve
+	local v="$1" plugin="$2" ve pkg_unit composer_unit
 	ve="$(regex_escape "$v")"
+	pkg_unit="$(json_indent_unit "${PDIR}package.json")"
+	composer_unit="$(json_indent_unit "${PDIR}composer.json")"
 	{
 		git grep -n -I -F -e "$v" -- "${PDIR:-.}" \
 			":!${PDIR}node_modules" ":!${PDIR}vendor" ":!${PDIR}dist" ':!*.pot' ':!*.po' ':!*.mo' \
@@ -363,7 +375,13 @@ classify_lines() { # $1 = version, $2 = plugin file
 		[ -z "$PDIR" ] || git grep -n -I -F -e "$v" -- ':(glob)*' \
 			':!*package-lock.json' ':!*composer.lock' ':!*.lock' 2>/dev/null || true
 	} \
-	| LC_ALL=C awk -F: -v ve="$ve" -v plugin="$plugin" -v pdir="$PDIR" '
+	| LC_ALL=C awk -F: -v ve="$ve" -v plugin="$plugin" -v pdir="$PDIR" \
+		-v pkg_unit="$pkg_unit" -v composer_unit="$composer_unit" '
+		# exactly one indent step of the file, as json_indent_unit() read it: a
+		# nested "version" (deeper) belongs to something else
+		function top_level_version(text, unit) {
+			return substr(text, 1, length(unit)) == unit && substr(text, length(unit) + 1) ~ ("^\"version\":[ \t]*\"" ve "\"")
+		}
 		{
 			file = $1; line = $2
 			text = $0; sub(/^[^:]*:[^:]*:/, "", text)
@@ -386,8 +404,8 @@ classify_lines() { # $1 = version, $2 = plugin file
 			# passes the software version as a literal; a stale one makes the update check misreport
 			else if (rel ~ /\.php$/ && rel !~ /^tests?\// && text ~ /WC_AM_Client[A-Za-z0-9_]*[ \t]*\(/ && text ~ ("[\047\"]" ve "[\047\"]")) kind = "CARRIER"
 			else if (rel == "readme.txt" && text ~ ("^Stable tag:[ \t]*" ve "[ \t]*$")) kind = "CARRIER"
-			# top level only (one indent step: up to two spaces or one tab): a nested "version" belongs to something else
-			else if ((rel == "package.json" || rel == "composer.json") && text ~ ("^( ? ?|\t)\"version\":[ \t]*\"" ve "\"")) kind = "CARRIER"
+			# top level only (one indent step of the file: two spaces, four spaces or a tab)
+			else if ((rel == "package.json" && top_level_version(text, pkg_unit)) || (rel == "composer.json" && top_level_version(text, composer_unit))) kind = "CARRIER"
 			# CLAUDE.md: only a version declaration ("**Version**: x.y.z", "Version: x.y.z",
 			# "現バージョン: x.y.z"); prose such as "stored as entered since x.y.z" is history and stays
 			else if (rel == "CLAUDE.md" && (text ~ ("[Vv]ersion[*]*:[ \t]*" ve "([^0-9]|$)") || text ~ ("バージョン[*]*(:|：)[ \t]*" ve "([^0-9]|$)"))) kind = "CARRIER"
@@ -668,9 +686,12 @@ bump_package_json() { # $1 = old, $2 = new
 	fi
 	[ -f "$lock" ] || return 0
 	# No npm: the root "version" (one indent step) and packages[""] (three steps),
-	# with two-space or tab indentation.
-	local n line
-	n="$(grep -nE "^(  |      |	|			)\"version\":[[:space:]]*\"$(regex_escape "$1")\"" "$lock" | head -2 | cut -d: -f1 || true)"
+	# the step read from the lock file itself (two spaces, four spaces or a tab)
+	local n line u
+	u="$(json_indent_unit "$lock")"
+	n="$(LC_ALL=C awk -v u="$u" -v ve="$(regex_escape "$1")" '
+		u != "" && (index($0, u "\"version\":") == 1 || index($0, u u u "\"version\":") == 1) \
+			&& $0 ~ ("\"version\":[ \t]*\"" ve "\"") { print NR; if (++c == 2) exit }' "$lock")"
 	for line in $n; do rewrite_line "$lock" "$line" "$1" "$2"; done
 	echo "$lock: rewritten without npm (lines $(printf '%s' "${n:-none}" | tr '\n' ' '))"
 }
@@ -806,7 +827,10 @@ cmd_check() {
 	if [ -f "$README" ] && ! grep -qE "^Stable tag:[[:space:]]*$(regex_escape "$version")[[:space:]]*$" "$README"; then
 		echo "MISSING  $README 'Stable tag:' is not $version"; status=1
 	fi
-	if [ -f "${PDIR}package.json" ] && ! grep -qE "^[[:space:]]*\"version\":[[:space:]]*\"$(regex_escape "$version")\"" "${PDIR}package.json"; then
+	# the top-level "version" (one indent step of the file), not a nested one
+	if [ -f "${PDIR}package.json" ] && ! LC_ALL=C awk -v u="$(json_indent_unit "${PDIR}package.json")" -v ve="$(regex_escape "$version")" '
+		substr($0, 1, length(u)) == u && substr($0, length(u) + 1) ~ ("^\"version\":[ \t]*\"" ve "\"") { found = 1; exit }
+		END { exit !found }' "${PDIR}package.json"; then
 		echo "MISSING  ${PDIR}package.json version is not $version"; status=1
 	fi
 

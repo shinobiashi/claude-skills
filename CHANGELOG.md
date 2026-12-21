@@ -524,6 +524,11 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `release-bump`: `package.json`・`composer.json`・`package-lock.json` の最上位の `version` を、ファイル自身の字下げの 1 段で探す（issue #83）。
+  旧版は 1 段を「2 スペースまでか、タブ 1 つ」と決め打ちしていたので、4 スペースで字下げした payjp-for-wc の `package.json` の `version` を、`detect` が CARRIER でなく MENTION に出した（1.0.3 の bump。npm があるので `npm version` が両方を書き換え、結果は正しかった）。
+  npm が無いと、`bump` は `package.json` も `package-lock.json` も書き換えず（`rewritten without npm (lines none)`）、`DONE`・exit 0 で終わった。`check` は `package.json` を MISSING として捕まえたが、`package-lock.json` は見ないので古いまま残った（v1.0.2 の `git clone --local` で実測）。
+  新しい `json_indent_unit()` は、ファイルの最初の字下げした行（最上位のキー）の先頭の空白を 1 段として読む。`classify_lines()` は最上位（ちょうど 1 段）の `version` だけを CARRIER にし（入れ子は今までどおり MENTION）、npm が無いときの `bump` は lock ファイルの 1 段（最上位）と 3 段（`packages[""]`）を書き換える。`check` の `package.json` の確かめも、`^[[:space:]]*` ではなく最上位の行だけを見る（入れ子の `version` が新しい版数だと、古い最上位を見逃していた）。
+  `scripts/test-release-bump.sh` に 7 件足した（4 スペースの `detect`・2 スペースの中の 4 スペースは入れ子・4 スペースの `composer.json`・npm が無いときの 4 スペースの `bump` 2 件・`check` 2 件。旧版では 5 件が落ちる）。シナリオテスト 167 件（bash 3.2 でも通る）。直した版で payjp-for-wc の v1.0.2 のクローンを npm 無しで bump すると、`package.json` の 3 行目と `package-lock.json` の 3・9 行目が 1.0.3 になり、PR shinobiashi/payjp-for-wc#65 で npm が書き換えたのと同じ差分になった
 - `release-bump`: `release-bump.sh` の awk をすべて `LC_ALL=C` で動かす（issue #56。PR #55 の R1-X1）。
   macOS の awk は UTF-8 のロケール（`en_US.UTF-8`・`C.UTF-8`）で、UTF-8 として正しくないバイトのある文字列に正規表現の照合・`tolower`・正規表現を区切りにした `split`・`gsub` を使うと止まる（exit 2。`tolower` は `illegal byte sequence`、ほかは `towc: multibyte conversion failure`。`index`・`substr`・`NF`・`==` は止まらない）。
   `readme.txt` に Latin-1 のバイトが 1 つあると、旧版は次のように動いた（実測）。`prs` は最新の塊を読む awk が止まり（失敗は `|| true` で消える）、バイトのある行から後ろの `#N` を参照なし（ref=no）と読んだ（同じ行でバイトより前の `#N` も。バイトが `== Changelog ==` より前なら全部）。
