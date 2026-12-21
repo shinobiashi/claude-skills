@@ -57,7 +57,10 @@ export TMP_DIR="$W/tmp/shellcheck-diff.fixed"
 
 # A fake shellcheck: reads each file given, relative to the current directory, and prints a finding in
 # the gcc format for each line holding "# FIND: <severity> <code> <message>" (the column is where "#"
-# is). Exits 1 if it printed a finding, as shellcheck does. Logs its directory and arguments.
+# is). "@NEXT@" in a message becomes the number of the next line, as SC2032 names a line ("... on line
+# 12."). "# FIND-IF-MISSING: <path> <severity> <code> <message>" prints the finding only when <path>
+# (relative to the current directory) does not exist, as -x does for a file that `source` cannot read.
+# Exits 1 if it printed a finding, as shellcheck does. Logs its directory and arguments.
 # FAKE_SC_SLEEP, FAKE_SC_STDERR, FAKE_SC_EXTRA (a line before the findings) and FAKE_SC_EXIT change it.
 cat >"$FAKEBIN/shellcheck" <<'EOF'
 #!/usr/bin/env bash
@@ -80,25 +83,36 @@ for a in "$@"; do
 	while IFS= read -r line || [ -n "$line" ]; do
 		n=$((n + 1))
 		case "$line" in
+			*'# FIND-IF-MISSING: '*)
+				pre="${line%%'# FIND-IF-MISSING: '*}"
+				rest="${line#*'# FIND-IF-MISSING: '}"
+				need="${rest%% *}"
+				rest="${rest#* }"
+				[ ! -e "$need" ] || continue
+				;;
 			*'# FIND: '*)
 				pre="${line%%'# FIND: '*}"
 				rest="${line#*'# FIND: '}"
-				sev="${rest%% *}"
-				rest="${rest#* }"
-				code="${rest%% *}"
-				msg="${rest#* }"
-				printf '%s:%d:%d: %s: %s [%s]\n' "$a" "$n" $((${#pre} + 1)) "$sev" "$msg" "$code"
-				rc=1
 				;;
+			*) continue ;;
 		esac
+		sev="${rest%% *}"
+		rest="${rest#* }"
+		code="${rest%% *}"
+		msg="${rest#* }"
+		msg="${msg//@NEXT@/$((n + 1))}"
+		printf '%s:%d:%d: %s: %s [%s]\n' "$a" "$n" $((${#pre} + 1)) "$sev" "$msg" "$code"
+		rc=1
 	done <"$a"
 done
 exit "$rc"
 EOF
-# A fake mktemp: makes TMP_DIR (it must not exist yet) and logs it.
+# A fake mktemp: makes TMP_DIR (it must not exist yet) and logs it. FAKE_MKTEMP_BLOCK: a directory made
+# in it, where the script will want to write a file.
 cat >"$FAKEBIN/mktemp" <<'EOF'
 #!/bin/sh
 mkdir "$TMP_DIR" || exit 1
+[ -z "${FAKE_MKTEMP_BLOCK:-}" ] || mkdir "$TMP_DIR/$FAKE_MKTEMP_BLOCK" || exit 1
 echo "$TMP_DIR" >>"$MKTEMP_LOG"
 echo "$TMP_DIR"
 EOF
@@ -267,6 +281,13 @@ run alpha
 status "a script deleted: exit 0" 0
 has_line "a script deleted: its finding is gone" "  -1 (1 -> 0)  $(gcc_line skills/alpha/scripts/b.sh "$F_CD")"
 
+# Deleted outside git: still tracked, gone from the working tree.
+fresh
+rm "$REPO/skills/alpha/scripts/b.sh"
+run alpha
+status "a script removed with rm: exit 0" 0
+has_line "a script removed with rm: its finding is gone" "  -1 (1 -> 0)  $(gcc_line skills/alpha/scripts/b.sh "$F_CD")"
+
 # Not checked ----------------------------------------------------------------------------------------
 
 fresh
@@ -310,6 +331,44 @@ has_line "a conflict: counted once" "  alpha: 4 -> 6"
 has_line "a conflict: one side" "  +1 (0 -> 1)  $(gcc_line skills/alpha/scripts/a.sh "$F_CD")"
 has_line "a conflict: the other side" "  +1 (0 -> 1)  $(gcc_line skills/alpha/scripts/a.sh "$F_UNSET")"
 hasnt "a conflict: the old findings not doubled" "(1 -> 3)"
+
+# Line numbers in a message ---------------------------------------------------------------------------
+
+F_SUDO="note SC2032 This function can't be invoked via sudo on line @NEXT@."
+F_PARSE="error SC1072 Unexpected keyword (line @NEXT@, column 7)."
+fresh
+put skills/alpha/scripts/b.sh '#!/usr/bin/env bash' ": # FIND: $F_CD" ": # FIND: $F_SUDO" ": # FIND: $F_PARSE"
+commit "line numbers in messages"
+git -C "$REPO" update-ref refs/remotes/origin/main HEAD
+SHORT="$(git -C "$REPO" rev-parse --short HEAD)"
+put skills/alpha/scripts/b.sh '#!/usr/bin/env bash' '' '' ": # FIND: $F_CD" ": # FIND: $F_SUDO" ": # FIND: $F_PARSE"
+run alpha
+status "messages naming a line that moved: exit 0" 0
+has_line "messages naming a line that moved: same count" "  alpha: 6 -> 6"
+hasnt "messages naming a line that moved: nothing new" "NEW:"
+put skills/alpha/scripts/a.sh '#!/usr/bin/env bash' ": # FIND: $F_QUOTE" ": # FIND: $F_UNUSED" ": # FIND: $F_SUDO"
+run alpha
+status "a new message naming a line: exit 1" 1
+has_line "a new message naming a line: without the number" "  +1 (0 -> 1)  skills/alpha/scripts/a.sh: note: This function can't be invoked via sudo on line N. [SC2032]"
+
+# Files that source reads ------------------------------------------------------------------------------
+
+# beta reads a file of alpha and a file at the top: with -x, shellcheck finds them in the old version
+# as in the working tree, whatever skills are named and in whatever order.
+F_FOLLOW="warning SC1091 Not following: the file was not found."
+fresh
+put skills/alpha/scripts/lib.sh '#!/usr/bin/env bash' 'v=1'
+put lib/common.sh 'w=1'
+put skills/beta/scripts/c.sh ": # FIND: $F_SHEBANG" ": # FIND-IF-MISSING: skills/alpha/scripts/lib.sh $F_FOLLOW" ": # FIND-IF-MISSING: lib/common.sh $F_FOLLOW"
+commit "beta reads other files"
+git -C "$REPO" update-ref refs/remotes/origin/main HEAD
+run beta
+status "source in another skill: exit 0" 0
+has_line "source in another skill: same count" "  beta: 1 -> 1"
+hasnt "source in another skill: not missing in the old version" "SC1091"
+run beta alpha
+status "source in another skill, named first: exit 0" 0
+hasnt "source in another skill, named first: not missing in the old version" "SC1091"
 
 # Skills -----------------------------------------------------------------------------------------------
 
@@ -433,14 +492,48 @@ has "no name: said so" "name at least one skill"
 
 run nope ../alpha '' alpha/scripts . alpha
 status "bad names: exit 2" 2
-has_line "bad names: the first" "  'nope'"
-has_line "bad names: a path" "  '../alpha'"
-has_line "bad names: an empty name" "  ''"
-has_line "bad names: a path inside a skill" "  'alpha/scripts'"
-has_line "bad names: a dot" "  '.'"
+has_line "bad names: the first" "  'nope': no such directory in skills/ (names are case-sensitive)"
+has_line "bad names: a path" "  '../alpha': not the name of a directory"
+has_line "bad names: an empty name" "  '': not the name of a directory"
+has_line "bad names: a path inside a skill" "  'alpha/scripts': not the name of a directory"
+has_line "bad names: a dot" "  '.': not the name of a directory"
 hasnt "bad names: not a good name" "  'alpha'"
 called "bad names: shellcheck not run" 0
 if [ -s "$MKTEMP_LOG" ]; then bad "bad names: no work directory made"; else ok "bad names: no work directory made"; fi
+
+# Names that a check on the file system alone would take, but under which git finds no file: each
+# would read as a skill without findings (exit 0) whatever the files hold.
+fresh
+put skills/alpha/scripts/b.sh '#!/usr/bin/env bash' ": # FIND: $F_CD" ": # FIND: $F_UNSET"
+ln -s alpha "$REPO/skills/alias"
+printf '%s\n' 'skills/wip/' >"$REPO/.gitignore"
+put skills/wip/scripts/w.sh ": # FIND: $F_UNSET"
+mkdir -p "$REPO/skills/empty"
+if [ -d "$REPO/skills/Alpha" ]; then CASE_NAME=Alpha; else CASE_NAME=; fi
+run ${CASE_NAME:+"$CASE_NAME"} alias wip empty
+status "names git finds nothing under: exit 2" 2
+if [ -n "$CASE_NAME" ]; then
+	has_line "names git finds nothing under: another case" "  'Alpha': no such directory in skills/ (names are case-sensitive)"
+else
+	ok "names git finds nothing under: another case (skipped: this file system tells cases apart)"
+fi
+has_line "names git finds nothing under: a link" "  'alias': a symbolic link"
+has_line "names git finds nothing under: an ignored skill" "  'wip': git knows of no file under it, now or in $SHORT (ignored, or empty)"
+has_line "names git finds nothing under: an empty directory" "  'empty': git knows of no file under it, now or in $SHORT (ignored, or empty)"
+called "names git finds nothing under: shellcheck not run" 0
+run alpha
+status "names git finds nothing under: the real name finds the finding" 1
+
+# A skill whose files were all deleted (the directory is still there): git knows them in the old
+# version, and every finding is gone.
+fresh
+git -C "$REPO" rm -q -r skills/beta/scripts
+mkdir -p "$REPO/skills/beta/scripts"
+git -C "$REPO" rm -q skills/beta/SKILL.md
+mkdir -p "$REPO/skills/beta"
+run beta
+status "a skill emptied: exit 0" 0
+has_line "a skill emptied: counted" "  beta: 1 -> 0"
 
 run --frobnicate alpha
 status "an unknown option: exit 2" 2
@@ -543,14 +636,24 @@ fresh
 RUN_PATH="$FAKETAR:$FAKEBIN:$PATH"
 run alpha
 status "tar fails: exit 2" 2
-has "tar fails: said so" "could not take skills/alpha out of $SHORT"
+has "tar fails: said so" "could not take $SHORT out (git archive | tar)"
 cleaned "tar fails"
 RUN_PATH="$FAKEGIT:$FAKEBIN:$PATH"
 run alpha
 unset RUN_PATH
 status "git archive fails: exit 2" 2
 has "git archive fails: its message" "fake git: archive failed"
-has "git archive fails: said so" "could not take skills/alpha out of $SHORT"
+has "git archive fails: said so" "could not take $SHORT out (git archive | tar)"
+
+# A write that fails in a function (the findings of alpha cannot be written): 2, not the 1 of "findings
+# were added" that set -e alone would end with.
+fresh
+export FAKE_MKTEMP_BLOCK=now.1
+run alpha
+unset FAKE_MKTEMP_BLOCK
+status "a write that fails: exit 2" 2
+hasnt "a write that fails: no result" "no finding added"
+cleaned "a write that fails"
 
 # Clean-up on a signal ---------------------------------------------------------------------------------
 
@@ -589,6 +692,21 @@ LEFT=0
 if [ -e "$TMP_DIR" ]; then LEFT=1; rm -rf "$TMP_DIR"; fi
 status "closed pipe: exit 141" 141
 cleaned "closed pipe"
+
+# The same, but the parent ignores SIGPIPE (the script cannot trap it then): the write fails, and the
+# script ends with 2, not with the 1 of "findings were added".
+fresh
+: >"$SC_LOG"
+: >"$MKTEMP_LOG"
+rm -rf "$TMP_DIR"
+# shellcheck disable=SC2016  # expanded by the inner bash
+(cd "$REPO" && PATH="$FAKEBIN:$PATH" "$BASH" -c 'trap "" PIPE; sleep 0.5; exec "$0" "$@"' "$BASH" "$SCRIPT" alpha 2>"$W/pipe.err") | true
+RC="${PIPESTATUS[0]}"
+OUT="$(cat "$W/pipe.err")"
+LEFT=0
+if [ -e "$TMP_DIR" ]; then LEFT=1; rm -rf "$TMP_DIR"; fi
+status "closed pipe, SIGPIPE ignored: exit 2" 2
+cleaned "closed pipe, SIGPIPE ignored"
 
 # Bytes that are not UTF-8 ------------------------------------------------------------------------------
 
