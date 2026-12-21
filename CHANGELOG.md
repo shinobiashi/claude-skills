@@ -530,6 +530,15 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- テスト（`dependabot-batch`・`dev-env`・`wp-i18n`・`wporg-screenshots`）: 落としても気づかない判定と、守っているガードを外しても通る判定を直す（issue #53。PR #51 の R1-X2・R1-X4〜R1-X7。どれも PR #51 より前からある）。
+  `dependabot-batch` の `test-merge-sim.sh` は「outside a repository is an error」を `( … )` の中で判定していたので、数がサブシェルに残り、`ok` の行が 68 あるのに `passed: 67` と出て、落ちても exit 0 で終わった。親のシェルで判定し、merge-sim 自身のメッセージ（`merge-sim: not a git repository`。素の語句は git の `fatal: not a git repository` にも一致し、確認の行を消した変異が通った）も確かめる。
+  全 37 スイートを流して `ok` の行数と `passed:` の数を比べ、静的にも `( )`・`$( )`・パイプ・`&` の中の判定を探したが、同じ形はこの 1 件だけだった。
+  `test-inventory.sh` の「setup steps are not reported」は、フィクスチャの Set up job が success で、`ran` に入る（もともと表示されない）ので、`inventory.py` の `"Set up job"` の除外を外しても通った。除外は success 以外のときだけ効くので、Set up job・Complete job が skipped の作り物の job を足した（saai-inventory の失敗・取消の run では、どちらも success 以外の形を見ていない）。Complete job にも判定を足した。
+  `test-rules-diff.sh` の「the banner is not a test」「the total line is not a test」は、バナーと Total の行が base と head で同じで LOST・gained に出ないので、keep を `lambda line: True` にしても通った（phpunit は全件が通り、playwright は「counts them」だけが落ちた）。PHPUnit のスタブのバナーに版数（base 9.6.20・head 10.5.38）を、Playwright の Total に実際の件数を入れ、どちらの場面でも `tests listed` の件数を確かめる。
+  `wporg-screenshots` の `test-capture.sh` の `at()` は `grep -n … | head -1 | … || echo 0` で、一致の多い出力では `head` が先に閉じて pipefail でパイプライン全体が失敗し、行番号の後に `0` も出した（2 万行が一致する calls.log で 20 回中 20 回、`1` と `0` の 2 行）。`grep -m1` に here-string で渡し、その calls.log で 1 行の `1` を返すことを確かめる判定を足した。
+  `wp-i18n` の `test-po-remove-entry.sh` の `! mo_has` は、`.mo` が無い・壊れていても通った（キーの一覧が失敗して何も出さない）。「--mo rebuilds the named file only」は、`--mo` の先に空のファイルを書いても通っていた。`.mo` が読めてキーが無いことを見る `mo_lacks` に、10 か所を替えた。
+  `dev-env` の `test-ports.sh` の「assign: line count +1」は部分一致の `expect_has` で、14 行のはずの台帳が 114 行でも通った。完全一致の `expect_eq` で比べる。
+  `review-loop` の `mutate-batch.py` で、ガードを外す変異 8 件を旧版のテストに当てるとすべて NOT CAUGHT、新版ではすべて CAUGHT。`at()` には守るプロダクトのガードが無いので、テストの `at()` を旧版の形に戻す変異で、足した判定が落ちることを確かめた（新版は計 9 件 CAUGHT）。直した 6 本は bash 3.2・python 3.9 でも通る
 - `release-bump`: `release-bump.sh` の awk をすべて `LC_ALL=C` で動かす（issue #56。PR #55 の R1-X1）。
   macOS の awk は UTF-8 のロケール（`en_US.UTF-8`・`C.UTF-8`）で、UTF-8 として正しくないバイトのある文字列に正規表現の照合・`tolower`・正規表現を区切りにした `split`・`gsub` を使うと止まる（exit 2。`tolower` は `illegal byte sequence`、ほかは `towc: multibyte conversion failure`。`index`・`substr`・`NF`・`==` は止まらない）。
   `readme.txt` に Latin-1 のバイトが 1 つあると、旧版は次のように動いた（実測）。`prs` は最新の塊を読む awk が止まり（失敗は `|| true` で消える）、バイトのある行から後ろの `#N` を参照なし（ref=no）と読んだ（同じ行でバイトより前の `#N` も。バイトが `== Changelog ==` より前なら全部）。
