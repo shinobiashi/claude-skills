@@ -235,8 +235,9 @@ check_pr_number() {
 # The line that replaces the body again, quoted to be pasted as it is. gh
 # finds the PR's repository from the directory it runs in (or GH_REPO), and
 # the same number in another repository is another PR, so the line first goes
-# to the top of this work tree and keeps GH_REPO when it is set. The paths are
-# absolute, so it can be pasted from any directory.
+# to the top of this work tree (outside one, such as inside .git, to the
+# directory this ran in, where gh found the PR) and keeps GH_REPO when it is
+# set. The paths are absolute, so it can be pasted from any directory.
 body_rerun_line() {
 	local self file="$2" top prefix=""
 	self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -246,6 +247,8 @@ body_rerun_line() {
 	esac
 	if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ]; then
 		prefix="cd $(printf '%q' "$top") && "
+	else
+		prefix="cd $(printf '%q' "$PWD") && "
 	fi
 	if [ -n "${GH_REPO:-}" ]; then
 		prefix="${prefix}GH_REPO=$(printf '%q' "$GH_REPO") "

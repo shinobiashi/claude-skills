@@ -437,9 +437,17 @@ expect "... replaces the body" sent_as "$Q"
 expect "... runs gh in the work tree of the PR" [ "$(cat "$LOG.pwd" 2>/dev/null)" = "$TOP" ]
 expect "... and replies to no thread" calls_are "gh pr edit 3 --body-file $Q"
 
-# Outside a work tree gh needs GH_REPO: the line keeps it, and names a
-# relative body file by its absolute path.
-LINE_GR="$(printf '  GH_REPO=%q %q body %q %q' "o/r" "$SCRIPT_ABS" 3 "$Q")"
+# Inside .git there is no work tree to go to, but gh still finds the
+# repository there: the line goes back to that directory.
+LINE_GIT="$(printf '  cd %q && %q body %q %q' "$W/repo/.git" "$SCRIPT_ABS" 3 "$Q")"
+cd "$W/repo/.git" || exit 1
+FAKE_FAIL_EDIT=1 run publish 3 --summary "$W/sum.md" --body "$Q"
+cd "$W/repo" || exit 1
+expect "run inside .git, the line goes back to that directory" has_line "$LINE_GIT"
+
+# Outside any repository gh needs GH_REPO: the line keeps it, goes back to
+# where publish ran, and names a relative body file by its absolute path.
+LINE_GR="$(printf '  cd %q && GH_REPO=%q %q body %q %q' "$W" "o/r" "$SCRIPT_ABS" 3 "$Q")"
 cd "$W" || exit 1
 GH_REPO=o/r FAKE_FAIL_EDIT=1 run publish 3 --summary sum.md --body "it's a body.md" --allow-unpushed
 cd "$W/repo" || exit 1
