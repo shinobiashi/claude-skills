@@ -509,8 +509,10 @@ ln -s alpha "$REPO/skills/alias"
 printf '%s\n' 'skills/wip/' >"$REPO/.gitignore"
 put skills/wip/scripts/w.sh ": # FIND: $F_UNSET"
 mkdir -p "$REPO/skills/empty"
+# An empty directory whose name, as a wildcard to git, would match alpha.
+mkdir -p "$REPO/skills/alph*"
 if [ -d "$REPO/skills/Alpha" ]; then CASE_NAME=Alpha; else CASE_NAME=; fi
-run ${CASE_NAME:+"$CASE_NAME"} alias wip empty
+run ${CASE_NAME:+"$CASE_NAME"} alias wip empty 'alph*'
 status "names git finds nothing under: exit 2" 2
 if [ -n "$CASE_NAME" ]; then
 	has_line "names git finds nothing under: another case" "  'Alpha': no such directory in skills/ (names are case-sensitive)"
@@ -520,6 +522,7 @@ fi
 has_line "names git finds nothing under: a link" "  'alias': a symbolic link"
 has_line "names git finds nothing under: an ignored skill" "  'wip': git knows of no file under it, now or in $SHORT (ignored, or empty)"
 has_line "names git finds nothing under: an empty directory" "  'empty': git knows of no file under it, now or in $SHORT (ignored, or empty)"
+has_line "names git finds nothing under: a name with * taken as it is" "  'alph*': git knows of no file under it, now or in $SHORT (ignored, or empty)"
 called "names git finds nothing under: shellcheck not run" 0
 run alpha
 status "names git finds nothing under: the real name finds the finding" 1
