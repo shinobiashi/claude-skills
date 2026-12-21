@@ -241,8 +241,9 @@ git switch -c <ブランチ名>    # ブランチ命名規則に従う(既定: f
      `git commit` はインデックスの全体を記録するので、`git add <path>` でファイルを明示しても、先に stage した変更
      (`git rm` の削除、前に `git add` した別のファイル)は同じコミットに入る(2026-12-13、先に `git rm` した削除が、マイグレーションだけの
      はずの 1 つ目のコミットに入り、テストの通らない中間のコミットができた)。`git add -A` を避けるだけでは防げない。
-     出力を読んでからコミットする(`git add … && git commit` のように 1 回の呼び出しでつながない)。コミットの後、push の前にも
-     `git show --stat --format= HEAD` で記録されたものを見る(`git commit -- <path>` は作業ツリーの版を記録するので、index の stat と違うことがある)
+     出力を読んでからコミットする(`git add … && git commit` のように 1 回の呼び出しでつながない)。コミットが成功したら、push の前にも
+     `git show --stat --format= HEAD` で記録されたものを見る(失敗したときの `git show` は前のコミットを出す。`git commit -- <path>` は
+     作業ツリーの版を記録するので、index の stat と違うことがある)
    - 入れたくない stage 済みの変更は `git restore --staged <path>` で外す(`git rm` の削除は、stage されていない削除に戻る)。
      後のコミットに回す削除は、`git rm` でなく `rm` で消しておき、そのコミットで `git add <path>` する
    - stage した変更を残したまま一部だけをコミットするなら `git commit -- <path>...`(渡したパスだけを記録し、ほかの stage した変更は
@@ -517,15 +518,16 @@ git diff --cached --stat    # 入れるつもりのファイルだけが載っ�
 ```
 
 ```bash
-git commit -m "fix: <summary>" -m "<問題のシナリオ 2〜3 行。対応した指摘 ID: G1-2, G1-3>" ...
-git show --stat --format= HEAD    # 記録されたファイル
+git commit -m "fix: <summary>" -m "<問題のシナリオ 2〜3 行。対応した指摘 ID: G1-2, G1-3>" ... &&
+  git show --stat --format= HEAD    # 記録されたファイル
 ```
 
 ```bash
 git push origin <ブランチ>
 ```
 
-3 つのブロックは別々の呼び出しで実行し、出力を読んでから次へ進む(`&&` でつながない)。
+3 つのブロックは別々の呼び出しで実行し、出力を読んでから次へ進む(ブロックどうしを `&&` でつながない)。2 つ目のブロックの中の `&&` は、
+コミットが失敗したときに `git show` が前の HEAD を出して、確かめたように見えるのを防ぐため。
 コミットの前のインデックスの確かめ方と、一部だけをコミットする方法は Step 2-4 のとおり(記録用 `docs:` コミット・Step 8 のコミットも同じ)。
 論理的に独立した修正はコミットを分ける。push 後に `G<n>.md`(下記フォーマット)と状態ファイルを
 更新し、`docs: record dev-cycle gate round <n>` として commit・push する。記録をリポジトリに置かない場合は、
