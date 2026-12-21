@@ -14,6 +14,21 @@ bad()  { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 check() { # name, condition-as-exit-status
 	if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi
 }
+# Newer checks take a command (expect NAME CMD...), not `[ ... ]; check $?`,
+# which shellcheck flags as SC2319.
+expect()   { local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
+has()      { LC_ALL=C grep -q -- "$1" <<<"$OUT"; }
+hasnt()    { ! LC_ALL=C grep -q -- "$1" <<<"$OUT"; }
+has_line() { LC_ALL=C grep -qxF -- "$1" <<<"$OUT"; }
+rc_is()    { [ "$RC" -eq "$1" ]; }
+rc_not()   { [ "$RC" -ne "$1" ]; }
+no_posts() { [ -z "$(calls)" ]; }
+no_views() { [ ! -s "$LOG.view" ]; }
+no_head_lookup() { [ ! -e "$LOG.prview" ]; }
+calls_are() { [ "$(calls)" = "$1" ]; }
+views_are() { [ "$(cat "$LOG.view" 2>/dev/null)" = "$1" ]; }
+# The body GitHub was sent is byte for byte the file.
+sent_as() { cmp -s -- "$1" "$LOG.body"; }
 
 # ---- fixtures: bare remote + clone on a feature branch
 git init -q --bare "$W/remote.git"
@@ -39,6 +54,32 @@ exit 0
 EOF
 cat > "$W/bin/gh" <<'EOF'
 #!/usr/bin/env bash
+if [ "$1 $2" = "pr edit" ]; then
+  # Only the shape gate-round.sh sends: pr edit <N> --body-file <FILE>.
+  if [ "$#" -ne 5 ] || [ "$4" != "--body-file" ]; then echo "unexpected gh call: $*" >&2; exit 99; fi
+  echo "gh $*" >> "$FAKE_LOG"
+  [ -z "${FAKE_FAIL_EDIT:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+  # What GitHub keeps: the file as sent (trailing newline included), unless
+  # FAKE_BODY_SED changes it or FAKE_BODY_STRIP drops the trailing newlines.
+  if [ -n "${FAKE_BODY_SED:-}" ]; then
+    LC_ALL=C sed "$FAKE_BODY_SED" "$5" > "$FAKE_LOG.body" || exit 1
+  elif [ -n "${FAKE_BODY_STRIP:-}" ]; then
+    printf '%s' "$(cat "$5")" > "$FAKE_LOG.body" || exit 1
+  else
+    cat "$5" > "$FAKE_LOG.body" || exit 1
+  fi
+  echo "https://github.com/o/r/pull/$3"
+  exit 0
+fi
+if [ "$1 $2" = "pr view" ] && [ "${4:-}" = "--json" ] && [ "${5:-}" = "body" ]; then
+  # The read-back has its own log, so the exact-order checks on $FAKE_LOG stay as they were.
+  echo "gh $*" >> "$FAKE_LOG.view"
+  if [ "$#" -ne 7 ] || [ "$6 $7" != "--jq .body" ]; then echo "unexpected gh call: $*" >&2; exit 99; fi
+  [ -z "${FAKE_FAIL_VIEW_BODY:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+  # --jq prints the string and then one more newline.
+  cat "$FAKE_LOG.body" 2>/dev/null; echo
+  exit 0
+fi
 if [ "$1 $2" = "pr view" ]; then
   # FAKE_PR_HEAD_LAG: that many `pr view` calls still answer the old head (GitHub catching up).
   n=$(( $(cat "$FAKE_LOG.prview" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.prview"
@@ -74,7 +115,7 @@ printf 'reply two\n' > "$W/r2.md"
 printf 'summary\n' > "$W/sum.md"
 : > "$W/empty.md"
 
-run() { : > "$LOG"; rm -f "$LOG.sleep" "$LOG.prview"; OUT="$("$SCRIPT" "$@" 2>&1)"; RC=$?; }
+run() { : > "$LOG"; rm -f "$LOG.sleep" "$LOG.prview" "$LOG.body" "$LOG.view"; OUT="$("$SCRIPT" "$@" 2>&1)"; RC=$?; }
 sleeps() { cat "$LOG.sleep" 2>/dev/null; }
 calls() { cat "$LOG" 2>/dev/null; }
 
@@ -206,13 +247,178 @@ grep -q "already posted: done:PRRT_a" <<<"$OUT"; check "names what was already p
 grep -q "gh pr comment" <<<"$(calls)" && bad "summary must not be posted after a failure" || ok "summary not posted after a failure"
 
 FAKE_FAIL_COMMENT=1 run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md"
-[ "$RC" -ne 0 ]; check "summary comment failure exits non-zero" $?
+expect "summary comment failure exits non-zero" rc_not 0
 grep -q "post the summary by hand" <<<"$OUT"; check "tells how to post the summary by hand" $?
 
 echo "== dry-run"
 run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md" --since 2026-09-20T00:00:00Z --dry-run
-[ "$RC" -eq 0 ] && [ -z "$(calls)" ]; check "dry-run posts nothing" $?
+if rc_is 0 && no_posts; then ok "dry-run posts nothing"; else bad "dry-run posts nothing"; fi
 grep -q "^+ .*done 3 PRRT_a" <<<"$OUT" && grep -q "^+ gh pr comment 3" <<<"$OUT"; check "dry-run prints the planned commands" $?
+
+SCRIPT_ABS="$(cd "$(dirname "$SCRIPT")" && pwd)/$(basename "$SCRIPT")"
+B="$W/body.md"
+printf 'line one\nline two\nline three\n' > "$B"
+Q="$W/it's a body.md"
+cp "$B" "$Q"
+printf 'line one\nline two' > "$W/body-no-eol.md"
+printf 'line one\nline two\n\n\n' > "$W/body-eols.md"
+printf '\n  \n\t\n' > "$W/body-blank.md"
+
+echo "== body: replace the PR body and read it back"
+run body 3 "$B"
+expect "body succeeds" rc_is 0
+expect "body sends the file as it is" sent_as "$B"
+expect "body sends with gh pr edit --body-file" calls_are "gh pr edit 3 --body-file $B"
+expect "body reads the body back once" views_are "gh pr view 3 --json body --jq .body"
+expect "body says it read back the same" has "read back, it is the same"
+
+run body 3 "$Q"
+expect "a path with a quote and a space is sent as it is" sent_as "$Q"
+expect "... and reads back the same" rc_is 0
+
+FAKE_BODY_STRIP=1 run body 3 "$B"
+expect "GitHub dropping the trailing newline still matches" rc_is 0
+
+run body 3 "$W/body-no-eol.md"
+expect "a file without a final newline matches (--jq adds one)" rc_is 0
+
+run body 3 "$W/body-eols.md"
+expect "a file with several trailing newlines matches" rc_is 0
+
+echo "== body: a body that reads back different"
+FAKE_BODY_SED='s/^line two$/line 2/' run body 3 "$B"
+expect "a changed line fails" rc_is 1
+expect "says the body reads back different" has "reads back different from $B"
+expect "shows the line as in the file" has_line "-line two"
+expect "shows the line as on GitHub" has_line "+line 2"
+expect "does not claim it is the same" hasnt "it is the same"
+
+FAKE_BODY_SED='s/^line three$/line three /' run body 3 "$B"
+expect "only newlines are ignored: a trailing space fails" rc_is 1
+
+FAKE_BODY_SED='1d' run body 3 "$B"
+expect "a missing first line fails" rc_is 1
+
+echo "== body: gh fails"
+FAKE_FAIL_EDIT=1 run body 3 "$B"
+expect "a failed send exits 1" rc_is 1
+expect "says it could not replace the body" has "could not replace the body of PR #3"
+expect "does not read back after a failed send" no_views
+
+FAKE_FAIL_VIEW_BODY=1 run body 3 "$B"
+expect "a failed read-back exits 1" rc_is 1
+expect "says it was sent but not read back" has "sent the body of PR #3, but could not read it back"
+
+echo "== body: dry-run and validation (nothing may be sent)"
+run body 3 "$B" --dry-run
+expect "body --dry-run succeeds" rc_is 0
+expect "body --dry-run sends nothing" no_posts
+expect "body --dry-run reads nothing back" no_views
+expect "body --dry-run prints the planned command" has "^+ gh pr edit 3 --body-file"
+
+run body 3 "$W/nope.md"
+expect "a missing body file is rejected" rc_not 0
+expect "... before anything is sent" no_posts
+expect "... and names the file" has "body file not found: $W/nope.md"
+
+run body 3 "$W/empty.md"
+expect "an empty body file is rejected" rc_not 0
+expect "... before anything is sent (empty)" no_posts
+expect "... and says it is empty" has "body file is empty: $W/empty.md"
+
+run body 3 "$W/body-blank.md"
+expect "a body file of blank lines is rejected" rc_not 0
+expect "... before anything is sent (blank)" no_posts
+expect "... and says why" has "only blank lines"
+
+run body abc "$B"
+expect "body: a non-numeric PR is rejected" rc_not 0
+expect "... before anything is sent (PR)" no_posts
+expect "... and says the PR must be a number" has "PR must be a number, got: abc"
+
+run body 3
+expect "body without a file is rejected" rc_not 0
+expect "... and says a file is needed" has "body needs a file"
+
+run body 3 "$B" "$B"
+expect "body with two files is rejected" rc_not 0
+expect "... before anything is sent (two files)" no_posts
+expect "... and says it takes one file" has "body takes one file"
+
+FAKE_PR_HEAD="0000000000000000000000000000000000000000" run body 3 "$B"
+expect "body does not need the local HEAD to be the PR head" rc_is 0
+expect "... and does not look the PR head up" no_head_lookup
+
+echo "== publish --body"
+run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md" --hold "PRRT_b=$W/r2.md" --body "$B" --since 2026-09-20T00:00:00Z
+expect "publish --body succeeds" rc_is 0
+EXPECT="gate-threads done 3 PRRT_a $W/r1.md
+gate-threads reply 3 PRRT_b $W/r2.md
+gh pr comment 3 --body-file $W/sum.md
+gh pr edit 3 --body-file $B
+gate-threads status 3 2026-09-20T00:00:00Z"
+expect "order: done -> reply(hold) -> summary -> body -> status" calls_are "$EXPECT"
+calls_are "$EXPECT" || { echo "--- got:"; calls; echo "--- expected:"; echo "$EXPECT"; }
+expect "publish --body sends the file as it is" sent_as "$B"
+expect "publish --body reads the body back" views_are "gh pr view 3 --json body --jq .body"
+
+run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md" --body "$W/nope.md"
+expect "publish: a missing body file is rejected" rc_not 0
+expect "... before any reply or comment" no_posts
+expect "... and names the body file" has "body file not found: $W/nope.md"
+
+run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md" --body "$W/body-blank.md"
+expect "publish: a body file of blank lines is rejected" rc_not 0
+expect "... before any reply or comment (blank)" no_posts
+expect "... and says why (publish)" has "only blank lines"
+
+run publish 3 --summary "$W/sum.md" --body
+expect "publish: --body without a file is rejected" rc_not 0
+expect "... before any comment (no file)" no_posts
+expect "... and says --body needs a file" has "\-\-body needs a file"
+
+run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md" --body "$B" --dry-run
+expect "publish --body --dry-run sends nothing" no_posts
+expect "publish --body --dry-run prints the body command" has "^+ gh pr edit 3 --body-file"
+
+echo "== publish --body: the body fails after the round is posted"
+LINE="$(printf '  %q body %q %q' "$SCRIPT_ABS" 3 "$Q")"
+FAKE_FAIL_EDIT=1 run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md" --body "$Q"
+expect "a failed body exits 1" rc_is 1
+expect "names what was already posted" has "already posted: done:PRRT_a summary"
+expect "says not to rerun publish" has "do not rerun publish"
+expect "prints the line that replaces the body alone" has_line "$LINE"
+rm -f "$LOG.body"
+: > "$LOG"
+bash -c "$LINE" > /dev/null 2>&1
+expect "that line, pasted as it is, replaces the body" sent_as "$Q"
+expect "... and replies to no thread" calls_are "gh pr edit 3 --body-file $Q"
+
+# A relative path: the line names the file by its absolute path, so it works
+# from another directory (each Bash tool call may start somewhere else).
+cd "$W" || exit 1
+FAKE_FAIL_EDIT=1 run publish 3 --summary sum.md --body "it's a body.md" --allow-unpushed
+cd "$W/repo" || exit 1
+expect "a relative body path is printed absolute in that line" has_line "$LINE"
+rm -f "$LOG.body"
+bash -c "$LINE" > /dev/null 2>&1
+expect "... which works from another directory" sent_as "$Q"
+
+FAKE_BODY_SED='s/^line two$/line 2/' run publish 3 --summary "$W/sum.md" --body "$B"
+expect "a body that reads back different fails publish" rc_is 1
+expect "... names the summary as already posted" has "already posted: summary"
+expect "... and shows the line that differs" has_line "+line 2"
+
+FAKE_FAIL_COMMENT=1 run publish 3 --summary "$W/sum.md" --body "$Q"
+expect "a failed summary exits 1 (with --body)" rc_is 1
+expect "... and nothing is read back" no_views
+expect "... nor is the edit tried" calls_are "gh pr comment 3 --body-file $W/sum.md"
+expect "... says the body is not replaced yet" has "the PR body is not replaced yet"
+expect "... and prints the line that replaces it" has_line "$LINE"
+
+run help
+expect "help lists the body command" has "gate-round.sh body <PR> <FILE>"
+expect "help lists publish --body" has "\[--body <FILE>\]"
 
 echo
 echo "passed=$PASS failed=$FAIL"
