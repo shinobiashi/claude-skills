@@ -28,6 +28,7 @@
 - ブラウザーで動くもの（録音用ページ、`javascript_tool` に貼るスニペット）は、Playwright（`~/Dev/Japanized-for-WooCommerce/node_modules/playwright`）の Chromium で動かす。マイクは `--use-fake-device-for-media-stream`、管理画面は `~/Studio/*/wp-content/plugins/woocommerce/` の実際のテンプレートのマークアップで作り、REST は `page.route` の偽物にする。スクリプトは scratchpad に置く（PR #16・#18）。偽の REST は、応答の形を WordPress のソースで確かめて合わせる（`_links` の関係は `wp:` の CURIE に縮み、`_fields` で頼んだときだけ出る）。PR #41 の R1-5 は、偽物が完全な URI を返していたのでテストが通り、実際のサイトでは全投稿を飛ばす版が 1 ラウンド残った。外のサイトの画面を読むスニペットは、フィクスチャーの文言を実際の画面から写し、対応する UI の言語ごとに 1 度、本物のページで動かす（PR #64: psi-measure の作り物の英語の画面には、秒まである `Report from …` の行が無かった。テストは通っていたが、実際の英語の画面では計測日時を分までしか読めていなかった）
 - 別のリポジトリの道具を相手にするスクリプト（`mutate-commit-check.sh` と wcpdf-jp-v2 の `bin/build-zip.sh` など）は、偽物のテストに加えて、`git clone --local` で scratchpad に作ったクローンで本物に 1 度当てる（元のリポジトリには触れない）。PR #43 では SKILL.md の例の正規表現が build-zip の `FAIL  ` に合わないまま R1 まで残り、読んで直した後も本物では最後まで走らせていなかった
 - しきい値や形で判定する処理（narration-recorder の声の切り出しなど）を直すときは、先に実際の入力を測る（PR #69: 「キーの音」と呼んでいたものは録音の始まりの直流のずれで、テストの代役の音も実物と違っていた）。直すたびに、旧版と新版を格子・乱数で作った場面に当て、「新版だけが壊す」場面が 0 件であることを確かめる（足したテストの場面だけでは、最後の修正が持ち込んだ不具合を捕まえなかった）
+- SKILL.md に git などの外の道具の挙動を書くときは、使い捨てのリポジトリで書いたとおりに流す。通る場面だけでなく、merge の途中・衝突中・ディレクトリや glob の pathspec・改名のような境界も当てる（PR #80: 最初の版が merge の途中に勧めた `git restore --staged` は、merge で入る変更をコミットから黙って落とした。ディレクトリを渡した `git commit --` は、その下の未追跡のファイルを exit 0 で落とした。どちらも通る場面だけを流した版では見えなかった）
 
 ## PR とレビュー
 - コミットは `<type>(<skill>): ...`（例: `fix(dev-cycle): ...`）。変更は `CHANGELOG.md` の `[Unreleased]` に、新しいスキルは `README.md` の一覧にも足す
