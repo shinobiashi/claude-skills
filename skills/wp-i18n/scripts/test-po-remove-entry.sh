@@ -42,6 +42,8 @@ for k in sorted(str(k) for k in t._catalog):
 EOF
 }
 mo_has() { grep -qxF -- "$2" <<<"$(mo_keys "$1")"; }
+# The .mo reads as one and lacks the key. `! mo_has` also passed for a .mo that is gone or broken.
+mo_lacks() { local keys; keys="$(mo_keys "$1")" || return 1; ! grep -qxF -- "$2" <<<"$keys"; }
 
 # ---- fixtures ------------------------------------------------------------
 fixtures() {
@@ -269,7 +271,7 @@ check ".pot: the entry is gone" $(! grep -qF 'msgid "Gamma %s"' lang/dom.pot; ec
 check ".po: the entry is gone" $(! grep -qF 'msgid "Gamma %s"' lang/dom-ja.po; echo $?)
 check ".pot: only the entry and one blank line were deleted" $(only_deleted dom.pot && [ "$(diff "$W/old/dom.pot" lang/dom.pot | grep -c '^< ')" -eq 5 ]; echo $?)
 check ".po: only the entry and one blank line were deleted" $(only_deleted dom-ja.po && [ "$(diff "$W/old/dom-ja.po" lang/dom-ja.po | grep -c '^< ')" -eq 5 ]; echo $?)
-check ".mo: the string is gone, the others stay" $(! mo_has lang/dom-ja.mo 'Gamma %s' && mo_has lang/dom-ja.mo 'Alpha' && mo_has lang/dom-ja.mo 'noun|Post'; echo $?)
+check ".mo: the string is gone, the others stay" $(mo_lacks lang/dom-ja.mo 'Gamma %s' && mo_has lang/dom-ja.mo 'Alpha' && mo_has lang/dom-ja.mo 'noun|Post'; echo $?)
 check "reports the .mo differs by exactly the removed entries" $(has 'differs from the old one by exactly the removed entries' && ! has 'not in the old .mo'; echo $?)
 check "shows the removed lines" $(has '     | msgstr "ガンマ %s"'; echo $?)
 check "blank lines stay single" $(single_blanks lang/dom.pot lang/dom-ja.po; echo $?)
@@ -287,7 +289,7 @@ check ".po: the wrapped entry is gone, whole" $(! grep -qF 'Delta is a long' lan
 check ".pot: ends with the entry before, no blank line" $([ "$(tail -1 lang/dom.pot)" = 'msgstr ""' ] && [ "$(tail -2 lang/dom.pot | head -1)" = 'msgid "Script string"' ]; echo $?)
 check ".po: the obsolete entries stay, one blank line before them" $([ "$(tail -3 lang/dom-ja.po | head -1)" = '' ] && [ "$(tail -2 lang/dom-ja.po | head -1)" = '#~ msgid "Ancient"' ] && [ "$(tail -4 lang/dom-ja.po | head -1)" = 'msgstr "スクリプト"' ]; echo $?)
 check "blank lines stay single" $(single_blanks lang/dom.pot lang/dom-ja.po; echo $?)
-check ".mo lost both" $(! mo_has lang/dom-ja.mo 'Last' && ! mo_has lang/dom-ja.mo "$DELTA" && mo_has lang/dom-ja.mo 'Script string'; echo $?)
+check ".mo lost both" $(mo_lacks lang/dom-ja.mo 'Last' && mo_lacks lang/dom-ja.mo "$DELTA" && mo_has lang/dom-ja.mo 'Script string'; echo $?)
 fixtures
 keep
 run --msgid 'Last' "${POT[@]}"
@@ -349,7 +351,7 @@ check "--context noun: exit 0" $([ "$RC" -eq 0 ]; echo $?)
 check "the verb call is noted as another context" $(has 'calls _x() without the context "noun"'; echo $?)
 check "a __() call with the same text is noted as another entry" $(has 'inc/class-a.php:7 calls __() without a context'; echo $?)
 check ".po: only the noun entry is gone" $(! grep -qx 'msgctxt "noun"' lang/dom-ja.po && grep -qx 'msgctxt "verb"' lang/dom-ja.po; echo $?)
-check ".mo: noun gone, verb kept" $(! mo_has lang/dom-ja.mo 'noun|Post' && mo_has lang/dom-ja.mo 'verb|Post'; echo $?)
+check ".mo: noun gone, verb kept" $(mo_lacks lang/dom-ja.mo 'noun|Post' && mo_has lang/dom-ja.mo 'verb|Post'; echo $?)
 fixtures
 printf '\n#: inc/class-a.php:20\nmsgid "Post"\nmsgstr ""\n' >> lang/dom.pot
 printf '\n#: inc/class-a.php:20\nmsgid "Post"\nmsgstr "投稿（文脈なし）"\n' > "$W/post.po"
@@ -357,7 +359,7 @@ sed '/^#~ msgid "Ancient"/,$d' lang/dom-ja.po > "$W/ja.po" && cat "$W/post.po" >
 msgfmt -o lang/dom-ja.mo lang/dom-ja.po
 run --msgid 'Post' "${POT[@]}" "${PO[@]}"
 check "no context, while _x() uses the same text: exit 0, noted as another entry" $([ "$RC" -eq 0 ] && has 'calls _x() with a context: another entry, not this one'; echo $?)
-check "the context entries stay" $(grep -qx 'msgctxt "verb"' lang/dom-ja.po && grep -qx 'msgctxt "noun"' lang/dom-ja.po && ! mo_has lang/dom-ja.mo 'Post' && mo_has lang/dom-ja.mo 'verb|Post'; echo $?)
+check "the context entries stay" $(grep -qx 'msgctxt "verb"' lang/dom-ja.po && grep -qx 'msgctxt "noun"' lang/dom-ja.po && mo_lacks lang/dom-ja.mo 'Post' && mo_has lang/dom-ja.mo 'verb|Post'; echo $?)
 
 # ---- 6. plural, fuzzy, untranslated -------------------------------------------
 echo "6. a plural, a fuzzy and an untranslated entry"
@@ -381,7 +383,7 @@ check "exit 1" $([ "$RC" -eq 1 ]; echo $?)
 check "names the other changed entry" $(has 'changed: Alpha'; echo $?)
 check "nothing written (.pot and .po too)" $([ "$(sums)" = "$S" ]; echo $?)
 run --msgid 'Gamma %s' "${POT[@]}" "${PO[@]}" --accept-mo-drift
-check "--accept-mo-drift: exit 0 and lists the drift" $([ "$RC" -eq 0 ] && has 'also changes 1 other entries' && ! mo_has lang/dom-ja.mo 'Gamma %s'; echo $?)
+check "--accept-mo-drift: exit 0 and lists the drift" $([ "$RC" -eq 0 ] && has 'also changes 1 other entries' && mo_lacks lang/dom-ja.mo 'Gamma %s'; echo $?)
 
 # ---- 8. not found ------------------------------------------------------------------
 echo "8. a msgid no file has"
@@ -401,10 +403,10 @@ run --msgid 'Gamma %s' "${POT[@]}" "${PO[@]}"
 S_POT="$(cksum < lang/dom.pot)"
 run --msgid 'Gamma %s' "${POT[@]}" --po lang/dom-de_DE.po
 check "the .pot no longer has it: left alone, exit 0" $([ "$RC" -eq 0 ] && has 'has no entry "Gamma %s"; left alone' && [ "$(cksum < lang/dom.pot)" = "$S_POT" ]; echo $?)
-check "the de .po and .mo lost it" $(! grep -qF 'Gamma' lang/dom-de_DE.po && ! mo_has lang/dom-de_DE.mo 'Gamma %s' && mo_has lang/dom-de_DE.mo 'Alpha'; echo $?)
+check "the de .po and .mo lost it" $(! grep -qF 'Gamma' lang/dom-de_DE.po && mo_lacks lang/dom-de_DE.mo 'Gamma %s' && mo_has lang/dom-de_DE.mo 'Alpha'; echo $?)
 fixtures
 run --msgid 'Last' "${POT[@]}" "${PO[@]}" --po lang/dom-de_DE.po --allow-used
-check "two --po: both .mo rebuilt" $([ "$RC" -eq 0 ] && [ "$(grep -c '^mo:  rebuilt' <<< "$OUT")" -eq 2 ] && ! mo_has lang/dom-ja.mo 'Last' && ! mo_has lang/dom-de_DE.mo 'Last'; echo $?)
+check "two --po: both .mo rebuilt" $([ "$RC" -eq 0 ] && [ "$(grep -c '^mo:  rebuilt' <<< "$OUT")" -eq 2 ] && mo_lacks lang/dom-ja.mo 'Last' && mo_lacks lang/dom-de_DE.mo 'Last'; echo $?)
 check "the de .po ends with the entry before" $([ "$(tail -1 lang/dom-de_DE.po)" = 'msgstr "Gamma %s (de)"' ]; echo $?)
 
 # ---- 10. a block holding two entries ---------------------------------------------
@@ -454,7 +456,7 @@ fixtures
 mkdir -p lang/compiled && cp lang/dom-ja.mo lang/compiled/dom-ja.mo
 S_MO="$(cksum < lang/dom-ja.mo)"
 run --msgid 'Gamma %s' "${PO[@]}" --mo lang/compiled/dom-ja.mo
-check "--mo rebuilds the named file only" $([ "$RC" -eq 0 ] && ! mo_has lang/compiled/dom-ja.mo 'Gamma %s' && [ "$(cksum < lang/dom-ja.mo)" = "$S_MO" ]; echo $?)
+check "--mo rebuilds the named file only" $([ "$RC" -eq 0 ] && mo_lacks lang/compiled/dom-ja.mo 'Gamma %s' && [ "$(cksum < lang/dom-ja.mo)" = "$S_MO" ]; echo $?)
 fixtures
 rm lang/dom-ja.mo
 run --msgid 'Gamma %s' "${PO[@]}"
