@@ -271,7 +271,8 @@ mkdir "$W/not-git"
 cd "$W/not-git" || exit 2
 run --base main a=b
 status "outside a repository is an error" 2
-has "says it is not a repository" "not a git repository"
+# With its prefix: git's own "fatal: not a git repository" would match the bare words.
+has "says it is not a repository" "merge-sim: not a git repository"
 cd "$REPO" || exit 2
 
 echo
