@@ -4,6 +4,9 @@
 set -uo pipefail
 
 SCRIPT="${1:-$(cd "$(dirname "$0")" && pwd)/gate-round.sh}"
+# gate-round.sh passes GH_REPO on in the line it prints; one from the caller's
+# environment would change those lines.
+unset GH_REPO
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
 PASS=0
@@ -25,6 +28,7 @@ rc_not()   { [ "$RC" -ne "$1" ]; }
 no_posts() { [ -z "$(calls)" ]; }
 no_views() { [ ! -s "$LOG.view" ]; }
 no_head_lookup() { [ ! -e "$LOG.prview" ]; }
+no_edit()  { ! LC_ALL=C grep -q '^gh pr edit' <<<"$(calls)"; }
 calls_are() { [ "$(calls)" = "$1" ]; }
 views_are() { [ "$(cat "$LOG.view" 2>/dev/null)" = "$1" ]; }
 # The body GitHub was sent is byte for byte the file.
@@ -58,6 +62,9 @@ if [ "$1 $2" = "pr edit" ]; then
   # Only the shape gate-round.sh sends: pr edit <N> --body-file <FILE>.
   if [ "$#" -ne 5 ] || [ "$4" != "--body-file" ]; then echo "unexpected gh call: $*" >&2; exit 99; fi
   echo "gh $*" >> "$FAKE_LOG"
+  # Where it ran and which GH_REPO it saw: gh picks the repository from them.
+  pwd > "$FAKE_LOG.pwd"
+  printf '%s\n' "${GH_REPO:-}" > "$FAKE_LOG.ghrepo"
   [ -z "${FAKE_FAIL_EDIT:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
   # What GitHub keeps: the file as sent (trailing newline included), unless
   # FAKE_BODY_SED changes it or FAKE_BODY_STRIP drops the trailing newlines.
@@ -115,7 +122,7 @@ printf 'reply two\n' > "$W/r2.md"
 printf 'summary\n' > "$W/sum.md"
 : > "$W/empty.md"
 
-run() { : > "$LOG"; rm -f "$LOG.sleep" "$LOG.prview" "$LOG.body" "$LOG.view"; OUT="$("$SCRIPT" "$@" 2>&1)"; RC=$?; }
+run() { : > "$LOG"; rm -f "$LOG.sleep" "$LOG.prview" "$LOG.body" "$LOG.view" "$LOG.pwd" "$LOG.ghrepo"; OUT="$("$SCRIPT" "$@" 2>&1)"; RC=$?; }
 sleeps() { cat "$LOG.sleep" 2>/dev/null; }
 calls() { cat "$LOG" 2>/dev/null; }
 
@@ -263,6 +270,11 @@ cp "$B" "$Q"
 printf 'line one\nline two' > "$W/body-no-eol.md"
 printf 'line one\nline two\n\n\n' > "$W/body-eols.md"
 printf '\n  \n\t\n' > "$W/body-blank.md"
+printf 'line one\n\nline two\n' > "$W/body-gap.md"
+printf '\nline one\nline two\n' > "$W/body-lead.md"
+printf 'line one\r\nline two\r\n' > "$W/body-crlf.md"
+printf '\377\376\n' > "$W/body-bytes.md"
+CR="$(printf '\r')"
 
 echo "== body: replace the PR body and read it back"
 run body 3 "$B"
@@ -298,6 +310,24 @@ expect "only newlines are ignored: a trailing space fails" rc_is 1
 
 FAKE_BODY_SED='1d' run body 3 "$B"
 expect "a missing first line fails" rc_is 1
+
+# Only trailing newlines are ignored: blank lines elsewhere and CRs count.
+run body 3 "$W/body-gap.md"
+expect "a blank line in the middle reads back the same" rc_is 0
+FAKE_BODY_SED='/^$/d' run body 3 "$W/body-gap.md"
+expect "a blank line lost in the middle fails" rc_is 1
+FAKE_BODY_SED='1d' run body 3 "$W/body-lead.md"
+expect "a leading blank line lost fails" rc_is 1
+run body 3 "$W/body-crlf.md"
+expect "a CRLF body read back as sent matches" rc_is 0
+FAKE_BODY_SED="s/$CR\$//" run body 3 "$W/body-crlf.md"
+expect "a CRLF body whose CRs are lost fails" rc_is 1
+
+# The blank-line check reads the user's file: in a UTF-8 locale, grep finds no
+# text in bytes that are not UTF-8 (CLAUDE.md: LC_ALL=C on each grep).
+LC_ALL=en_US.UTF-8 run body 3 "$W/body-bytes.md"
+expect "a body of non-UTF-8 bytes is sent in a UTF-8 locale" rc_is 0
+expect "... as it is" sent_as "$W/body-bytes.md"
 
 echo "== body: gh fails"
 FAKE_FAIL_EDIT=1 run body 3 "$B"
@@ -372,6 +402,11 @@ expect "publish: a body file of blank lines is rejected" rc_not 0
 expect "... before any reply or comment (blank)" no_posts
 expect "... and says why (publish)" has "only blank lines"
 
+run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md" --body ""
+expect "publish: an empty --body is rejected, not taken for no --body" rc_not 0
+expect "... before any reply or comment (empty --body)" no_posts
+expect "... and says the path is empty" has "got an empty path"
+
 run publish 3 --summary "$W/sum.md" --body
 expect "publish: --body without a file is rejected" rc_not 0
 expect "... before any comment (no file)" no_posts
@@ -382,32 +417,49 @@ expect "publish --body --dry-run sends nothing" no_posts
 expect "publish --body --dry-run prints the body command" has "^+ gh pr edit 3 --body-file"
 
 echo "== publish --body: the body fails after the round is posted"
-LINE="$(printf '  %q body %q %q' "$SCRIPT_ABS" 3 "$Q")"
+# gh finds the PR's repository from the directory it runs in, so the line
+# goes to the top of the work tree first.
+TOP="$(git rev-parse --show-toplevel)"
+LINE="$(printf '  cd %q && %q body %q %q' "$TOP" "$SCRIPT_ABS" 3 "$Q")"
 FAKE_FAIL_EDIT=1 run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md" --body "$Q"
 expect "a failed body exits 1" rc_is 1
 expect "names what was already posted" has "already posted: done:PRRT_a summary"
 expect "says not to rerun publish" has "do not rerun publish"
-expect "prints the line that replaces the body alone" has_line "$LINE"
-rm -f "$LOG.body"
+expect "prints the line that replaces the body alone (cd to the work tree first)" has_line "$LINE"
+rm -f "$LOG.body" "$LOG.pwd"
 : > "$LOG"
+cd "$W" || exit 1
 bash -c "$LINE" > /dev/null 2>&1
-expect "that line, pasted as it is, replaces the body" sent_as "$Q"
+LRC=$?
+cd "$W/repo" || exit 1
+expect "that line, pasted in another directory, succeeds" [ "$LRC" -eq 0 ]
+expect "... replaces the body" sent_as "$Q"
+expect "... runs gh in the work tree of the PR" [ "$(cat "$LOG.pwd" 2>/dev/null)" = "$TOP" ]
 expect "... and replies to no thread" calls_are "gh pr edit 3 --body-file $Q"
 
-# A relative path: the line names the file by its absolute path, so it works
-# from another directory (each Bash tool call may start somewhere else).
+# Outside a work tree gh needs GH_REPO: the line keeps it, and names a
+# relative body file by its absolute path.
+LINE_GR="$(printf '  GH_REPO=%q %q body %q %q' "o/r" "$SCRIPT_ABS" 3 "$Q")"
 cd "$W" || exit 1
-FAKE_FAIL_EDIT=1 run publish 3 --summary sum.md --body "it's a body.md" --allow-unpushed
+GH_REPO=o/r FAKE_FAIL_EDIT=1 run publish 3 --summary sum.md --body "it's a body.md" --allow-unpushed
 cd "$W/repo" || exit 1
-expect "a relative body path is printed absolute in that line" has_line "$LINE"
-rm -f "$LOG.body"
-bash -c "$LINE" > /dev/null 2>&1
-expect "... which works from another directory" sent_as "$Q"
+expect "outside a work tree the line keeps GH_REPO and an absolute path" has_line "$LINE_GR"
+rm -f "$LOG.body" "$LOG.ghrepo"
+bash -c "$LINE_GR" > /dev/null 2>&1
+LRC=$?
+expect "... and pasted without GH_REPO set, succeeds" [ "$LRC" -eq 0 ]
+expect "... replaces the body" sent_as "$Q"
+expect "... with GH_REPO passed to gh" [ "$(cat "$LOG.ghrepo" 2>/dev/null)" = "o/r" ]
 
 FAKE_BODY_SED='s/^line two$/line 2/' run publish 3 --summary "$W/sum.md" --body "$B"
 expect "a body that reads back different fails publish" rc_is 1
 expect "... names the summary as already posted" has "already posted: summary"
 expect "... and shows the line that differs" has_line "+line 2"
+
+FAKE_FAIL_ID=PRRT_b run publish 3 --summary "$W/sum.md" --done "PRRT_a=$W/r1.md" --done "PRRT_b=$W/r2.md" --body "$B"
+expect "a failed reply exits 1 (with --body)" rc_is 1
+expect "... and the body is not sent" no_edit
+expect "... says the body is not replaced yet and to keep --body" has "the PR body is not replaced yet; keep --body $B in that rerun"
 
 FAKE_FAIL_COMMENT=1 run publish 3 --summary "$W/sum.md" --body "$Q"
 expect "a failed summary exits 1 (with --body)" rc_is 1

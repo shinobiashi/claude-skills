@@ -232,16 +232,25 @@ check_pr_number() {
 	esac
 }
 
-# The line that replaces the body again, quoted to be pasted as it is. Both
-# paths are absolute, so it also works from another directory.
+# The line that replaces the body again, quoted to be pasted as it is. gh
+# finds the PR's repository from the directory it runs in (or GH_REPO), and
+# the same number in another repository is another PR, so the line first goes
+# to the top of this work tree and keeps GH_REPO when it is set. The paths are
+# absolute, so it can be pasted from any directory.
 body_rerun_line() {
-	local self file="$2"
+	local self file="$2" top prefix=""
 	self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 	case "$file" in
 		/*) ;;
 		*) file="$PWD/$file" ;;
 	esac
-	printf '  %q body %q %q\n' "$self" "$1" "$file"
+	if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ]; then
+		prefix="cd $(printf '%q' "$top") && "
+	fi
+	if [ -n "${GH_REPO:-}" ]; then
+		prefix="${prefix}GH_REPO=$(printf '%q' "$GH_REPO") "
+	fi
+	printf '  %s%q body %q %q\n' "$prefix" "$self" "$1" "$file"
 }
 
 # Replace the body of PR $1 with file $2, read it back and compare (rule 6).
@@ -297,7 +306,13 @@ cmd_publish() {
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--summary) [ $# -ge 2 ] || die "--summary needs a file"; summary="$2"; shift 2 ;;
-			--body) [ $# -ge 2 ] || die "--body needs a file"; body="$2"; shift 2 ;;
+			--body)
+				# An empty value (an unset variable) must not pass for "no --body".
+				[ $# -ge 2 ] || die "--body needs a file"
+				[ -n "$2" ] || die "--body needs a file, got an empty path"
+				body="$2"
+				shift 2
+				;;
 			--since) [ $# -ge 2 ] || die "--since needs a timestamp"; since="$2"; shift 2 ;;
 			--allow-unpushed) allow_unpushed=1; shift ;;
 			--done|--hold)
@@ -368,6 +383,9 @@ cmd_publish() {
 					echo "gate-round: nothing was posted yet."
 				fi
 				echo "gate-round: rerun with the remaining entries only (and the summary), or those threads get a second reply."
+				if [ -n "$body" ]; then
+					echo "gate-round: the PR body is not replaced yet; keep --body $body in that rerun."
+				fi
 			} >&2
 			exit 1
 		fi
