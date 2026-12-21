@@ -954,10 +954,11 @@
   を明記した
 
 ### Changed
-- `dev-cycle`: Step 2-4 に、コミットの前に `git diff --cached --stat` でインデックスの中身を確かめる手順を追加し、Step 7-6 のコード例にもその行を足した（issue #46）。
+- `dev-cycle`: Step 2-4 に、コミットの前に `git diff --cached --stat` でインデックスの中身を確かめる手順を追加し、Step 7-6 のコード例にもその行を足した（issue #46）。出力を読んでからコミットし（`git add … && git commit` と 1 回の呼び出しにつながない）、push の前に `git show --stat --format= HEAD` で記録されたものも見る。Step 7-6 のコード例は、add と確かめ・commit と `git show`・push の 3 つのブロックに分けた（1 つのブロックのままだと、そのまま写して確かめが何も止めない。review-loop R1-2）。
   `git commit` はインデックスの全体を記録するので、`git add <path>` でファイルを明示しても、先に stage した変更は同じコミットに入る。非公開のリポジトリで dev-cycle を回したとき（2026-12-13）、先に `git rm` した削除 5 件が、新しいマイグレーションだけのはずの 1 つ目のコミットに入り、削除したクラスをまだテストが参照している（テストの通らない）中間のコミットができた（push の前に `git show --stat` で気づいて作り直した）。`git add -A` を避けるだけでは防げない。
   あわせて、入れたくない stage 済みの変更を外す `git restore --staged <path>`（`git rm` の削除は stage されていない削除に戻る）、後のコミットに回す削除は `git rm` でなく `rm` で消すこと、一部だけをコミットする `git commit -- <path>...` とその落とし穴を書いた。
-  落とし穴は使い捨てのリポジトリで確かめた（git 2.54.0）: 渡したパスは作業ツリーの今の中身で記録される（`git add -p` で分けた stage は効かない）、未追跡のファイルは `pathspec … did not match` で止まる（先に `git add` が要る）、`git mv` の先だけを渡すと追加だけが入って元の削除がインデックスに残る、merge の途中では `cannot do a partial commit during a merge` で断られる
+  落とし穴は使い捨てのリポジトリで確かめた（git 2.54.0）: 渡したパスは作業ツリーの今の中身で記録される（`git add -p` で分けた stage は効かない）、未追跡のファイルは `pathspec … did not match` で止まる（先に `git add` が要る）（ディレクトリ・glob で渡すと、その下の未追跡のファイルは何も言わずに落ちて exit 0 でコミットされる。R1-3）、`git mv` の先だけを渡すと追加だけが入って元の削除がインデックスに残る、merge の途中では `cannot do a partial commit during a merge` で断られる。
+  merge の途中は、衝突の解決のほかは stage せず、別の修正は merge のコミットの後に回すと書いた。merge が触れたパスに `git restore --staged` を当てると、index が自分の側の版に戻り、merge で入る変更が merge のコミットから黙って落ちる（衝突中のパスは自分の側で解決したことになる。最初の版は「入れたくない変更を `git restore --staged` で外してから作る」と勧めていた。R1-1）
 - `post-merge`: 手順 1 に、変更がデフォルトブランチに届いたかを確かめる手順を追加（`baseRefName` も読み、`git merge-base --is-ancestor <mergeCommit.oid> origin/<default>` で見る）。
   別の PR のブランチに積んだ PR は、`MERGED` でも下のブランチに入っただけのことがある。届いていなければ PR の作り直しを提案し、届くまで両方のブランチを消さない。
   背景: wcpdf-jp-v2 の PR #43（`Tested up to` の更新）が、下の PR #42 が `main` に入った 17 秒後に #42 のブランチへマージされ、`main` に届いていなかった（post-merge の手順 6 で提案 → ユーザー指示で実装）。
