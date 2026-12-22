@@ -365,7 +365,8 @@ check "the context entries stay" $(grep -qx 'msgctxt "verb"' lang/dom-ja.po && g
 echo "6. a plural, a fuzzy and an untranslated entry"
 fixtures
 run --msgid 'One item' "${POT[@]}" "${PO[@]}"
-check "plural: exit 0, gone from the .mo" $([ "$RC" -eq 0 ] && ! grep -qF 'msgid "One item"' lang/dom.pot && ! grep -qF 'One item' <<<"$(mo_keys lang/dom-ja.mo)"; echo $?)
+# A plural key lists as ('One item', 0), so not mo_lacks (whole lines); the .mo must still read.
+check "plural: exit 0, gone from the .mo" $([ "$RC" -eq 0 ] && ! grep -qF 'msgid "One item"' lang/dom.pot && keys="$(mo_keys lang/dom-ja.mo)" && ! grep -qF 'One item' <<<"$keys"; echo $?)
 check "plural: the msgid_plural line went too" $(! grep -qF '"%d items"' lang/dom.pot lang/dom-ja.po; echo $?)
 fixtures
 M="$(mo_keys lang/dom-ja.mo)"
