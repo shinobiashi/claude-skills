@@ -590,11 +590,12 @@ OUT="$(CLAUDE_SKILLS_DIR="$SB/self/skills-copy" "$BASH" "$SB/self/install.sh" al
 RC=$?
 status "a target named as skills/ and more: exit 0" 0
 present "a target named as skills/ and more: installed" "$SB/self/skills-copy/alpha/SKILL.md"
-# CDPATH: cd would read a relative directory from there first, here skills/, and print it.
+# CDPATH: cd would read a relative directory from there first, here skills/, and print it. The
+# physical path ($SB may be under a link, /var on macOS), so what cd prints is in skills/ too.
 reset
 self_repo
 mkdir -p "$SB/alpha"
-OUT="$(cd "$SB" && CDPATH="$SB/self/skills" CLAUDE_SKILLS_DIR=alpha/t "$BASH" "$SB/self/install.sh" beta 2>&1)"
+OUT="$(cd "$SB" && CDPATH="$(cd -P "$SB/self/skills" && pwd)" CLAUDE_SKILLS_DIR=alpha/t "$BASH" "$SB/self/install.sh" beta 2>&1)"
 RC=$?
 status "a relative target with CDPATH set: exit 0" 0
 present "a relative target with CDPATH set: installed where it says" "$SB/alpha/t/beta/SKILL.md"
