@@ -54,6 +54,13 @@ for s in alpha beta gamma; do
 	echo "echo $s" >"$REPO/skills/$s/scripts/run.sh"
 done
 
+# A PATH without rsync: install.sh then removes and copies with rm and cp. Only the commands
+# install.sh runs (its builtins aside), each a link to the real one.
+NORSYNC="$W/norsync"
+mkdir -p "$NORSYNC"
+for c in awk basename cp diff dirname mkdir readlink rm sed; do ln -s "$(command -v "$c")" "$NORSYNC/$c"; done
+[ ! -e "$NORSYNC/rsync" ] || { echo "rsync in $NORSYNC" >&2; exit 2; }
+
 # reset: a fresh target and a sentinel beside it (an older install.sh may have deleted them).
 reset() {
 	rm -rf "$SB"
@@ -65,6 +72,8 @@ reset() {
 place() { cp -R "$REPO/skills/$1" "$T/"; }
 # run ARGS...: the output (stdout and stderr) in $OUT, the exit status in $RC.
 run() { OUT="$("$BASH" "$REPO/install.sh" "$@" 2>&1)"; RC=$?; }
+# run_norsync ARGS...: run, with no rsync on the PATH.
+run_norsync() { OUT="$(PATH="$NORSYNC" "$BASH" "$REPO/install.sh" "$@" 2>&1)"; RC=$?; }
 # run_at SCRIPT ARGS...: the same with SCRIPT (a link to install.sh, or a copy elsewhere).
 run_at() { local s="$1"; shift; OUT="$("$BASH" "$s" "$@" 2>&1)"; RC=$?; }
 # own_repo DIR: a repository of its own at DIR (under $SB, so reset removes it), with the same
@@ -392,6 +401,118 @@ place alpha
 run --check beta
 status "check a name not installed: exit 1" 1
 has "check a name not installed: missing" "[missing] beta"
+
+# The target (issue #59) -----------------------------------------------------------------------
+
+reset
+rm -rf "$T"
+run --check
+status "check, no target yet: exit 1" 1
+has "check, no target yet: each skill missing" "[missing] gamma"
+absent "check, no target yet: the target is not created" "$T"
+hasnt "check, no target yet: no extra skill" "[extra]"
+run --check alpha
+status "check a name, no target yet: exit 1" 1
+has "check a name, no target yet: missing" "[missing] alpha"
+absent "check a name, no target yet: the target is not created" "$T"
+
+reset
+rm -rf "$T/extra-skill"
+echo not-a-skill >"$T/README"
+run --check
+status "check, an empty target: exit 1" 1
+has "check, an empty target: the extra list" "Installed but not in this repo:"
+hasnt "check, an empty target: no extra skill" "[extra]"
+
+reset
+cp -R "$REPO/skills/alpha" "$T/ALPHA"
+place beta
+place gamma
+run --check
+has "check, a skill in other case in the target: listed as extra" "[extra]   ALPHA"
+has "check, a skill in other case in the target: the extra skill" "[extra]   extra-skill"
+
+# The target is the repository's skills/ (issue #72): each skill would be copied onto itself,
+# and without rsync deleted first. The repository is one of its own, with a file not committed.
+# self_repo: that repository, and a link to its skills/.
+self_repo() {
+	own_repo "$SB/self"
+	echo "not committed" >"$SB/self/skills/alpha/notes.txt"
+	ln -s self/skills "$SB/to-skills"
+}
+# self_kept LABEL: the skills of that repository are as they were.
+self_kept() {
+	present "$1: the skill's file is kept" "$SB/self/skills/alpha/SKILL.md"
+	present "$1: the file not committed is kept" "$SB/self/skills/alpha/notes.txt"
+	present "$1: the other skills are kept" "$SB/self/skills/gamma/scripts/run.sh"
+}
+for how in rsync norsync; do
+	reset
+	self_repo
+	if [ "$how" = rsync ]; then PATH_RUN="$PATH"; else PATH_RUN="$NORSYNC"; fi
+	OUT="$(CLAUDE_SKILLS_DIR="$SB/to-skills" PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" alpha 2>&1)"
+	RC=$?
+	status "a target linked to skills/ ($how): exit 1" 1
+	has "a target linked to skills/ ($how): said" "install.sh: the target is this repository's skills/ (nothing was installed or compared)"
+	has "a target linked to skills/ ($how): the target is named" "'$SB/to-skills' is "
+	hasnt "a target linked to skills/ ($how): no header" "skills/ →"
+	hasnt "a target linked to skills/ ($how): nothing reported as updated" "[update]"
+	self_kept "a target linked to skills/ ($how)"
+	reset
+	self_repo
+	OUT="$(CLAUDE_SKILLS_DIR="$SB/self/skills" PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" 2>&1)"
+	RC=$?
+	status "the target set to skills/, no names ($how): exit 1" 1
+	has "the target set to skills/, no names ($how): said" "install.sh: the target is this repository's skills/"
+	self_kept "the target set to skills/, no names ($how)"
+done
+reset
+self_repo
+OUT="$(CLAUDE_SKILLS_DIR="$SB/to-skills" "$BASH" "$SB/self/install.sh" --check 2>&1)"
+RC=$?
+status "check, a target linked to skills/: exit 1" 1
+has "check, a target linked to skills/: said" "install.sh: the target is this repository's skills/"
+hasnt "check, a target linked to skills/: nothing compared" "[ok]"
+self_kept "check, a target linked to skills/"
+
+# Without rsync (issue #59): the skill's directory is made afresh, files starting with a dot
+# included. The skill has a .config directory; in the target, .config is a link to a
+# directory outside, and an old .stale file is left from an earlier version of the skill.
+reset
+own_repo "$SB/dots"
+mkdir -p "$SB/dots/skills/alpha/.config"
+echo new >"$SB/dots/skills/alpha/.config/settings"
+cp -R "$SB/dots/skills/alpha" "$T/alpha"
+rm -rf "$T/alpha/.config"
+mkdir -p "$SB/outside-config"
+echo keep >"$SB/outside-config/precious.txt"
+ln -s ../../outside-config "$T/alpha/.config"
+echo old >"$T/alpha/.stale"
+echo old >"$T/alpha/stale.txt"
+OUT="$(PATH="$NORSYNC" "$BASH" "$SB/dots/install.sh" alpha 2>&1)"
+RC=$?
+status "no rsync, old files starting with a dot: exit 0" 0
+has "no rsync, old files starting with a dot: updated" "[update]  alpha"
+absent "no rsync, old files starting with a dot: the old dot file is removed" "$T/alpha/.stale"
+absent "no rsync, old files starting with a dot: the old file is removed" "$T/alpha/stale.txt"
+if [ -d "$T/alpha/.config" ] && [ ! -L "$T/alpha/.config" ]; then ok "no rsync, old files starting with a dot: the link is replaced by the directory"; else bad "no rsync, old files starting with a dot: the link is replaced by the directory"; fi
+present "no rsync, old files starting with a dot: the skill's dot directory is copied" "$T/alpha/.config/settings"
+present "no rsync, old files starting with a dot: the skill's files are copied" "$T/alpha/scripts/run.sh"
+present "no rsync, old files starting with a dot: what the link pointed to is kept" "$SB/outside-config/precious.txt"
+absent "no rsync, old files starting with a dot: nothing written where the link pointed" "$SB/outside-config/settings"
+present "no rsync, old files starting with a dot: a skill not in the repo kept" "$T/extra-skill/SKILL.md"
+OUT="$(PATH="$NORSYNC" "$BASH" "$SB/dots/install.sh" --check alpha 2>&1)"
+RC=$?
+status "no rsync, then check: exit 0" 0
+has "no rsync, then check: no drift" "[ok]      alpha"
+
+reset
+run_norsync alpha beta
+status "no rsync, install: exit 0" 0
+has "no rsync, install: installed" "[install] beta"
+present "no rsync, install: alpha in the target" "$T/alpha/scripts/run.sh"
+present "no rsync, install: beta in the target" "$T/beta/SKILL.md"
+absent "no rsync, install: gamma not installed" "$T/gamma"
 
 # Symbolic links (issue #58) -------------------------------------------------------------------
 # An installed skill that is a link: rsync --delete would replace what it points to with the

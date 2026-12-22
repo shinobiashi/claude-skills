@@ -19,7 +19,7 @@
 # If the installed copy of a skill it would install or compare is a symbolic link
 # (~/.claude/skills/<name> -> elsewhere), it lists every such link and exits 1, also
 # before it changes anything: rsync --delete would write into what the link points to.
-# ~/.claude/skills/ itself may be a link.
+# ~/.claude/skills/ itself may be a link, but not to this repository's skills/ (it exits 1).
 #
 # ~/.claude/skills/ is treated as a build output of this repository:
 # edit skills here, run install.sh, and never hand-edit the installed copies.
@@ -116,6 +116,20 @@ else
     SELECTED=("${ALL[@]}")
 fi
 
+# The target directory may be a link, but not to this skills/ (~/.claude/skills ->
+# ~/Dev/claude-skills/skills, or CLAUDE_SKILLS_DIR set to skills/): each skill would be copied
+# onto itself, and without rsync the copy below deletes the skill first (issue #72). --check
+# stops too: it would compare each skill with itself.
+if [ "$SKILLS_DIR" -ef "$TARGET_DIR" ]; then
+    {
+        echo "install.sh: the target is this repository's skills/ (nothing was installed or compared):"
+        echo "  '${TARGET_DIR}' is '${SKILLS_DIR}'"
+        echo "Each skill would be copied onto itself (without rsync, deleted first). Set CLAUDE_SKILLS_DIR,"
+        echo "or make ~/.claude/skills, a directory apart from skills/ and run again."
+    } >&2
+    exit 1
+fi
+
 # An installed skill that is a symbolic link: rsync follows a link to a directory, with or
 # without a trailing slash on the destination, and replaces what it points to with the skill,
 # deleting every file the skill does not have; "--check" would compare what it points to and
@@ -149,7 +163,9 @@ install_skill() {
     if command -v rsync >/dev/null 2>&1; then
         rsync -a --delete --exclude .DS_Store "${src}/" "${dst}/"
     else
-        rm -rf "${dst:?}"/* && cp -R "${src}/." "${dst}/"
+        # A fresh directory: "$dst"/* would leave the files whose names start with a dot. Never
+        # the skill itself: the target is not skills/ (checked above).
+        rm -rf "${dst:?}" && mkdir "$dst" && cp -R "${src}/." "${dst}/"
     fi
 }
 
@@ -170,7 +186,8 @@ check_skill() {
     fi
 }
 
-mkdir -p "$TARGET_DIR"
+# --check makes nothing, not even the target: each skill not there is "[missing]".
+[ "$MODE" = "check" ] || mkdir -p "$TARGET_DIR"
 echo "skills/ → ${TARGET_DIR} (${MODE})"
 echo ""
 status=0
@@ -187,9 +204,12 @@ if [ "$MODE" = "check" ]; then
     if [ "${#NAMES[@]}" -eq 0 ]; then
         echo ""
         echo "Installed but not in this repo:"
+        # As spelled: where the disk does not tell ALPHA from alpha, an ALPHA left in the target
+        # is not the skill alpha. A glob that matches nothing stays a literal "*".
         for d in "${TARGET_DIR}"/*/; do
+            [ -d "$d" ] || continue
             n="$(basename "$d")"
-            [ -d "${SKILLS_DIR}/${n}" ] || echo "  [extra]   ${n}"
+            is_skill "$n" || echo "  [extra]   ${n}"
         done
     fi
     exit $status
