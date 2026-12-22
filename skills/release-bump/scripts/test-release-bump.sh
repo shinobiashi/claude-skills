@@ -291,6 +291,36 @@ RC=$?; OUT="$(cat "$W/nonpm.out")"
 [ "$RC" -eq 0 ] && [ "$(sed -n '3p' package.json)" = '    "version": "1.3.0",' ] && grep -q 'hook-must-not-run' package.json; check "without npm a four-space package.json: top-level version bumped, scripts untouched" $?
 [ "$(sed -n '3p' package-lock.json)" = '    "version": "1.3.0",' ] && [ "$(sed -n '8p' package-lock.json)" = '            "version": "1.3.0"' ] && [ "$(sed -n '11p' package-lock.json)" = '            "version": "1.2.3"' ] && has 'package-lock.json: rewritten without npm \(lines 3 8\)'; check "without npm a four-space lock file: root and packages[\"\"] bumped, dependency untouched" $?
 git checkout -q -- . && git reset -q --hard HEAD~1
+# PR #84 review: the lock file's lines are chosen by where they sit, not as the
+# first two matches. A v1 lock file has no packages[""] and keeps its
+# dependencies three steps in; a dependency may also come before packages[""].
+# Each scene puts a dependency of the same version where the first two matches
+# would pick it.
+expect() { local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
+nonpm_bump() { # $1 = lock file contents (printf format)
+	# shellcheck disable=SC2059
+	printf "$1" > package-lock.json
+	git add package-lock.json && git commit -q -m "lock"
+	( PATH="/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v git)")"; export PATH; command -v npm >/dev/null && exit 3; "$SCRIPT" bump 1.3.0 --date 2026-02-01 >"$W/nonpm.out" 2>&1 )
+	RC=$?; OUT="$(cat "$W/nonpm.out")"
+}
+lock_lines() { # $1 = the reported lines ("3 11"), then <line>:<text> of package-lock.json
+	local want="$1" pair; shift
+	if [ "$RC" -ne 0 ] || ! has "package-lock\\.json: rewritten without npm \\(lines $want\\)\$"; then return 1; fi
+	for pair in "$@"; do [ "$(sed -n "${pair%%:*}p" package-lock.json)" = "${pair#*:}" ] || return 1; done
+}
+nonpm_bump '{\n  "name": "my-plugin",\n  "version": "1.2.3",\n  "lockfileVersion": 3,\n  "packages": {\n    "node_modules/dep": {\n      "version": "1.2.3"\n    },\n    "": {\n      "name": "my-plugin",\n      "version": "1.2.3"\n    }\n  }\n}\n'
+expect "without npm a dependency before packages[\"\"]: root and packages[\"\"] bumped, dependency untouched" \
+	lock_lines '3 11' '3:  "version": "1.3.0",' '7:      "version": "1.2.3"' '11:      "version": "1.3.0"'
+git checkout -q -- . && git reset -q --hard HEAD~1
+nonpm_bump '{\n  "name": "my-plugin",\n  "version": "1.2.3",\n  "lockfileVersion": 1,\n  "requires": true,\n  "dependencies": {\n    "dep": {\n      "version": "1.2.3",\n      "resolved": "https://registry.npmjs.org/dep/-/dep-1.2.3.tgz"\n    }\n  }\n}\n'
+expect "without npm a v1 lock file: root bumped, a dependency of the same version untouched" \
+	lock_lines '3' '3:  "version": "1.3.0",' '8:      "version": "1.2.3",'
+git checkout -q -- . && git reset -q --hard HEAD~1
+nonpm_bump '{\n    "name": "my-plugin",\n    "version": "1.2.3",\n    "lockfileVersion": 1,\n    "requires": true,\n    "dependencies": {\n        "dep": {\n            "version": "1.2.3",\n            "resolved": "https://registry.npmjs.org/dep/-/dep-1.2.3.tgz"\n        }\n    }\n}\n'
+expect "without npm a four-space v1 lock file: root bumped, a dependency of the same version untouched" \
+	lock_lines '3' '3:    "version": "1.3.0",' '8:            "version": "1.2.3",'
+git checkout -q -- . && git reset -q --hard HEAD~1
 
 # ---- add-entries ---------------------------------------------------------
 echo "== add-entries"

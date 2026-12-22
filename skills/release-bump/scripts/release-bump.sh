@@ -686,12 +686,18 @@ bump_package_json() { # $1 = old, $2 = new
 	fi
 	[ -f "$lock" ] || return 0
 	# No npm: the root "version" (one indent step) and packages[""] (three steps),
-	# the step read from the lock file itself (two spaces, four spaces or a tab)
+	# the step read from the lock file itself (two spaces, four spaces or a tab).
+	# Found by where they sit, not as the first two matches: a v1 lock file has
+	# no packages and keeps its dependencies three steps in, and a dependency may
+	# come before packages[""]. at(k, s): the line is s at exactly k steps.
 	local n line u
 	u="$(json_indent_unit "$lock")"
 	n="$(LC_ALL=C awk -v u="$u" -v ve="$(regex_escape "$1")" '
-		u != "" && (index($0, u "\"version\":") == 1 || index($0, u u u "\"version\":") == 1) \
-			&& $0 ~ ("\"version\":[ \t]*\"" ve "\"") { print NR; if (++c == 2) exit }' "$lock")"
+		function at(k, s,   p, i) { p = ""; for (i = 0; i < k; i++) p = p u; return index($0, p s) == 1 }
+		BEGIN { if (u == "") exit; vre = "\"version\":[ \t]*\"" ve "\"" }
+		at(1, "\"") || at(1, "}") { pk = at(1, "\"packages\":") && $0 ~ /[{][ \t]*$/; root = 0 }
+		pk && (at(2, "\"") || at(2, "}")) { root = at(2, "\"\":") && $0 ~ /[{][ \t]*$/ }
+		$0 ~ vre && (at(1, "\"version\":") || (root && at(3, "\"version\":"))) { print NR }' "$lock")"
 	for line in $n; do rewrite_line "$lock" "$line" "$1" "$2"; done
 	echo "$lock: rewritten without npm (lines $(printf '%s' "${n:-none}" | tr '\n' ' '))"
 }
