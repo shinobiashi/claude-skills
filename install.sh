@@ -138,7 +138,8 @@ fi
 # is read as mkdir -p would make it: the deepest of its directories that exists, links resolved,
 # then the rest of the path, all directories mkdir makes, so a ".." there is the parent of the
 # one before it. CDPATH is cleared: cd would look for a relative directory there first, and print
-# where it went.
+# where it went. Inside is told by -ef on each directory up from there, as the checks above: pwd
+# keeps the case a path was typed in, and APFS does not tell SKILLS from skills.
 real_target() {
     local dir="$TARGET_DIR" rest="" real part parts=()
     while [ ! -d "$dir" ]; do
@@ -157,18 +158,21 @@ real_target() {
     printf '%s\n' "$real"
 }
 target_real="$(real_target)"
-skills_real="$(cd -P -- "$SKILLS_DIR" && pwd)"
-case "${target_real%/}/" in
-"${skills_real}"/*)
-    {
-        echo "install.sh: the target is inside this repository's skills/ (nothing was installed or compared):"
-        echo "  '${TARGET_DIR}' is '${target_real}', in '${skills_real}'"
-        echo "Each skill would be copied into skills/ (with rsync, over a skill's directory named as another skill)."
-        echo "Point CLAUDE_SKILLS_DIR (or ~/.claude/skills) at a directory apart from skills/, and run again."
-    } >&2
-    exit 1
-    ;;
-esac
+up="$target_real"
+while :; do
+    if [ "$up" -ef "$SKILLS_DIR" ]; then
+        {
+            echo "install.sh: the target is inside this repository's skills/ (nothing was installed or compared):"
+            echo "  '${TARGET_DIR}' is '${target_real}', in '${up}' (that is '${SKILLS_DIR}')"
+            echo "Each skill would be copied into skills/ (with rsync, over a skill's directory named as another skill)."
+            echo "Point CLAUDE_SKILLS_DIR (or ~/.claude/skills) at a directory apart from skills/, and run again."
+        } >&2
+        exit 1
+    fi
+    [ "$up" != / ] || break
+    up="${up%/*}"
+    up="${up:-/}"
+done
 
 # An installed skill that is a symbolic link: rsync follows a link to a directory, with or
 # without a trailing slash on the destination, and replaces what it points to with the skill,

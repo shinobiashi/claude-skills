@@ -571,6 +571,37 @@ for how in rsync norsync; do
 	has "'..' after a directory not made yet, into skills/ ($how): said" "the target is inside this repository's skills/"
 	absent "'..' after a directory not made yet, into skills/ ($how): nothing made" "$SB/self/zz"
 	inside_kept "'..' after a directory not made yet, into skills/ ($how)"
+	# '..' right after a link into skills/: mkdir -p (the kernel) goes up from where the link
+	# leads, into skills/, where a logical cd would only drop the link's name.
+	reset
+	inside_repo
+	ln -s self/skills/alpha "$SB/la"
+	OUT="$(CLAUDE_SKILLS_DIR="$SB/la/../t" PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" alpha 2>&1)"
+	RC=$?
+	status "'..' after a link into skills/ ($how): exit 1" 1
+	has "'..' after a link into skills/ ($how): said" "the target is inside this repository's skills/"
+	absent "'..' after a link into skills/ ($how): nothing made in skills/" "$SB/self/skills/t"
+	absent "'..' after a link into skills/ ($how): nothing made beside the link" "$SB/t"
+	# The same path in other case, where the disk does not tell SELF from self: pwd keeps the
+	# case it was typed in, so a check by spelling let it through.
+	if [ -e "$W/CASE" ]; then
+		for spelt in "$SB/SELF/skills/alpha" "$SB/self/SKILLS/alpha"; do
+			reset
+			inside_repo
+			OUT="$(CLAUDE_SKILLS_DIR="$spelt" PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" 2>&1)"
+			RC=$?
+			status "a target inside skills/ in other case, ${spelt#"$SB"/} ($how): exit 1" 1
+			has "a target inside skills/ in other case, ${spelt#"$SB"/} ($how): said" "the target is inside this repository's skills/"
+			inside_kept "a target inside skills/ in other case, ${spelt#"$SB"/} ($how)"
+		done
+		reset
+		inside_repo
+		OUT="$(CLAUDE_SKILLS_DIR="$SB/self/skills/alpha" PATH="$PATH_RUN" "$BASH" "$SB/SELF/install.sh" 2>&1)"
+		RC=$?
+		status "the script in other case, a target inside skills/ ($how): exit 1" 1
+		has "the script in other case, a target inside skills/ ($how): said" "the target is inside this repository's skills/"
+		inside_kept "the script in other case, a target inside skills/ ($how)"
+	fi
 done
 reset
 inside_repo
