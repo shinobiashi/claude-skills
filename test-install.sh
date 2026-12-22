@@ -353,6 +353,14 @@ OUT="$(cd "$SB/cwd" && "$BASH" -- -link --help 2>&1)"
 RC=$?
 status "help through a link named -link: exit 0" 0
 has "help through a link named -link: the usage" "bash install.sh --check dev-cycle"
+# The script itself, not a link, in a directory named -repo: only the last dirname sees the -.
+reset
+own_repo "$SB/-repo"
+OUT="$(cd "$SB" && "$BASH" -- -repo/install.sh alpha 2>&1)"
+RC=$?
+status "the script in a directory named -repo: exit 0" 0
+has "the script in a directory named -repo: installed" "[install] alpha"
+present "the script in a directory named -repo: alpha in the target" "$T/alpha/SKILL.md"
 
 # No skill in skills/ (issue #59): a glob that matches nothing is a literal "*".
 reset
