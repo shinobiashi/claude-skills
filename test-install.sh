@@ -306,6 +306,9 @@ mkdir -p "$SB/bin" "$SB/links" "$SB/deep"
 ln -s ../links/second "$SB/bin/chain"
 ln -s ../../repo/install.sh "$SB/links/second"
 ln -s ../bin "$SB/deep/via"
+# Where the chain leads if ".." is read in the path as written ($SB/deep/via/../links), not
+# from where the link really is: cd without -P goes there when it exists.
+mkdir -p "$SB/deep/links"
 run_at "$SB/bin/chain" beta
 status "a chain of relative links: exit 0" 0
 has "a chain of relative links: installed" "[install] beta"
