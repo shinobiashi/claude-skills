@@ -115,7 +115,10 @@ b1 = "dependabot/github_actions/actions/upload-artifact-7"
 h1 = pr(1, "ci: bump actions/upload-artifact from 4 to 7", b1,
         [bot(meta(("actions/upload-artifact", "'7'", "production", "major")))], files=(".github/workflows/ci.yml",))
 runs(b1, run(11, b1, h1))
-jobs(11, ("JS", "success", GREEN_JS), ("E2E", "success", GREEN_E2E))
+# PHP is made up: the runs seen so far give Set up job and Complete job no conclusion but success,
+# and the step filter only shows when they have another. A skipped one would be a conditional step.
+SETUP_SKIPPED = steps(("Set up job", "skipped"), ("PHPCS", "success"), ("Complete job", "skipped"))
+jobs(11, ("JS", "success", GREEN_JS), ("E2E", "success", GREEN_E2E), ("PHP", "success", SETUP_SKIPPED))
 workflow = """name: CI
 jobs:
   e2e:
@@ -317,6 +320,7 @@ has "a shared failure is pointed out" "#2 #3: ● PoList › shows an error noti
 echo "== what CI did not prove"
 has "a conditional step no bumped action uses is only for information" "for information, conditional steps that use none of the bumped actions: Notify on failure"
 hasnt "setup steps are not reported" "Set up job"
+hasnt "completion steps are not reported" "Complete job"
 if grep -qF 'Upload Playwright report' <<<"$(grep -F 'for information' <<<"$OUT")"; then
     bad "a step an update touches is not repeated as information"
 else

@@ -450,13 +450,15 @@ has "says what to pass" "pass --jest-config"
 echo "== playwright"
 fresh
 stub_playwright() { # stub_playwright TREE LINES...
-    local t="$1"
+    local t="$1" plural=s
     shift
+    [ "$#" -ne 1 ] || plural=
     {
         echo '#!/bin/sh'
         echo 'echo "Listing tests:"'
         for line in "$@"; do echo "echo '  [chromium] › $line'"; done
-        echo 'echo "Total: 2 tests in 1 file"'
+        # The real count, as Playwright prints it: a lost test changes this line too.
+        echo "echo 'Total: $# test$plural in 1 file'"
     } >"$t/node_modules/.bin/playwright"
     chmod +x "$t/node_modules/.bin/playwright"
     : >"$t/playwright.config.ts"
@@ -466,11 +468,13 @@ stub_playwright "$HEAD" "specs/a.spec.ts:12:5 › opens" "specs/a.spec.ts:22:5 �
 run --base "$BASE" --head "$HEAD" --only playwright
 status "a moved test is the same test" 0
 has "counts them" "tests listed: base 2, head 2"
-hasnt "the total line is not a test" "Total"
 stub_playwright "$HEAD" "specs/a.spec.ts:12:5 › opens"
 run --base "$BASE" --head "$HEAD" --only playwright
 status "a lost test exits 1" 1
 has "names it" "specs/a.spec.ts › saves"
+has "counts what is left" "tests listed: base 2, head 1"
+# The Total lines differ here, so one taken for a test would show as lost and gained.
+hasnt "the total line is not a test" "Total"
 rm "$HEAD/node_modules/.bin/playwright"
 run --base "$BASE" --head "$HEAD" --only playwright
 status "Playwright gone from the head is a failure" 1
@@ -593,23 +597,25 @@ has "skips the Note line for the real reason" "head: Scanned directory vendor-pr
 
 echo "== phpunit"
 fresh
-stub_phpunit() { # stub_phpunit TREE TESTS...
-    local t="$1"
-    shift
+stub_phpunit() { # stub_phpunit TREE VERSION TESTS...
+    local t="$1" version="$2"
+    shift 2
     mkdir -p "$t/vendor/bin"
     {
         echo '#!/bin/sh'
-        echo 'echo "PHPUnit 9.6 by Sebastian Bergmann and contributors."'
+        echo "echo 'PHPUnit $version by Sebastian Bergmann and contributors.'"
         echo 'echo "Available test(s):"'
         for name in "$@"; do echo "echo ' - $name'"; done
     } >"$t/vendor/bin/phpunit"
     chmod +x "$t/vendor/bin/phpunit"
 }
-stub_phpunit "$BASE" "A::one" "A::two"
-stub_phpunit "$HEAD" "A::one"
+# A major changes the banner, so a banner taken for a test would show as lost and gained.
+stub_phpunit "$BASE" 9.6.20 "A::one" "A::two"
+stub_phpunit "$HEAD" 10.5.38 "A::one"
 run --base "$BASE" --head "$HEAD" --only phpunit
 status "a lost test exits 1" 1
 has "names it" "LOST (1): - A::two"
+has "counts the tests" "tests listed: base 2, head 1"
 hasnt "the banner is not a test" "Sebastian"
 
 echo "== assets"

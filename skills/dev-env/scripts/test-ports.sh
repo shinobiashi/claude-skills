@@ -22,6 +22,8 @@ expect_row() {
 	if [ -n "$line" ] && { [ -z "${5:-}" ] || grep -qF -- "$5" <<<"$line"; }; then ok "$1"; else bad "$1 (no row: $3 $4 ${5:-})"; printf '%s\n' "$2" | sed 's/^/        /'; fi
 }
 expect_not() { if grep -qF -- "$3" <<<"$2"; then bad "$1 (unexpected: $3)"; else ok "$1"; fi }
+# The whole value, not a part of it: a count of 114 holds the 14 that was wanted.
+expect_eq() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got: $2, want: $3)"; fi }
 
 ROOT="$W/dev"
 LEDGER="$W/ledger.json"
@@ -204,7 +206,7 @@ out=$(assign_run fresh); rc=$?
 expect_exit "assign: exits 0" $rc 0
 expect_has "assign: skips the blocked slot 08 and takes 10" "$out" '"repo":"fresh","slot":10,"port":10100'
 expect_has "assign: ledger gains one line" "$(diff "$W/ledger.before" "$LEDGER")" '> 		{ "slot": 10, "repo": "fresh" }'
-expect_has "assign: line count +1" "$(wc -l < "$LEDGER" | tr -d ' ')" "$(( $(wc -l < "$W/ledger.before") + 1 ))"
+expect_eq "assign: line count +1" "$(wc -l < "$LEDGER" | tr -d ' ')" "$(( $(wc -l < "$W/ledger.before") + 1 ))"
 cp "$LEDGER" "$W/ledger.after"
 out=$(assign_run fresh); rc=$?
 expect_exit "assign: re-run exits 0" $rc 0
