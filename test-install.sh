@@ -333,6 +333,27 @@ status "'..' after a linked directory: exit 0" 0
 has "'..' after a linked directory: installed" "[install] alpha"
 present "'..' after a linked directory: alpha in the target" "$T/alpha/SKILL.md"
 
+# Paths to the script that start with - (Copilot G1): dirname, readlink and cd read them as
+# options without "--". A link named -link, and a directory named -dir holding a link.
+reset
+mkdir -p "$SB/cwd" "$SB/-dir"
+ln -s ../../repo/install.sh "$SB/cwd/-link"
+ln -s ../../repo/install.sh "$SB/-dir/install.sh"
+OUT="$(cd "$SB/cwd" && "$BASH" -- -link alpha 2>&1)"
+RC=$?
+status "a link to the script named -link: exit 0" 0
+has "a link to the script named -link: installed" "[install] alpha"
+present "a link to the script named -link: alpha in the target" "$T/alpha/SKILL.md"
+OUT="$(cd "$SB" && "$BASH" -- -dir/install.sh beta 2>&1)"
+RC=$?
+status "a link to the script in a directory named -dir: exit 0" 0
+has "a link to the script in a directory named -dir: installed" "[install] beta"
+present "a link to the script in a directory named -dir: beta in the target" "$T/beta/SKILL.md"
+OUT="$(cd "$SB/cwd" && "$BASH" -- -link --help 2>&1)"
+RC=$?
+status "help through a link named -link: exit 0" 0
+has "help through a link named -link: the usage" "bash install.sh --check dev-cycle"
+
 # No skill in skills/ (issue #59): a glob that matches nothing is a literal "*".
 reset
 own_repo "$SB/empty"

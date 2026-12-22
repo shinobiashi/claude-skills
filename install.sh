@@ -29,14 +29,15 @@ set -euo pipefail
 
 # The directory of the file a symbolic link to this script leads to (~/bin/install.sh ->
 # ~/Dev/claude-skills/install.sh), link after link: skills/ is beside that file. A relative
-# link is read from the directory the link is in. No readlink -f: older macOS lacks it.
+# link is read from the directory the link is in. No readlink -f: older macOS lacks it. Each
+# path goes after "--": one starting with - (bash -- -link) would be read as options.
 self="${BASH_SOURCE[0]}"
 while [ -L "$self" ]; do
-    dir="$(cd -P "$(dirname "$self")" && pwd)"
-    self="$(readlink "$self")"
+    dir="$(cd -P -- "$(dirname -- "$self")" && pwd)"
+    self="$(readlink -- "$self")"
     case "$self" in /*) ;; *) self="${dir}/${self}" ;; esac
 done
-REPO_DIR="$(cd -P "$(dirname "$self")" && pwd)"
+REPO_DIR="$(cd -P -- "$(dirname -- "$self")" && pwd)"
 SKILLS_DIR="${REPO_DIR}/skills"
 TARGET_DIR="${CLAUDE_SKILLS_DIR:-${HOME}/.claude/skills}"
 MODE="install"
