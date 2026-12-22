@@ -22,8 +22,10 @@ run()   { OUT="$("$CAPTURE" "$@" 2>&1)"; RC=$?; }
 has()   { grep -qE -- "$1" <<<"$OUT"; }
 calls() { cat "$W/calls.log" 2>/dev/null; }
 called() { grep -qE -- "$1" <<<"$(calls)"; }
-# line number of the first call matching $1 (0 when none)
-at()    { calls | grep -nE -- "$1" | head -1 | cut -d: -f1 | grep . || echo 0; }
+# line number of the first call matching $1 (0 when none). grep stops at the first match itself:
+# `| head -1` closed the pipe early, the writer died of SIGPIPE under pipefail, and `|| echo 0`
+# added a second line.
+at()    { local n; n="$(grep -nE -m1 -- "$1" <<<"$(calls)" | cut -d: -f1)"; echo "${n:-0}"; }
 
 # ---- fakes ---------------------------------------------------------------
 mkdir -p "$W/bin" "$W/wpenv/tests-WordPress/wp-content/mu-plugins"
@@ -185,6 +187,17 @@ OUT="$(cd "$W" && node "$SHOOT" http://localhost:1 "$W/ck.json" "$R/$C/shots.jso
 [ "$RC" -eq 2 ] && has 'uses \{RUN_ID\}, but the setup hook did not print RUN_ID='; check "an unknown {KEY} in local_storage or a path fails before the browser" $?
 OUT="$(cd "$W" && node "$SHOOT" http://localhost:1 "$W/ck.json" "$R/$C/shots.json" "$W/v.json" "$W/sout" 2>&1)"; RC=$?
 [ "$RC" -eq 2 ] && has 'playwright is not installed under'; check "with every {KEY} known it goes on to resolve playwright from the project" $?
+
+# ---- the at() helper ---------------------------------------------------------
+echo "== at()"
+# Far more than a pipe holds (64 KB), all matching: an early close of the pipe shows here every time.
+awk 'BEGIN { for (i = 0; i < 20000; i++) print "plugin activate my-plugin" }' > "$W/calls.log"
+if [ "$(at 'plugin activate')" = 1 ] && [ "$(at 'plugin deactivate')" = 0 ]; then
+	ok "at gives one line number when many calls match, and 0 when none does"
+else
+	bad "at gives one line number when many calls match, and 0 when none does"
+fi
+rm -f "$W/calls.log"
 
 # ---- capture.sh shoot ------------------------------------------------------
 echo "== shoot"

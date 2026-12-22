@@ -31,6 +31,14 @@
 #      behind and had to be cherry-picked onto main. `push` refuses when the
 #      branch has PRs and none of them is open (override: --allow-closed-pr).
 #      A branch with no PR yet (the first push, before `gh pr create`) is fine.
+#   6. A replaced PR body is read back and compared with its file. On PR #41
+#      (saai-knowledge-sync) the body was replaced, read back and diffed by
+#      hand four times, and the diff failed every time on the trailing
+#      newline alone: GitHub keeps the body as sent, trailing newline
+#      included, and `gh --jq .body` prints one more after it. Here trailing
+#      newlines are ignored on both sides; any other difference is printed
+#      and fails. This shows whether GitHub holds what was sent; it cannot
+#      catch a file that was already garbled when it was written.
 #
 # Usage:
 #   gate-round.sh push [<branch>] [--remote <name>] [--allow-closed-pr]
@@ -40,16 +48,26 @@
 #       whose PRs are all merged or closed. Uncommitted changes are not part
 #       of the push; they are reported on stderr.
 #
-#   gate-round.sh publish <PR> --summary <FILE>
+#   gate-round.sh publish <PR> --summary <FILE> [--body <FILE>]
 #                         [--done <THREAD_ID>=<REPLY_FILE>]...
 #                         [--hold <THREAD_ID>=<REPLY_FILE>]...
 #                         [--since <T>] [--allow-unpushed]
 #       In this order: for each --done, reply and Resolve the thread; for each
 #       --hold, reply and leave it open; then post FILE as a PR comment (the
-#       round summary); then, with --since, print the unresolved-thread
+#       round summary); then, with --body, replace the PR body and check it
+#       as `body` does; then, with --since, print the unresolved-thread
 #       status so the round ends on a visible 0.
 #       --done  a finding you fixed  (gate-threads.sh done)
 #       --hold  a finding you left open (gate-threads.sh reply; never resolved)
+#       --body  the whole new PR body: make it from the current one
+#               (gh pr view <PR> --json body --jq .body), so that edits made
+#               on GitHub are not overwritten by an older file
+#
+#   gate-round.sh body <PR> <FILE>
+#       Replace the PR body with FILE (`gh pr edit --body-file`), read it back
+#       (`gh pr view --json body`) and compare (rule 6). For use outside a
+#       round, such as after the final report: unlike publish, it does not
+#       check that the local HEAD is the PR head.
 #
 #   --dry-run (anywhere) prints what would be done instead of doing it.
 #
@@ -57,8 +75,8 @@
 #   GATE_THREADS  path to gate-threads.sh (default: the fix-copilot-review
 #                 skill next to this one)
 #
-# Reply / summary text is only ever read from files, never from the command
-# line, for the same quoting reasons as gate-threads.sh.
+# Reply / summary / body text is only ever read from files, never from the
+# command line, for the same quoting reasons as gate-threads.sh.
 set -euo pipefail
 
 # How long `publish` waits for GitHub to report the just-pushed HEAD as the PR head.
@@ -200,19 +218,104 @@ require_file() {
 	[ -s "$file" ] || die "$what is empty: $file"
 }
 
+# The body replaces the whole PR description, so a file of blank lines would
+# wipe it.
+require_body_file() {
+	local file="$1"
+	require_file "body file" "$file"
+	LC_ALL=C grep -q '[^[:space:]]' "$file" || die "body file has only blank lines (it would empty the PR body): $file"
+}
+
+check_pr_number() {
+	case "$1" in
+		''|*[!0-9]*) die "PR must be a number, got: $1" ;;
+	esac
+}
+
+# The line that replaces the body again, quoted to be pasted as it is. gh
+# finds the PR's repository from the directory it runs in (or GH_REPO), and
+# the same number in another repository is another PR, so the line first goes
+# to the top of this work tree (outside one, such as inside .git, to the
+# directory this ran in, where gh found the PR) and keeps GH_REPO when it is
+# set. The paths are absolute, so it can be pasted from any directory.
+body_rerun_line() {
+	local self file="$2" top prefix=""
+	self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+	case "$file" in
+		/*) ;;
+		*) file="$PWD/$file" ;;
+	esac
+	if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$top" ]; then
+		prefix="cd $(printf '%q' "$top") && "
+	else
+		prefix="cd $(printf '%q' "$PWD") && "
+	fi
+	if [ -n "${GH_REPO:-}" ]; then
+		prefix="${prefix}GH_REPO=$(printf '%q' "$GH_REPO") "
+	fi
+	printf '  %s%q body %q %q\n' "$prefix" "$self" "$1" "$file"
+}
+
+# Replace the body of PR $1 with file $2, read it back and compare (rule 6).
+# On a failure, say on stderr which of the three it was (not sent; sent but
+# not read back; sent but different) and return 1.
+replace_body() {
+	local pr="$1" file="$2" want got
+	if [ "$DRY_RUN" -eq 1 ]; then
+		run gh pr edit "$pr" --body-file "$file"
+		echo "+ (then read the body back with gh pr view $pr --json body and compare it with $file)"
+		return 0
+	fi
+	# Command substitution drops the trailing newlines of both sides: GitHub
+	# keeps the body as sent, trailing newline included, and --jq adds one.
+	if ! want="$(cat "$file")"; then
+		echo "gate-round: could not read the body file: $file" >&2
+		return 1
+	fi
+	if ! gh pr edit "$pr" --body-file "$file"; then
+		echo "gate-round: could not replace the body of PR #$pr (gh pr edit failed). See what it holds now: gh pr view $pr --json body --jq .body" >&2
+		return 1
+	fi
+	if ! got="$(gh pr view "$pr" --json body --jq .body)"; then
+		echo "gate-round: sent the body of PR #$pr, but could not read it back to compare it with $file. Check it by hand: gh pr view $pr --json body --jq .body" >&2
+		return 1
+	fi
+	if [ "$got" != "$want" ]; then
+		echo "gate-round: sent the body of PR #$pr, but it reads back different from $file (trailing newlines aside):" >&2
+		diff -u --label "$file" --label "PR #$pr body on GitHub" <(printf '%s\n' "$want") <(printf '%s\n' "$got") >&2 || true
+		return 1
+	fi
+	echo "gate-round: replaced the body of PR #$pr with $file; read back, it is the same (trailing newlines aside)"
+}
+
+cmd_body() {
+	[ $# -ge 1 ] || usage
+	check_pr_number "$1"
+	[ $# -ge 2 ] || die "body needs a file: gate-round.sh body <PR> <FILE>"
+	[ $# -eq 2 ] || die "body takes one file, got also: ${*:3}"
+	require_body_file "$2"
+	command -v gh >/dev/null 2>&1 || die "gh is required"
+	replace_body "$1" "$2" || exit 1
+}
+
 cmd_publish() {
 	[ $# -ge 1 ] || usage
 	local pr="$1"
 	shift
-	case "$pr" in
-		''|*[!0-9]*) die "PR must be a number, got: $pr" ;;
-	esac
+	check_pr_number "$pr"
 
-	local summary="" since="" allow_unpushed=0
+	local summary="" body="" since="" allow_unpushed=0
 	local kinds=() ids=() files=()
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--summary) [ $# -ge 2 ] || die "--summary needs a file"; summary="$2"; shift 2 ;;
+			--body)
+				# An empty value (an unset variable) must not pass for "no --body".
+				[ $# -ge 2 ] || die "--body needs a file"
+				[ -n "$2" ] || die "--body needs a file, got an empty path"
+				body="$2"
+				shift 2
+				;;
 			--since) [ $# -ge 2 ] || die "--since needs a timestamp"; since="$2"; shift 2 ;;
 			--allow-unpushed) allow_unpushed=1; shift ;;
 			--done|--hold)
@@ -232,6 +335,7 @@ cmd_publish() {
 	# Validate everything before posting anything. (Loops run over a count,
 	# not "${!ids[@]}": an empty array trips `set -u` on macOS's bash 3.2.)
 	require_file "summary file" "$summary"
+	[ -z "$body" ] || require_body_file "$body"
 	local i j count="${#ids[@]}"
 	for (( i = 0; i < count; i++ )); do
 		require_file "reply file for ${ids[$i]}" "${files[$i]}"
@@ -282,6 +386,9 @@ cmd_publish() {
 					echo "gate-round: nothing was posted yet."
 				fi
 				echo "gate-round: rerun with the remaining entries only (and the summary), or those threads get a second reply."
+				if [ -n "$body" ]; then
+					echo "gate-round: the PR body is not replaced yet; keep --body $body in that rerun."
+				fi
 			} >&2
 			exit 1
 		fi
@@ -297,6 +404,20 @@ cmd_publish() {
 				echo "gate-round: already posted: none"
 			fi
 			echo "gate-round: post the summary by hand: gh pr comment $pr --body-file $summary"
+			if [ -n "$body" ]; then
+				echo "gate-round: the PR body is not replaced yet; after the summary, replace it with:"
+				body_rerun_line "$pr" "$body"
+			fi
+		} >&2
+		exit 1
+	fi
+	posted+=( "summary" )
+
+	if [ -n "$body" ] && ! replace_body "$pr" "$body"; then
+		{
+			echo "gate-round: already posted: ${posted[*]}"
+			echo "gate-round: do not rerun publish (it would post the replies and the summary again); replace the body alone (doing it again does no harm):"
+			body_rerun_line "$pr" "$body"
 		} >&2
 		exit 1
 	fi
@@ -313,6 +434,7 @@ shift || true
 case "$sub" in
 	push) cmd_push "$@" ;;
 	publish) cmd_publish "$@" ;;
+	body) cmd_body "$@" ;;
 	-h|--help|help) usage ;;
 	*) echo "gate-round: unknown command: $sub" >&2; usage ;;
 esac

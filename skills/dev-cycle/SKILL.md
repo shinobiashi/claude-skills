@@ -79,7 +79,7 @@ N=$(gh pr list --state merged --limit 1 --json number --jq '.[0].number // empty
 | Step 4 | — | PR 本文に review-loop のサマリと、backlog に送った指摘(「今回は直さない指摘」)を書く。`R*.md` への参照は書かない |
 | Step 5 | 飛ばす(待つ CI が無い) | — |
 | Step 6 | `--wait-ci` を付けない | — |
-| Step 7 | CI の結果の代わりに、品質チェックの結果をラウンド報告とサマリコメントに書く | `G<n>.md`・backlog は記録ディレクトリに書き、backlog に足した指摘は PR 本文にも足す(`gh pr edit`)。記録用 `docs:` コミットはしないので、次の依頼の `T` は修正の push の `T`。**修正が無く push も無かったラウンドの後は HEAD が変わらない**ので、依頼の直前に `T` を取り直す(Step 7-8) |
+| Step 7 | CI の結果の代わりに、品質チェックの結果をラウンド報告とサマリコメントに書く | `G<n>.md`・backlog は記録ディレクトリに書き、backlog に足した指摘は PR 本文にも足す(Step 7-7 の `gate-round.sh publish --body`)。記録用 `docs:` コミットはしないので、次の依頼の `T` は修正の push の `T`。**修正が無く push も無かったラウンドの後は HEAD が変わらない**ので、依頼の直前に `T` を取り直す(Step 7-8) |
 | Step 8 | 最終報告の「CI」の行は「なし(品質チェックのみ)」 | `final-report.md` を記録ディレクトリに書き、同じ内容を PR に 1 件のコメントとして投稿する(コミットの代わり) |
 
 `.git/dev-cycle/` は共通の git ディレクトリの下なので、worktree からも同じ場所になる。追跡されず、セッションをまたいでも
@@ -516,7 +516,7 @@ bot の重大度を鵜呑みにしない。該当ファイルと周辺コード�
 | 区分 | 条件 | 扱い |
 |---|---|---|
 | 修正 | Critical / High / Medium で妥当 | このラウンドで修正 |
-| 保留 | Low、差分範囲外、誤検知、既に対応済み、baseline(`docs/review-baseline.md` など)の許容項目 | 修正しない。理由をスレッドに返信、未解決のまま残す、backlog(`docs/review-backlog.md` など)に追記。記録をリポジトリに置かない場合は PR 本文の「今回は直さない指摘」にも足す |
+| 保留 | Low、差分範囲外、誤検知、既に対応済み、baseline(`docs/review-baseline.md` など)の許容項目 | 修正しない。理由をスレッドに返信、未解決のまま残す、backlog(`docs/review-backlog.md` など)に追記。記録をリポジトリに置かない場合は PR 本文の「今回は直さない指摘」にも足す(7 の `publish --body`) |
 | 人間確認 | 「人間に確認する条件」のゲートラウンド項目に該当 | AskUserQuestion で1件ずつ(修正する / 保留 / 中断) |
 
 **4. 修正**: 指摘の趣旨に対する最小限の変更。品質チェックを green にする(2回で無理なら停止)。
@@ -583,13 +583,14 @@ base への直接コミットで入れる。意図的な時だけ `--allow-close
 - 保留スレッド: 理由を返信し、**Resolve しない**
 - PR にラウンドのサマリコメント(対応スレッドへのリンク `.../pull/<N>#discussion_r<databaseId>`、
   コミット sha、修正内容、テスト結果、保留とその理由)を `gh pr comment` で投稿
-- 4 で Step 2-5 の 3 つを測り直したとき: PR 本文の「テスト内容」を、その結果と測ったコミットに直す(`gh pr edit`)
+- 4 で Step 2-5 の 3 つを測り直したとき: PR 本文の「テスト内容」を、その結果と測ったコミットに直す(下の `publish --body`)
+- 記録をリポジトリに置かない場合に、保留にした指摘を backlog に足したとき: PR 本文の「今回は直さない指摘」にも足す(同じく `--body`)
 
 ```bash
 gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: "<THREAD_ID>"}) { thread { id isResolved } } }'
 ```
 
-返信・Resolve・サマリコメントは `scripts/gate-round.sh publish` で一括に行える(返信とサマリの本文は
+返信・Resolve・サマリコメントと PR 本文の差し替えは `scripts/gate-round.sh publish` で一括に行える(返信・サマリ・PR 本文は
 ファイルで渡す):
 
 ```bash
@@ -597,15 +598,23 @@ G=<Base directory for this skill>/scripts/gate-round.sh
 "$G" publish <N> --summary summary.md \
   --done <THREAD_ID>=reply.md \
   --hold <THREAD_ID>=reply.md \
+  --body body.md \
   --since <T>
 ```
 
 - `--done`(何本でも): 修正した指摘。返信してから Resolve する
 - `--hold`(何本でも): 保留した指摘。返信のみで Resolve しない
+- `--body`(PR 本文を直すラウンドだけ): サマリコメントの後に、PR 本文をファイルで差し替えて読み戻し、ファイルと照合する。末尾の改行の
+  違いだけは無視し(GitHub は送った本文を末尾の改行ごと保ち、`gh … --jq .body` がもう 1 つ足す)、ほかが違えば違う行を出して exit 1。
+  本文のファイルは GitHub の今の本文(`gh pr view <N> --json body --jq .body > body.md`)を直して作る(GitHub の画面で直された本文を、
+  古いファイルで上書きしない)。照合で分かるのは、送ったものが GitHub に残ったかまで。ファイルを書く段階で起きた化けは捕まえないので、
+  書いたファイルは送る前に読んで確かめる
+- ラウンドの外(Step 8 の後、件数の訂正など)で本文だけを直すときは `"$G" body <N> body.md`(照合は `--body` と同じ。PR の head は見ない)
 - `--since`: 最後に未解決スレッドの状況を表示し、ラウンドが「未解決 0」で終わったかを目で確認できる
 - 全ファイルを検証してから投稿し、ローカル HEAD が PR の head と違えば拒否する(未 push の sha を
   「修正済み」として案内しないため。意図的な時だけ `--allow-unpushed`)
-- 途中で失敗した時は投稿済みの一覧を出すので、再実行は残りの指摘だけにする(全件を渡すと二重に返信する)
+- 途中で失敗した時は投稿済みの一覧を出すので、再実行は残りの指摘だけにする(全件を渡すと二重に返信する)。本文の差し替えで
+  失敗した時は `publish` を流し直さず、出力された `body` の行で本文だけをやり直す(差し替えは何度しても害がない)
 - `--dry-run` で実行内容だけ確認できる
 
 **8. 次へ**: 両 bot が収束、または両 bot の依頼回数が 3 に達していれば Step 8(「未収束(同じ HEAD へは依頼できない)」で
@@ -656,7 +665,7 @@ Codex はそこで初めて指摘 0 件 = 収束になった)。再依頼せず�
 1. `<記録ディレクトリ>/final-report.md` に下記「最終報告」を書き、状態ファイルを「完了」に更新し、
    `docs: record dev-cycle final report` として commit・push する。記録をリポジトリに置かない場合はコミットせず、
    同じ内容を `gh pr comment <N> --body-file <final-report.md>` で PR に 1 件投稿する(PR 本文の件数・状態も古ければ
-   `gh pr edit <N> --body-file` で直す)
+   `gate-round.sh body <N> <FILE>` で直す。Step 7-7)
 2. 同じ内容をユーザーに報告して**停止**する。マージはしない
 
 ### `fix <ID>...`(最終報告後の人間判断による修正)
@@ -667,7 +676,8 @@ Codex はそこで初めて指摘 0 件 = 収束になった)。再依頼せず�
    `gh pr comment <N> --body "@codex review"` を指示する)
 3. `final-report.md` の「修正しなかった指摘」から該当 ID を「修正した指摘」へ移し(Step 7-4 で測り直したら「品質ゲート」もその結果と
    測ったコミットに直す)、commit・push する。記録をリポジトリに置かない場合は、
-   記録ディレクトリの `final-report.md` を直し、何を直したか(ID・コミット sha)を PR に 1 件のコメントで追記する(Step 8 のコメントは書き換えない)
+   記録ディレクトリの `final-report.md` を直し、何を直したか(ID・コミット sha)を PR に 1 件のコメントで追記する(Step 8 のコメントは書き換えない)。PR 本文の「今回は直さない指摘」や
+   件数が古くなったら `gate-round.sh body <N> <FILE>` で直す
 
 保留分を1件ずつ対話的に見直したい場合は `/fix-copilot-review <N>` も使える(bot 由来の未解決スレッドを
 すべて対象にし、対応不要と判断したものを AskUserQuestion で確認する)。
