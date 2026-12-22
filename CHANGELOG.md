@@ -530,6 +530,15 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `install.sh`: 配置先のディレクトリがこのリポジトリの `skills/` そのもの（そこへのリンク、または `CLAUDE_SKILLS_DIR` に `skills/` を渡したとき）なら、何も配置・比較せずに止まる（issue #72）。rsync が無いと、`rm -rf` が元のスキル（コミットしていないファイルも）を消し、続く `cp` は何も写さずに exit 1 で終わっていた（rsync があれば各スキルを自分自身に写すだけ。`--check` は各スキルを自分自身と比べて `[ok]` を出していた）。
+  このガードの後ろで、rsync の無い経路はスキルのディレクトリごと作り直すようにした（issue #59 の 7。`"$dst"/*` はドットで始まるファイルに一致しないので、スキルから消えたドットファイルが残り、それがリンクだと `cp -R` が途中で失敗した）。
+- `install.sh`: PR #57・#71 のレビューで残した小さな振る舞いを直す（issue #59）。
+  名前は `skills/*/` の一覧と綴りどおりに一致するときだけ受け付ける（APFS では `[ -d skills/ALPHA ]` が真になり、`install.sh ALPHA` が配置先に `ALPHA` を作って exit 0、`alpha ALPHA` は 2 本を配置した。`.hidden` のようなドットで始まるディレクトリは、名前なしでは配置しないのに名前では配置した）。`--check` の「Installed but not in this repo」も同じ一覧で数える（配置先に残った `ALPHA` を extra として出す）。
+  引数はすべて読んでから、知らないオプションと一覧に無い名前をまとめて出して exit 1 にする（`zzz --chek` はオプションだけを言い、`zzz -h` は使い方を出して exit 0 で `zzz` を言わなかった）。`-h`・`--help` は、ほかの引数がすべて正しいときだけ使い方を出す。`--` の後はすべて名前として読む（`-- alpha` は `--` を知らないオプションとして exit 1 だった）。
+  一致するものの無い glob が `*` のまま残り、`skills/` が空のときに `[skip] *`（exit 0）・`[missing] *` を、配置先が空のときの `--check` に `[extra] *` を出していた。どちらのループも `[ -d ]` で飛ばし、`skills/` にスキルが 1 つも無ければ止めて exit 1 にする。
+  シンボリックリンク（`~/bin/install.sh` など）から呼ぶと、`skills/` をリンクの側で探して見失っていた。`readlink` を繰り返してリンクを解く（相対のリンクはリンクのあるディレクトリから。古い macOS の `readlink` は `-f` を持たない）。`--check` は配置先を作らない（`mkdir -p` がモードによらず走っていた）。
+  リンクを消す案内の行を `rm -- '<パス>'`（中の `'` は `'\''`）にした。`%q` は bash 3.2 で先頭の `~` をそのまま出し（相対の `CLAUDE_SKILLS_DIR='~/…'` で、貼った行が `$HOME` の下の同じパスを消した）、非 ASCII を生のバイトと 8 進のエスケープの混ざった形で出していた。先頭の `-` は、どちらの bash でも `rm`（と一覧の `readlink`）がオプションと読んでいた。理由の文を、ファイルへのリンク・壊れたリンクにも当てはまる言い方にした。README のリンクの文に、止まるのは配置・比較するスキルのリンクだけであることを書いた。
+  `test-install.sh` は 246 件から 447 件（変更前の版では bash 5.3 で 92 件・bash 3.2 で 94 件が落ちる。`~` の場面は bash 3.2 でだけ落ちる。rsync を外した PATH の場面と、場面ごとに別のリポジトリのコピーを使う場面を足した）。bash 3.2 でも通る
 - `release-bump`: `package.json`・`composer.json`・`package-lock.json` の最上位の `version` を、ファイル自身の字下げの 1 段で探す（issue #83）。
   旧版は 1 段を「2 スペースまでか、タブ 1 つ」と決め打ちしていたので、4 スペースで字下げした payjp-for-wc の `package.json` の `version` を、`detect` が CARRIER でなく MENTION に出した（1.0.3 の bump。npm があるので `npm version` が両方を書き換え、結果は正しかった）。
   npm が無いと、`bump` は `package.json` も `package-lock.json` も書き換えず（`rewritten without npm (lines none)`）、`DONE`・exit 0 で終わった。`check` は `package.json` を MISSING として捕まえたが、`package-lock.json` は見ないので古いまま残った（v1.0.2 の `git clone --local` で実測）。
