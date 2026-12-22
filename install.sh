@@ -131,23 +131,6 @@ if [ "$SKILLS_DIR" -ef "$TARGET_DIR" ]; then
     exit 1
 fi
 
-# The same for each selected skill: a skill in skills/ that is a link to its installed copy
-# (skills/alpha -> ~/.claude/skills/alpha) is the installed copy, and without rsync the copy
-# below would delete the only one.
-same=()
-for skill in "${SELECTED[@]}"; do
-    if [ "${SKILLS_DIR}/${skill}" -ef "${TARGET_DIR}/${skill}" ]; then same+=("$skill"); fi
-done
-if [ "${#same[@]}" -gt 0 ]; then
-    {
-        echo "install.sh: installed skills that are the skill in skills/ itself (nothing was installed or compared):"
-        for skill in "${same[@]}"; do echo "  '${TARGET_DIR}/${skill}' is '${SKILLS_DIR}/${skill}'"; done
-        echo "Each would be copied onto itself (without rsync, deleted first). Make skills/<name> the skill's"
-        echo "own directory, and run again."
-    } >&2
-    exit 1
-fi
-
 # An installed skill that is a symbolic link: rsync follows a link to a directory, with or
 # without a trailing slash on the destination, and replaces what it points to with the skill,
 # deleting every file the skill does not have; "--check" would compare what it points to and
@@ -170,6 +153,24 @@ if [ "${#links[@]}" -gt 0 ]; then
         echo "Remove each link (no trailing slash) and run again:"
         q="'\\''"
         for link in "${links[@]}"; do printf "  rm -- '%s'\n" "${link//\'/$q}"; done
+    } >&2
+    exit 1
+fi
+
+# The same for each selected skill: a skill in skills/ that is a link to its installed copy
+# (skills/alpha -> ~/.claude/skills/alpha) is the installed copy, and without rsync the copy
+# below would delete the only one. After the links: -ef follows a link, and an installed skill
+# that is a link to the skill (~/.claude/skills/alpha -> skills/alpha) is to be removed.
+same=()
+for skill in "${SELECTED[@]}"; do
+    if [ "${SKILLS_DIR}/${skill}" -ef "${TARGET_DIR}/${skill}" ]; then same+=("$skill"); fi
+done
+if [ "${#same[@]}" -gt 0 ]; then
+    {
+        echo "install.sh: installed skills that are the skill in skills/ itself (nothing was installed or compared):"
+        for skill in "${same[@]}"; do echo "  '${TARGET_DIR}/${skill}' is '${SKILLS_DIR}/${skill}'"; done
+        echo "Each would be copied onto itself (without rsync, deleted first). Make skills/<name> the skill's"
+        echo "own directory, and run again."
     } >&2
     exit 1
 fi

@@ -13,6 +13,10 @@ PASS=0
 FAIL=0
 
 ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
+# A helper called before it is defined is "command not found", and no FAIL. bash 4 and later
+# run this hook in a subshell, so it leaves a mark that the end of the run counts (bash 3.2 has
+# no such hook: a run with bash 5 catches it).
+command_not_found_handle() { echo "$1" >>"$W/not-found"; echo "test-install.sh: $1: command not found" >&2; return 127; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 # A here-string, not a pipe: under pipefail, grep -q closing the pipe early kills the
 # writer with SIGPIPE, and a match reads as none (a check for an absent line would pass).
@@ -789,6 +793,28 @@ run --check
 status "a linked skill not in the repo, check: exit 0" 0
 has "a linked skill not in the repo, check: listed as extra" "[extra]   linked-extra"
 
+# The other way round: the installed alpha is a link to the skill in skills/ (a common setup
+# while working on a skill). It is a link to remove, as any other: -ef follows it, so the
+# check above must not take it for a skill that is its installed copy.
+reset
+self_repo
+ln -s ../self/skills/alpha "$T/alpha"
+linked beta
+OUT="$("$BASH" "$SB/self/install.sh" alpha beta 2>&1)"
+RC=$?
+status "an installed skill linked to the skill: exit 1" 1
+has "an installed skill linked to the skill: the links heading" "installed skills that are symbolic links (nothing was installed or compared)"
+has_line "an installed skill linked to the skill: how to remove it" "  rm -- '$T/alpha'"
+has_line "an installed skill linked to the skill: the other link too" "  rm -- '$T/beta'"
+hasnt "an installed skill linked to the skill: not taken for the skill itself" "the skill in skills/ itself"
+self_kept "an installed skill linked to the skill"
+still_link "an installed skill linked to the skill: still a link" alpha ../self/skills/alpha
+OUT="$("$BASH" "$SB/self/install.sh" --check alpha 2>&1)"
+RC=$?
+status "check an installed skill linked to the skill: exit 1" 1
+has_line "check an installed skill linked to the skill: how to remove it" "  rm -- '$T/alpha'"
+hasnt "check an installed skill linked to the skill: not taken for the skill itself" "the skill in skills/ itself"
+
 # The target directory itself may be a link.
 reset
 mv "$T" "$SB/real"
@@ -820,6 +846,8 @@ run -h
 status "-h: exit 0" 0
 same "-h: the same as --help" "$HELP_OUT" "$OUT"
 untouched "-h"
+
+if [ -s "$W/not-found" ]; then bad "commands not found: $(tr '\n' ' ' <"$W/not-found")"; fi
 
 echo
 echo "passed: $PASS, failed: $FAIL"
