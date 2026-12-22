@@ -660,6 +660,61 @@ status "check a skill linked to its installed copy: exit 1" 1
 has "check a skill linked to its installed copy: said" "installed skills that are the skill in skills/ itself"
 hasnt "check a skill linked to its installed copy: nothing compared" "[ok]"
 
+# A skill in skills/ that is a link into its installed copy (Copilot, after G3): the copy is not
+# the skill, so the check above let it through, and rsync --delete (or rm without rsync) deleted
+# the skill with the copy's other files before copying from it.
+into_copy() {
+	reset
+	self_repo
+	mkdir -p "$T/alpha"
+	mv "$SB/self/skills/alpha" "$T/alpha/source"
+	ln -s ../../target/alpha/source "$SB/self/skills/alpha"
+	echo mine >"$T/alpha/user-notes.txt"
+}
+into_kept() {
+	present "$1: the skill is kept" "$T/alpha/source/SKILL.md"
+	present "$1: the skill's file not committed is kept" "$T/alpha/source/notes.txt"
+	present "$1: the user's file in the copy is kept" "$T/alpha/user-notes.txt"
+}
+for how in rsync norsync; do
+	if [ "$how" = rsync ]; then PATH_RUN="$PATH"; else PATH_RUN="$NORSYNC"; fi
+	into_copy
+	OUT="$(PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" alpha beta 2>&1)"
+	RC=$?
+	status "a skill linked into its installed copy ($how): exit 1" 1
+	has "a skill linked into its installed copy ($how): said" "install.sh: skills in skills/ that are inside their installed copy (nothing was installed or compared)"
+	has "a skill linked into its installed copy ($how): named" "/self/skills/alpha' is '"
+	has "a skill linked into its installed copy ($how): the copy named" "', in '$T/alpha'"
+	hasnt "a skill linked into its installed copy ($how): not taken for the copy itself" "the skill in skills/ itself"
+	into_kept "a skill linked into its installed copy ($how)"
+	absent "a skill linked into its installed copy ($how): beta not installed" "$T/beta"
+done
+into_copy
+run_at "$SB/self/install.sh" --check alpha
+status "check a skill linked into its installed copy: exit 1" 1
+has "check a skill linked into its installed copy: said" "skills in skills/ that are inside their installed copy"
+into_kept "check a skill linked into its installed copy"
+# The repository itself inside an installed copy: every skill of it is inside that copy.
+reset
+mkdir -p "$T/alpha"
+echo mine >"$T/alpha/user-notes.txt"
+own_repo "$T/alpha/repo"
+run_at "$T/alpha/repo/install.sh" alpha
+status "the repository inside an installed copy: exit 1" 1
+has "the repository inside an installed copy: said" "skills in skills/ that are inside their installed copy"
+present "the repository inside an installed copy: its skill is kept" "$T/alpha/repo/skills/alpha/SKILL.md"
+present "the repository inside an installed copy: the user's file is kept" "$T/alpha/user-notes.txt"
+# A link beside the installed copy, to a name that starts the same: not inside it.
+reset
+self_repo
+mkdir -p "$T/alpha"
+mv "$SB/self/skills/alpha" "$T/alpha-src"
+ln -s ../../target/alpha-src "$SB/self/skills/alpha"
+run_at "$SB/self/install.sh" alpha
+status "a skill linked beside its installed copy: exit 0" 0
+present "a skill linked beside its installed copy: installed" "$T/alpha/SKILL.md"
+present "a skill linked beside its installed copy: the skill is kept" "$T/alpha-src/notes.txt"
+
 # A regular file where a skill goes: mkdir -p stops before anything removes it (rsync or not).
 for how in rsync norsync; do
 	reset
