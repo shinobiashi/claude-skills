@@ -65,6 +65,13 @@ reset() {
 place() { cp -R "$REPO/skills/$1" "$T/"; }
 # run ARGS...: the output (stdout and stderr) in $OUT, the exit status in $RC.
 run() { OUT="$("$BASH" "$REPO/install.sh" "$@" 2>&1)"; RC=$?; }
+# run_at SCRIPT ARGS...: the same with SCRIPT (a link to install.sh, or a copy elsewhere).
+run_at() { local s="$1"; shift; OUT="$("$BASH" "$s" "$@" 2>&1)"; RC=$?; }
+# own_repo DIR: a repository of its own at DIR (under $SB, so reset removes it), with the same
+# skills and install.sh, for a scene that changes skills/: $REPO is shared by every scene.
+own_repo() { mkdir -p "$1"; cp -R "$REPO/skills" "$REPO/install.sh" "$1/"; }
+# same LABEL A B: the two outputs are the same, and not empty.
+same() { if [ -n "$2" ] && [ "$2" = "$3" ]; then ok "$1"; else bad "$1"; diff <(printf '%s\n' "$2") <(printf '%s\n' "$3") | sed 's/^/         | /'; fi }
 # untouched LABEL: the target holds only what reset put there.
 untouched() {
 	present "$1: sentinel beside the target kept" "$SB/sentinel"
@@ -174,6 +181,163 @@ run --chek alpha
 status "an unknown option: exit 1" 1
 has "an unknown option: named" "unknown option: --chek"
 untouched "an unknown option"
+
+# A name must be spelled as in skills/ (issue #59). Where the disk does not tell ALPHA from
+# alpha (APFS by default), -d skills/ALPHA is true: these scenes catch that only on such a disk.
+touch "$W/case"
+if [ -e "$W/CASE" ]; then echo "  (this disk does not tell ALPHA from alpha)"; else echo "  note - this disk tells ALPHA from alpha: the case scenes prove less here"; fi
+
+reset
+run ALPHA
+status "a name in other case: exit 1" 1
+has "a name in other case: named" "'ALPHA'"
+untouched "a name in other case"
+
+reset
+run alpha ALPHA
+status "a name and the same in other case: exit 1" 1
+has "a name and the same in other case: the other case is named" "'ALPHA'"
+hasnt "a name and the same in other case: the right one is not named" "'alpha'"
+hasnt "a name and the same in other case: nothing reported as installed" "[install]"
+untouched "a name and the same in other case"
+
+reset
+own_repo "$SB/dot"
+mkdir -p "$SB/dot/skills/.hidden"
+echo hidden >"$SB/dot/skills/.hidden/SKILL.md"
+run_at "$SB/dot/install.sh"
+status "a skill starting with a dot, no names: exit 0" 0
+hasnt "a skill starting with a dot, no names: not installed" ".hidden"
+absent "a skill starting with a dot, no names: not in the target" "$T/.hidden"
+reset
+own_repo "$SB/dot"
+mkdir -p "$SB/dot/skills/.hidden"
+echo hidden >"$SB/dot/skills/.hidden/SKILL.md"
+run_at "$SB/dot/install.sh" .hidden
+status "a name starting with a dot: exit 1" 1
+has "a name starting with a dot: named" "'.hidden'"
+absent "a name starting with a dot: not installed" "$T/.hidden"
+untouched "a name starting with a dot"
+
+# Every argument is read before any is reported (issue #59).
+reset
+run zzz --chek
+status "an unknown name and an unknown option: exit 1" 1
+has "an unknown name and an unknown option: the option is named" "unknown option: --chek"
+has "an unknown name and an unknown option: the name is named" "'zzz'"
+untouched "an unknown name and an unknown option"
+
+reset
+run --chek zzz --chak
+status "two unknown options and a name: exit 1" 1
+has "two unknown options and a name: the first option" "unknown option: --chek"
+has "two unknown options and a name: the second option" "unknown option: --chak"
+has "two unknown options and a name: the name" "'zzz'"
+
+reset
+run zzz -h
+status "help with an unknown name: exit 1" 1
+has "help with an unknown name: the name is named" "'zzz'"
+hasnt "help with an unknown name: no usage" "# Usage:"
+untouched "help with an unknown name"
+
+reset
+run --help --chek
+status "help with an unknown option: exit 1" 1
+has "help with an unknown option: the option is named" "unknown option: --chek"
+hasnt "help with an unknown option: no usage" "# Usage:"
+
+reset
+run alpha --help
+status "help with a skill: exit 0" 0
+has "help with a skill: the usage" "# Usage:"
+hasnt "help with a skill: nothing reported as installed" "[install]"
+untouched "help with a skill"
+
+# "--" ends the options.
+reset
+run -- alpha
+status "a name after --: exit 0" 0
+has "a name after --: installed" "[install] alpha"
+present "a name after --: alpha in the target" "$T/alpha/SKILL.md"
+absent "a name after --: beta not installed" "$T/beta"
+hasnt "a name after --: -- is not an unknown option" "unknown option"
+
+reset
+run -- --check -h
+status "options after --: exit 1" 1
+has "options after --: --check is a name" "'--check'"
+has "options after --: -h is a name" "'-h'"
+hasnt "options after --: not unknown options" "unknown option"
+hasnt "options after --: no usage" "# Usage:"
+untouched "options after --"
+
+reset
+place alpha
+run --check -- alpha
+status "check, then a name after --: exit 0" 0
+has "check, then a name after --: compared" "[ok]      alpha"
+hasnt "check, then a name after --: no extra list" "Installed but not in this repo"
+
+reset
+run -- --
+status "-- after --: exit 1" 1
+has "-- after --: a name" "'--'"
+
+# A link to install.sh (~/bin/install.sh): skills/ is beside the file it leads to (issue #59).
+reset
+mkdir -p "$SB/bin"
+ln -s "$REPO/install.sh" "$SB/bin/abs"
+run_at "$SB/bin/abs" alpha
+status "an absolute link to the script: exit 0" 0
+has "an absolute link to the script: installed" "[install] alpha"
+present "an absolute link to the script: alpha in the target" "$T/alpha/SKILL.md"
+reset
+mkdir -p "$SB/bin" "$SB/links" "$SB/deep"
+ln -s ../links/second "$SB/bin/chain"
+ln -s ../../repo/install.sh "$SB/links/second"
+ln -s ../bin "$SB/deep/via"
+run_at "$SB/bin/chain" beta
+status "a chain of relative links: exit 0" 0
+has "a chain of relative links: installed" "[install] beta"
+present "a chain of relative links: beta in the target" "$T/beta/SKILL.md"
+run_at "$SB/deep/via/chain"
+status "a chain reached through a linked directory, no names: exit 0" 0
+has "a chain reached through a linked directory, no names: alpha" "[install] alpha"
+has "a chain reached through a linked directory, no names: gamma" "[install] gamma"
+hasnt "a chain reached through a linked directory, no names: no skip" "[skip]"
+present "a chain reached through a linked directory, no names: gamma in the target" "$T/gamma/SKILL.md"
+
+# No skill in skills/ (issue #59): a glob that matches nothing is a literal "*".
+reset
+own_repo "$SB/empty"
+rm -rf "$SB/empty/skills"
+mkdir -p "$SB/empty/skills/.hidden"
+echo not-a-skill >"$SB/empty/skills/README"
+run_at "$SB/empty/install.sh"
+status "no skills, no names: exit 1" 1
+has "no skills, no names: said" "install.sh: no skills in "
+has "no skills, no names: where" "/empty/skills (nothing was installed or compared)"
+hasnt "no skills, no names: no skip" "[skip]"
+hasnt "no skills, no names: no header" "skills/ →"
+untouched "no skills, no names"
+run_at "$SB/empty/install.sh" --check
+status "no skills, check: exit 1" 1
+has "no skills, check: said" "install.sh: no skills in "
+hasnt "no skills, check: nothing missing" "[missing]"
+hasnt "no skills, check: no extra list" "Installed but not in this repo"
+run_at "$SB/empty/install.sh" alpha
+status "no skills, a name: exit 1" 1
+has "no skills, a name: named" "'alpha'"
+untouched "no skills, a name"
+
+reset
+mkdir -p "$SB/lone"
+cp "$REPO/install.sh" "$SB/lone/"
+run_at "$SB/lone/install.sh"
+status "no skills/ beside the script: exit 1" 1
+has "no skills/ beside the script: said" "/lone/skills (nothing was installed or compared)"
+untouched "no skills/ beside the script"
 
 # --check --------------------------------------------------------------------------------------
 
@@ -432,6 +596,13 @@ has "help: the last line of the header" "never hand-edit the installed copies"
 hasnt "help: not the code" "set -euo pipefail"
 hasnt "help: not the shebang" "#!/usr/bin/env bash"
 untouched "help"
+HELP_OUT="$OUT"
+
+reset
+run -h
+status "-h: exit 0" 0
+same "-h: the same as --help" "$HELP_OUT" "$OUT"
+untouched "-h"
 
 echo
 echo "passed: $PASS, failed: $FAIL"

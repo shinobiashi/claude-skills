@@ -6,10 +6,15 @@
 #   bash install.sh dev-cycle review-loop  # install/update only the named skills (any number of names)
 #   bash install.sh --check                # report drift between skills/ and ~/.claude/skills/ (no changes)
 #   bash install.sh --check dev-cycle      # compare only the named skills (no "Installed but not in this repo" list)
+#   bash install.sh -- dev-cycle           # every argument after "--" is a name
 #
-# Each name must be a directory directly under skills/ (one trailing slash is dropped).
-# If any name is not, the script lists every such name and exits 1 before it installs
-# or compares anything.
+# Each name must be spelled as a directory directly under skills/ is spelled, case included
+# (one trailing slash is dropped). A name starting with a dot is not a skill, as with no names.
+# Every argument is read first: if any option is unknown or any name is not a skill, the
+# script lists every such argument and exits 1 before it installs or compares anything.
+# -h / --help prints this text only when every other argument is right.
+# The script may be run through a symbolic link to it. With no skill in the skills/ beside
+# the file the link leads to, it exits 1.
 #
 # If the installed copy of a skill it would install or compare is a symbolic link
 # (~/.claude/skills/<name> -> elsewhere), it lists every such link and exits 1, also
@@ -21,10 +26,20 @@
 
 set -euo pipefail
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The directory of the file a symbolic link to this script leads to (~/bin/install.sh ->
+# ~/Dev/claude-skills/install.sh), link after link: skills/ is beside that file. A relative
+# link is read from the directory the link is in. No readlink -f: older macOS lacks it.
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+    dir="$(cd -P "$(dirname "$self")" && pwd)"
+    self="$(readlink "$self")"
+    case "$self" in /*) ;; *) self="${dir}/${self}" ;; esac
+done
+REPO_DIR="$(cd -P "$(dirname "$self")" && pwd)"
 SKILLS_DIR="${REPO_DIR}/skills"
 TARGET_DIR="${CLAUDE_SKILLS_DIR:-${HOME}/.claude/skills}"
 MODE="install"
+HELP=0
 NAMES=()
 
 # The leading comment block, without the shebang.
@@ -39,36 +54,66 @@ add_name() {
     NAMES+=("$1")
 }
 
-# Check every name before changing anything. A name must be a skill directory directly
-# under skills/: "..", "." or "" would make the rsync --delete below write over
-# ~/.claude or the whole of ~/.claude/skills. One trailing slash is dropped
-# ("dev-cycle/" from shell completion is "dev-cycle"); a bad name is listed as given.
-bad=()
-for arg in "$@"; do
-    case "$arg" in
-        --check) MODE="check" ;;
-        -h|--help) usage; exit 0 ;;
-        -*) echo "install.sh: unknown option: ${arg} (see --help)" >&2; exit 1 ;;
-        *)
-            name="${arg%/}"
-            case "$name" in
-                ''|.|..|*/*) bad+=("$arg") ;;
-                *) if [ -d "${SKILLS_DIR}/${name}" ]; then add_name "$name"; else bad+=("$arg"); fi ;;
-            esac
-            ;;
-    esac
+# The skills: the directories directly under skills/, as they are spelled there. A glob that
+# matches nothing stays a literal "*", hence the -d.
+ALL=()
+for d in "${SKILLS_DIR}"/*/; do
+    [ -d "$d" ] || continue
+    ALL+=("$(basename "$d")")
 done
-if [ "${#bad[@]}" -gt 0 ]; then
-    echo "install.sh: not a skill in skills/ (nothing was installed or compared):" >&2
-    for arg in "${bad[@]}"; do echo "  '${arg}'" >&2; done
+
+# is_skill NAME: NAME is one of the skills, spelled the same. A test with -d would let ALPHA
+# through where the disk does not tell it from alpha, and a name starting with a dot, which
+# the glob leaves out; "..", "." and "" would make the rsync --delete below write over
+# ~/.claude or the whole of ~/.claude/skills.
+is_skill() {
+    local s
+    for s in ${ALL[@]+"${ALL[@]}"}; do
+        [ "$s" = "$1" ] && return 0
+    done
+    return 1
+}
+
+# Every argument is read before any is reported, so that one run names every mistake. After
+# "--", every argument is a name. One trailing slash is dropped from a name ("dev-cycle/" from
+# shell completion is "dev-cycle"); a bad name is listed as given.
+unknown=()
+bad=()
+options=1
+for arg in "$@"; do
+    if [ "$options" -eq 1 ]; then
+        case "$arg" in
+            --) options=0; continue ;;
+            --check) MODE="check"; continue ;;
+            -h|--help) HELP=1; continue ;;
+            -*) unknown+=("$arg"); continue ;;
+        esac
+    fi
+    if is_skill "${arg%/}"; then add_name "${arg%/}"; else bad+=("$arg"); fi
+done
+if [ "${#unknown[@]}" -gt 0 ] || [ "${#bad[@]}" -gt 0 ]; then
+    {
+        for arg in ${unknown[@]+"${unknown[@]}"}; do echo "install.sh: unknown option: ${arg} (see --help)"; done
+        if [ "${#bad[@]}" -gt 0 ]; then
+            echo "install.sh: not a skill in skills/ (nothing was installed or compared):"
+            for arg in "${bad[@]}"; do echo "  '${arg}'"; done
+        fi
+    } >&2
+    exit 1
+fi
+if [ "$HELP" -eq 1 ]; then
+    usage
+    exit 0
+fi
+if [ "${#ALL[@]}" -eq 0 ]; then
+    echo "install.sh: no skills in ${SKILLS_DIR} (nothing was installed or compared)" >&2
     exit 1
 fi
 
 if [ "${#NAMES[@]}" -gt 0 ]; then
     SELECTED=("${NAMES[@]}")
 else
-    SELECTED=()
-    for d in "${SKILLS_DIR}"/*/; do SELECTED+=("$(basename "$d")"); done
+    SELECTED=("${ALL[@]}")
 fi
 
 # An installed skill that is a symbolic link: rsync follows a link to a directory, with or
@@ -95,10 +140,6 @@ install_skill() {
     local skill="$1" src dst
     src="${SKILLS_DIR}/${skill}"
     dst="${TARGET_DIR}/${skill}"
-    if [ ! -d "$src" ]; then
-        echo "  [skip]    ${skill} — not in skills/"
-        return
-    fi
     if [ -d "$dst" ]; then
         echo "  [update]  ${skill}"
     else
