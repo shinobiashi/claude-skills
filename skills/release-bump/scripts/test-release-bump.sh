@@ -206,7 +206,21 @@ git tag 1.2.3 "$INIT" && git tag v1.2.3 "$INIT"
 printf '{\n\t"name": "my-plugin",\n\t"version": "1.2.3",\n\t"scripts": {\n\t\t"version": "1.2.3"\n\t}\n}\n' > package.json
 run detect
 has "^CARRIER${TAB}package.json${TAB}3${TAB}" && has "^MENTION${TAB}package.json${TAB}5${TAB}"; check "tab-indented package.json: top-level version is a carrier, nested one a mention" $?
+# issue #83: payjp-for-wc indents package.json with four spaces
+printf '{\n    "name": "my-plugin",\n    "version": "1.2.3",\n    "scripts": {\n        "version": "1.2.3"\n    }\n}\n' > package.json
+run detect
+has "^CARRIER${TAB}package.json${TAB}3${TAB}" && has "^MENTION${TAB}package.json${TAB}5${TAB}"; check "four-space package.json: top-level version is a carrier, nested one a mention" $?
+# the step is the file's own: four spaces in a two-space file are nested
+printf '{\n  "name": "my-plugin",\n  "version": "1.2.3",\n  "scripts": {\n    "version": "1.2.3"\n  }\n}\n' > package.json
+run detect
+has "^CARRIER${TAB}package.json${TAB}3${TAB}" && has "^MENTION${TAB}package.json${TAB}5${TAB}"; check "two-space package.json: a four-space (nested) version is a mention" $?
+# composer.json reads its own step, not package.json's (two spaces here)
 git checkout -q -- package.json
+printf '{\n    "name": "me/my-plugin",\n    "version": "1.2.3"\n}\n' > composer.json
+git add composer.json
+run detect
+has "^CARRIER${TAB}composer.json${TAB}3${TAB}"; check "four-space composer.json next to a two-space package.json: its version is a carrier" $?
+git rm -q -f composer.json
 
 # ---- bump ----------------------------------------------------------------
 echo "== bump"
@@ -266,6 +280,46 @@ git add package-lock.json && git commit -q -m "tab lock"
 ( PATH="/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v git)")"; export PATH; "$SCRIPT" bump 1.3.0 --date 2026-02-01 >"$W/nonpm.out" 2>&1 )
 RC=$?; OUT="$(cat "$W/nonpm.out")"
 [ "$RC" -eq 0 ] && [ "$(grep -c '"version": "1.3.0"' package-lock.json)" -eq 2 ] && [ "$(sed -n '9p' package-lock.json)" = "$(printf '\t\t\t"version": "1.2.3"')" ]; check "without npm a tab-indented lock file: root and packages[\"\"] bumped, dependency untouched" $?
+git checkout -q -- . && git reset -q --hard HEAD~1
+# issue #83: four-space package.json and lock file (payjp-for-wc); without the fix
+# bump said DONE and left both at the old version ("lines none")
+printf '{\n    "name": "my-plugin",\n    "version": "1.2.3",\n    "scripts": {\n        "version": "echo hook-must-not-run && exit 1"\n    }\n}\n' > package.json
+printf '{\n    "name": "my-plugin",\n    "version": "1.2.3",\n    "lockfileVersion": 3,\n    "packages": {\n        "": {\n            "name": "my-plugin",\n            "version": "1.2.3"\n        },\n        "node_modules/dep": {\n            "version": "1.2.3"\n        }\n    }\n}\n' > package-lock.json
+git add package.json package-lock.json && git commit -q -m "four-space package files"
+( PATH="/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v git)")"; export PATH; "$SCRIPT" bump 1.3.0 --date 2026-02-01 >"$W/nonpm.out" 2>&1 )
+RC=$?; OUT="$(cat "$W/nonpm.out")"
+[ "$RC" -eq 0 ] && [ "$(sed -n '3p' package.json)" = '    "version": "1.3.0",' ] && grep -q 'hook-must-not-run' package.json; check "without npm a four-space package.json: top-level version bumped, scripts untouched" $?
+[ "$(sed -n '3p' package-lock.json)" = '    "version": "1.3.0",' ] && [ "$(sed -n '8p' package-lock.json)" = '            "version": "1.3.0"' ] && [ "$(sed -n '11p' package-lock.json)" = '            "version": "1.2.3"' ] && has 'package-lock.json: rewritten without npm \(lines 3 8\)'; check "without npm a four-space lock file: root and packages[\"\"] bumped, dependency untouched" $?
+git checkout -q -- . && git reset -q --hard HEAD~1
+# PR #84 review: the lock file's lines are chosen by where they sit, not as the
+# first two matches. A v1 lock file has no packages[""] and keeps its
+# dependencies three steps in; a dependency may also come before packages[""].
+# Each scene puts a dependency of the same version where the first two matches
+# would pick it.
+expect() { local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
+nonpm_bump() { # $1 = lock file contents (printf format)
+	# shellcheck disable=SC2059
+	printf "$1" > package-lock.json
+	git add package-lock.json && git commit -q -m "lock"
+	( PATH="/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v git)")"; export PATH; command -v npm >/dev/null && exit 3; "$SCRIPT" bump 1.3.0 --date 2026-02-01 >"$W/nonpm.out" 2>&1 )
+	RC=$?; OUT="$(cat "$W/nonpm.out")"
+}
+lock_lines() { # $1 = the reported lines ("3 11"), then <line>:<text> of package-lock.json
+	local want="$1" pair; shift
+	if [ "$RC" -ne 0 ] || ! has "package-lock\\.json: rewritten without npm \\(lines $want\\)\$"; then return 1; fi
+	for pair in "$@"; do [ "$(sed -n "${pair%%:*}p" package-lock.json)" = "${pair#*:}" ] || return 1; done
+}
+nonpm_bump '{\n  "name": "my-plugin",\n  "version": "1.2.3",\n  "lockfileVersion": 3,\n  "packages": {\n    "node_modules/dep": {\n      "version": "1.2.3"\n    },\n    "": {\n      "name": "my-plugin",\n      "version": "1.2.3"\n    }\n  }\n}\n'
+expect "without npm a dependency before packages[\"\"]: root and packages[\"\"] bumped, dependency untouched" \
+	lock_lines '3 11' '3:  "version": "1.3.0",' '7:      "version": "1.2.3"' '11:      "version": "1.3.0"'
+git checkout -q -- . && git reset -q --hard HEAD~1
+nonpm_bump '{\n  "name": "my-plugin",\n  "version": "1.2.3",\n  "lockfileVersion": 1,\n  "requires": true,\n  "dependencies": {\n    "dep": {\n      "version": "1.2.3",\n      "resolved": "https://registry.npmjs.org/dep/-/dep-1.2.3.tgz"\n    }\n  }\n}\n'
+expect "without npm a v1 lock file: root bumped, a dependency of the same version untouched" \
+	lock_lines '3' '3:  "version": "1.3.0",' '8:      "version": "1.2.3",'
+git checkout -q -- . && git reset -q --hard HEAD~1
+nonpm_bump '{\n    "name": "my-plugin",\n    "version": "1.2.3",\n    "lockfileVersion": 1,\n    "requires": true,\n    "dependencies": {\n        "dep": {\n            "version": "1.2.3",\n            "resolved": "https://registry.npmjs.org/dep/-/dep-1.2.3.tgz"\n        }\n    }\n}\n'
+expect "without npm a four-space v1 lock file: root bumped, a dependency of the same version untouched" \
+	lock_lines '3' '3:    "version": "1.3.0",' '8:            "version": "1.2.3",'
 git checkout -q -- . && git reset -q --hard HEAD~1
 
 # ---- add-entries ---------------------------------------------------------
@@ -370,6 +424,14 @@ sed -e 's/^Stable tag: 1.3.0$/Stable tag: 1.2.3/' readme.txt > "$W/r" && cat "$W
 run check
 [ "$RC" -ne 0 ] && has "^MISSING +readme.txt 'Stable tag:' is not 1.3.0"; check "a stale Stable tag is caught" $?
 git checkout -q -- readme.txt
+# issue #83: package.json is checked at its top level, in the file's own indent step
+printf '{\n    "name": "my-plugin",\n    "version": "1.3.0"\n}\n' > package.json
+run check
+[ "$RC" -eq 0 ] && ! has 'MISSING +package.json'; check "a four-space package.json at the version passes" $?
+printf '{\n    "name": "my-plugin",\n    "version": "1.2.3",\n    "config": {\n        "version": "1.3.0"\n    }\n}\n' > package.json
+run check
+[ "$RC" -ne 0 ] && has '^MISSING +package.json version is not 1\.3\.0'; check "a stale top-level package.json version is caught even when a nested one is at the version" $?
+git checkout -q -- package.json
 
 # ---- tag -----------------------------------------------------------------
 echo "== tag"
