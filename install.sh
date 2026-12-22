@@ -19,7 +19,8 @@
 # If the installed copy of a skill it would install or compare is a symbolic link
 # (~/.claude/skills/<name> -> elsewhere), it lists every such link and exits 1, also
 # before it changes anything: rsync --delete would write into what the link points to.
-# ~/.claude/skills/ itself may be a link, but not to this repository's skills/ (it exits 1).
+# ~/.claude/skills/ itself may be a link, but not to this repository's skills/, and a skill in
+# skills/ may not be a link to its installed copy (it exits 1 for both).
 #
 # ~/.claude/skills/ is treated as a build output of this repository:
 # edit skills here, run install.sh, and never hand-edit the installed copies.
@@ -124,8 +125,25 @@ if [ "$SKILLS_DIR" -ef "$TARGET_DIR" ]; then
     {
         echo "install.sh: the target is this repository's skills/ (nothing was installed or compared):"
         echo "  '${TARGET_DIR}' is '${SKILLS_DIR}'"
-        echo "Each skill would be copied onto itself (without rsync, deleted first). Set CLAUDE_SKILLS_DIR,"
-        echo "or make ~/.claude/skills, a directory apart from skills/ and run again."
+        echo "Each skill would be copied onto itself (without rsync, deleted first)."
+        echo "Point CLAUDE_SKILLS_DIR (or ~/.claude/skills) at a directory apart from skills/, and run again."
+    } >&2
+    exit 1
+fi
+
+# The same for each selected skill: a skill in skills/ that is a link to its installed copy
+# (skills/alpha -> ~/.claude/skills/alpha) is the installed copy, and without rsync the copy
+# below would delete the only one.
+same=()
+for skill in "${SELECTED[@]}"; do
+    if [ "${SKILLS_DIR}/${skill}" -ef "${TARGET_DIR}/${skill}" ]; then same+=("$skill"); fi
+done
+if [ "${#same[@]}" -gt 0 ]; then
+    {
+        echo "install.sh: installed skills that are the skill in skills/ itself (nothing was installed or compared):"
+        for skill in "${same[@]}"; do echo "  '${TARGET_DIR}/${skill}' is '${SKILLS_DIR}/${skill}'"; done
+        echo "Each would be copied onto itself (without rsync, deleted first). Make skills/<name> the skill's"
+        echo "own directory, and run again."
     } >&2
     exit 1
 fi
@@ -170,7 +188,8 @@ install_skill() {
         rsync -a --delete --exclude .DS_Store "${src}/" "${dst}/"
     else
         # A fresh directory: "$dst"/* would leave the files whose names start with a dot. Never
-        # the skill itself: the target is not skills/ (checked above).
+        # the skill itself: neither the target nor this skill is the one in skills/ (checked
+        # above). A regular file at "$dst" stops at the mkdir -p above, before it is removed.
         rm -rf "${dst:?}" && mkdir "$dst" && cp -R "${src}/." "${dst}/"
     fi
 }

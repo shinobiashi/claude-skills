@@ -216,6 +216,7 @@ mkdir -p "$SB/dot/skills/.hidden"
 echo hidden >"$SB/dot/skills/.hidden/SKILL.md"
 run_at "$SB/dot/install.sh"
 status "a skill starting with a dot, no names: exit 0" 0
+has "a skill starting with a dot, no names: the skills are installed" "[install] alpha"
 hasnt "a skill starting with a dot, no names: not installed" ".hidden"
 absent "a skill starting with a dot, no names: not in the target" "$T/.hidden"
 reset
@@ -319,6 +320,14 @@ has "a chain reached through a linked directory, no names: alpha" "[install] alp
 has "a chain reached through a linked directory, no names: gamma" "[install] gamma"
 hasnt "a chain reached through a linked directory, no names: no skip" "[skip]"
 present "a chain reached through a linked directory, no names: gamma in the target" "$T/gamma/SKILL.md"
+
+# A path to the script with ".." after a linked directory: $SB/ld/.. is $REPO, not $SB.
+reset
+ln -s ../repo/skills "$SB/ld"
+run_at "$SB/ld/../install.sh" alpha
+status "'..' after a linked directory: exit 0" 0
+has "'..' after a linked directory: installed" "[install] alpha"
+present "'..' after a linked directory: alpha in the target" "$T/alpha/SKILL.md"
 
 # No skill in skills/ (issue #59): a glob that matches nothing is a literal "*".
 reset
@@ -477,6 +486,43 @@ status "check, a target linked to skills/: exit 1" 1
 has "check, a target linked to skills/: said" "install.sh: the target is this repository's skills/"
 hasnt "check, a target linked to skills/: nothing compared" "[ok]"
 self_kept "check, a target linked to skills/"
+
+# A skill in skills/ that is a link to its installed copy: that copy is the only one, and
+# without rsync it was deleted. self_repo's alpha is moved into the target and linked back.
+for how in rsync norsync; do
+	reset
+	self_repo
+	mv "$SB/self/skills/alpha" "$T/alpha"
+	ln -s ../../target/alpha "$SB/self/skills/alpha"
+	if [ "$how" = rsync ]; then PATH_RUN="$PATH"; else PATH_RUN="$NORSYNC"; fi
+	OUT="$(PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" alpha beta 2>&1)"
+	RC=$?
+	status "a skill linked to its installed copy ($how): exit 1" 1
+	has "a skill linked to its installed copy ($how): said" "install.sh: installed skills that are the skill in skills/ itself (nothing was installed or compared)"
+	has "a skill linked to its installed copy ($how): named" "'$T/alpha' is "
+	hasnt "a skill linked to its installed copy ($how): beta is not named" "'$T/beta' is"
+	hasnt "a skill linked to its installed copy ($how): no header" "skills/ →"
+	present "a skill linked to its installed copy ($how): the only copy is kept" "$T/alpha/notes.txt"
+	present "a skill linked to its installed copy ($how): its skill file is kept" "$T/alpha/SKILL.md"
+	absent "a skill linked to its installed copy ($how): beta not installed" "$T/beta"
+done
+reset
+self_repo
+mv "$SB/self/skills/alpha" "$T/alpha"
+ln -s ../../target/alpha "$SB/self/skills/alpha"
+run_at "$SB/self/install.sh" --check
+status "check a skill linked to its installed copy: exit 1" 1
+has "check a skill linked to its installed copy: said" "installed skills that are the skill in skills/ itself"
+hasnt "check a skill linked to its installed copy: nothing compared" "[ok]"
+
+# A regular file where a skill goes: mkdir -p stops before anything removes it (rsync or not).
+for how in rsync norsync; do
+	reset
+	echo "a file of the user" >"$T/alpha"
+	if [ "$how" = rsync ]; then run alpha; else run_norsync alpha; fi
+	status "a file where the skill goes ($how): exit 1" 1
+	if [ -f "$T/alpha" ] && [ "$(cat "$T/alpha")" = "a file of the user" ]; then ok "a file where the skill goes ($how): the file is kept"; else bad "a file where the skill goes ($how): the file is kept"; fi
+done
 
 # Without rsync (issue #59): the skill's directory is made afresh, files starting with a dot
 # included. The skill has a .config directory; in the target, .config is a link to a
