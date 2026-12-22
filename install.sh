@@ -20,8 +20,8 @@
 # (~/.claude/skills/<name> -> elsewhere), it lists every such link and exits 1, also
 # before it changes anything: rsync --delete would write into what the link points to.
 # ~/.claude/skills/ itself may be a link, but not to this repository's skills/ or a directory
-# inside it, and a skill in skills/ may not be a link to its installed copy or into it (it exits
-# 1 for all).
+# inside it, and a skill in skills/ may not be its installed copy, nor be inside an installed copy
+# or hold one (it exits 1 for all).
 #
 # ~/.claude/skills/ is treated as a build output of this repository:
 # edit skills here, run install.sh, and never hand-edit the installed copies.
@@ -136,9 +136,10 @@ fi
 # Nor a directory inside skills/ (CLAUDE_SKILLS_DIR=~/Dev/claude-skills/skills/alpha): each skill
 # would be copied into the skills, rsync --delete replacing a skill's directory that has the name
 # of another skill, and cp -R copying a skill into itself until the path is too long. The target
-# is read as mkdir -p would make it: the deepest of its directories that exists, links resolved,
-# then the rest of the path, all directories mkdir makes, so a ".." there is the parent of the
-# one before it. CDPATH is cleared: cd would look for a relative directory there first, and print
+# is read as mkdir -p would make it, a name at a time from the deepest of its directories that
+# exists: a name that is a directory there (a ".." can lead back to ones that exist) has its links
+# resolved, the others are directories mkdir makes, so a ".." after one is the parent of the one
+# before it. CDPATH is cleared: cd would look for a relative directory there first, and print
 # where it went. Inside is told by -ef on each directory up from there, as the checks above: pwd
 # keeps the case a path was typed in, and APFS does not tell SKILLS from skills.
 real_target() {
@@ -153,7 +154,10 @@ real_target() {
         case "$part" in
             ''|.) ;;
             ..) real="${real%/*}"; real="${real:-/}" ;;
-            *) real="${real%/}/${part}" ;;
+            *)
+                real="${real%/}/${part}"
+                if [ -d "$real" ]; then real="$(cd -P -- "$real" && pwd)" || return 1; fi
+                ;;
         esac
     done
     printf '%s\n' "$real"
@@ -209,36 +213,50 @@ fi
 # The same for each selected skill: a skill in skills/ that is a link to its installed copy
 # (skills/alpha -> ~/.claude/skills/alpha) is the installed copy, and without rsync the copy
 # below would delete the only one. After the links: -ef follows a link, and an installed skill
-# that is a link to the skill (~/.claude/skills/alpha -> skills/alpha) is to be removed. Nor a
-# skill inside its installed copy (skills/alpha -> ~/.claude/skills/alpha/src, or this repository
-# in there): rsync --delete, or rm without rsync, would delete it with the rest of the copy
-# before copying from it.
+# that is a link to the skill (~/.claude/skills/alpha -> skills/alpha) is to be removed.
 same=()
-holds=()
 for skill in "${SELECTED[@]}"; do
-    if [ "${SKILLS_DIR}/${skill}" -ef "${TARGET_DIR}/${skill}" ]; then
-        same+=("$skill")
-    elif [ -d "${TARGET_DIR}/${skill}" ] &&
-        within "$(cd -P -- "${SKILLS_DIR}/${skill}" && pwd)" "${TARGET_DIR}/${skill}"; then
-        holds+=("$skill")
-    fi
+    if [ "${SKILLS_DIR}/${skill}" -ef "${TARGET_DIR}/${skill}" ]; then same+=("$skill"); fi
 done
-if [ "${#same[@]}" -gt 0 ] || [ "${#holds[@]}" -gt 0 ]; then
+if [ "${#same[@]}" -gt 0 ]; then
     {
-        if [ "${#same[@]}" -gt 0 ]; then
-            echo "install.sh: installed skills that are the skill in skills/ itself (nothing was installed or compared):"
-            for skill in "${same[@]}"; do echo "  '${TARGET_DIR}/${skill}' is '${SKILLS_DIR}/${skill}'"; done
-            echo "Each would be copied onto itself (without rsync, deleted first). Make skills/<name> the skill's"
-            echo "own directory, and run again."
+        echo "install.sh: installed skills that are the skill in skills/ itself (nothing was installed or compared):"
+        for skill in "${same[@]}"; do echo "  '${TARGET_DIR}/${skill}' is '${SKILLS_DIR}/${skill}'"; done
+        echo "Each would be copied onto itself (without rsync, deleted first). Make skills/<name> the skill's"
+        echo "own directory, and run again."
+    } >&2
+    exit 1
+fi
+
+# Nor a selected skill's installed copy and any skill in skills/, where it really is, one inside
+# the other. A skill inside a copy (skills/alpha -> ~/.claude/skills/alpha/src, a link into
+# another skill's copy, or this repository in one) would be deleted with the copy's other files
+# before it is copied (rsync --delete, or rm without rsync); a copy inside a skill
+# (skills/alpha -> ~/.claude/skills) would be written into the skill. Each copy is where mkdir -p
+# will make it: an installed skill is not a link (checked above).
+real_skills=()
+for skill in "${ALL[@]}"; do
+    real="$(cd -P -- "${SKILLS_DIR}/${skill}" && pwd)" || exit 1
+    real_skills+=("$real")
+done
+overlaps=()
+for skill in "${SELECTED[@]}"; do
+    copy="${target_real%/}/${skill}"
+    for i in "${!ALL[@]}"; do
+        if within "${real_skills[$i]}" "$copy"; then
+            overlaps+=("'${SKILLS_DIR}/${ALL[$i]}' is '${real_skills[$i]}', in the installed copy '${TARGET_DIR}/${skill}'")
+        elif within "$copy" "${real_skills[$i]}"; then
+            overlaps+=("the installed copy '${TARGET_DIR}/${skill}' would be '${copy}', in '${SKILLS_DIR}/${ALL[$i]}' (that is '${real_skills[$i]}')")
         fi
-        if [ "${#holds[@]}" -gt 0 ]; then
-            echo "install.sh: skills in skills/ that are inside their installed copy (nothing was installed or compared):"
-            for skill in "${holds[@]}"; do
-                echo "  '${SKILLS_DIR}/${skill}' is '$(cd -P -- "${SKILLS_DIR}/${skill}" && pwd)', in '${TARGET_DIR}/${skill}'"
-            done
-            echo "Installing would delete the installed copy's files, the skill's with them, before copying."
-            echo "Make skills/<name> the skill's own directory, and run again."
-        fi
+    done
+done
+if [ "${#overlaps[@]}" -gt 0 ]; then
+    {
+        echo "install.sh: skills in skills/ and installed copies inside one another (nothing was installed or compared):"
+        for overlap in "${overlaps[@]}"; do echo "  ${overlap}"; done
+        echo "Installing would delete a skill inside a copy with the copy's other files (rsync --delete, or rm"
+        echo "without rsync), or write a copy into a skill. Make each skill in skills/ a directory apart from"
+        echo "the installed copies, and run again."
     } >&2
     exit 1
 fi

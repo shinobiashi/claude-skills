@@ -582,6 +582,23 @@ for how in rsync norsync; do
 	has "'..' after a link into skills/ ($how): said" "the target is inside this repository's skills/"
 	absent "'..' after a link into skills/ ($how): nothing made in skills/" "$SB/self/skills/t"
 	absent "'..' after a link into skills/ ($how): nothing made beside the link" "$SB/t"
+	# A link after a '..' that follows a directory not made yet (Copilot, after G3): mkdir -p
+	# makes zz, goes back up and through the link into skills/. Only the deepest directory that
+	# existed had its links resolved, so la/inner was read as a directory to make beside skills/.
+	for mode in install check; do
+		reset
+		inside_repo
+		ln -s self/skills/alpha "$SB/la"
+		if [ "$mode" = check ]; then set -- --check; else set --; fi
+		OUT="$(CLAUDE_SKILLS_DIR="$SB/zz/../la/inner" PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" "$@" 2>&1)"
+		RC=$?
+		status "a link after '..' after a directory not made yet, $mode ($how): exit 1" 1
+		has "a link after '..' after a directory not made yet, $mode ($how): said" "the target is inside this repository's skills/"
+		absent "a link after '..' after a directory not made yet, $mode ($how): nothing made in skills/" "$SB/self/skills/alpha/inner"
+		absent "a link after '..' after a directory not made yet, $mode ($how): the directory not made" "$SB/zz"
+		inside_kept "a link after '..' after a directory not made yet, $mode ($how)"
+	done
+	set --
 	# The same path in other case, where the disk does not tell SELF from self: pwd keeps the
 	# case it was typed in, so a check by spelling let it through.
 	if [ -e "$W/CASE" ]; then
@@ -663,6 +680,7 @@ hasnt "check a skill linked to its installed copy: nothing compared" "[ok]"
 # A skill in skills/ that is a link into its installed copy (Copilot, after G3): the copy is not
 # the skill, so the check above let it through, and rsync --delete (or rm without rsync) deleted
 # the skill with the copy's other files before copying from it.
+NEWH="install.sh: skills in skills/ and installed copies inside one another (nothing was installed or compared)"
 into_copy() {
 	reset
 	self_repo
@@ -682,9 +700,9 @@ for how in rsync norsync; do
 	OUT="$(PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" alpha beta 2>&1)"
 	RC=$?
 	status "a skill linked into its installed copy ($how): exit 1" 1
-	has "a skill linked into its installed copy ($how): said" "install.sh: skills in skills/ that are inside their installed copy (nothing was installed or compared)"
+	has "a skill linked into its installed copy ($how): said" "install.sh: skills in skills/ and installed copies inside one another (nothing was installed or compared)"
 	has "a skill linked into its installed copy ($how): named" "/self/skills/alpha' is '"
-	has "a skill linked into its installed copy ($how): the copy named" "', in '$T/alpha'"
+	has "a skill linked into its installed copy ($how): the copy named" "', in the installed copy '$T/alpha'"
 	hasnt "a skill linked into its installed copy ($how): not taken for the copy itself" "the skill in skills/ itself"
 	into_kept "a skill linked into its installed copy ($how)"
 	absent "a skill linked into its installed copy ($how): beta not installed" "$T/beta"
@@ -692,7 +710,7 @@ done
 into_copy
 run_at "$SB/self/install.sh" --check alpha
 status "check a skill linked into its installed copy: exit 1" 1
-has "check a skill linked into its installed copy: said" "skills in skills/ that are inside their installed copy"
+has "check a skill linked into its installed copy: said" "skills in skills/ and installed copies inside one another"
 into_kept "check a skill linked into its installed copy"
 # The repository itself inside an installed copy: every skill of it is inside that copy.
 reset
@@ -701,9 +719,67 @@ echo mine >"$T/alpha/user-notes.txt"
 own_repo "$T/alpha/repo"
 run_at "$T/alpha/repo/install.sh" alpha
 status "the repository inside an installed copy: exit 1" 1
-has "the repository inside an installed copy: said" "skills in skills/ that are inside their installed copy"
+has "the repository inside an installed copy: said" "skills in skills/ and installed copies inside one another"
 present "the repository inside an installed copy: its skill is kept" "$T/alpha/repo/skills/alpha/SKILL.md"
 present "the repository inside an installed copy: the user's file is kept" "$T/alpha/user-notes.txt"
+# An installed copy inside a skill in skills/ (Copilot, after G3): with skills/alpha -> the
+# target itself, the copy of alpha is inside alpha. rsync copied the target into its own alpha
+# and ended with exit 0; cp -R copied it into itself until the path was too long.
+holds_copy() {
+	reset
+	self_repo
+	rm -rf "$SB/self/skills/alpha"
+	ln -s ../../target "$SB/self/skills/alpha"
+	echo mine >"$T/user-notes.txt"
+}
+for how in rsync norsync; do
+	if [ "$how" = rsync ]; then PATH_RUN="$PATH"; else PATH_RUN="$NORSYNC"; fi
+	for mode in install check; do
+		holds_copy
+		if [ "$mode" = check ]; then set -- --check alpha; else set -- alpha; fi
+		OUT="$(PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" "$@" 2>&1)"
+		RC=$?
+		status "an installed copy inside its skill, $mode ($how): exit 1" 1
+		has "an installed copy inside its skill, $mode ($how): said" "$NEWH"
+		has "an installed copy inside its skill, $mode ($how): named" "the installed copy '$T/alpha' would be '"
+		absent "an installed copy inside its skill, $mode ($how): no copy made" "$T/alpha"
+		present "an installed copy inside its skill, $mode ($how): the user's file is kept" "$T/user-notes.txt"
+		present "an installed copy inside its skill, $mode ($how): the skill not in the repo is kept" "$T/extra-skill/SKILL.md"
+	done
+done
+set --
+# A skill in skills/ inside another skill's installed copy (Copilot, after G3): with
+# skills/alpha -> the copy of beta's src, installing beta (or every skill) deleted alpha's only
+# copy with exit 0, rsync or not. Installed alone, alpha is copied from there.
+cross_copy() {
+	reset
+	self_repo
+	mkdir -p "$T/beta"
+	mv "$SB/self/skills/alpha" "$T/beta/src"
+	ln -s ../../target/beta/src "$SB/self/skills/alpha"
+}
+for how in rsync norsync; do
+	if [ "$how" = rsync ]; then PATH_RUN="$PATH"; else PATH_RUN="$NORSYNC"; fi
+	for sel in beta all; do
+		cross_copy
+		if [ "$sel" = all ]; then set --; else set -- beta; fi
+		OUT="$(PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" "$@" 2>&1)"
+		RC=$?
+		status "a skill inside another skill's installed copy, installing $sel ($how): exit 1" 1
+		has "a skill inside another skill's installed copy, installing $sel ($how): said" "$NEWH"
+		has "a skill inside another skill's installed copy, installing $sel ($how): named" "/self/skills/alpha' is '"
+		has "a skill inside another skill's installed copy, installing $sel ($how): the copy named" "', in the installed copy '$T/beta'"
+		present "a skill inside another skill's installed copy, installing $sel ($how): the skill is kept" "$T/beta/src/SKILL.md"
+		present "a skill inside another skill's installed copy, installing $sel ($how): its file not committed is kept" "$T/beta/src/notes.txt"
+	done
+	cross_copy
+	OUT="$(PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" alpha 2>&1)"
+	RC=$?
+	status "a skill inside another skill's installed copy, installed alone ($how): exit 0" 0
+	present "a skill inside another skill's installed copy, installed alone ($how): installed" "$T/alpha/notes.txt"
+	present "a skill inside another skill's installed copy, installed alone ($how): the skill is kept" "$T/beta/src/notes.txt"
+done
+set --
 # A link beside the installed copy, to a name that starts the same: not inside it.
 reset
 self_repo
