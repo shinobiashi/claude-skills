@@ -551,8 +551,9 @@ status "a linked skill after another: exit 1" 1
 has "a linked skill after another: the link is named" "'$T/beta' -> ../outside-beta"
 hasnt "a linked skill after another: alpha is not named" "$T/alpha"
 has "a linked skill after another: the heading" "installed skills that are symbolic links (nothing was installed or compared)"
-has "a linked skill after another: why, installing" "Installing would write through a link into what it points to"
-has_line "a linked skill after another: how to remove it" "  rm $T/beta"
+has "a linked skill after another: why, installing" "Installing would write into what a link to a directory points to (rsync --delete follows it)"
+has "a linked skill after another: why, other links" "and fail on any other link;"
+has_line "a linked skill after another: how to remove it" "  rm -- '$T/beta'"
 hasnt "a linked skill after another: no header" "skills/ →"
 hasnt "a linked skill after another: nothing reported as installed" "[install]"
 absent "a linked skill after another: the one before it is not installed either" "$T/alpha"
@@ -566,7 +567,7 @@ RC=$?
 status "a linked skill, stderr: exit 1" 1
 has "a linked skill, stderr: the heading" "installed skills that are symbolic links"
 has "a linked skill, stderr: the link" "'$T/beta' -> ../outside-beta"
-has_line "a linked skill, stderr: how to remove it" "  rm $T/beta"
+has_line "a linked skill, stderr: how to remove it" "  rm -- '$T/beta'"
 OUT="$("$BASH" "$REPO/install.sh" beta 2>/dev/null)"
 if [ -z "$OUT" ]; then ok "a linked skill, stdout: nothing"; else bad "a linked skill, stdout: nothing"; printf '%s\n' "$OUT" | sed 's/^/         | /'; fi
 
@@ -579,11 +580,57 @@ ln -s ../outside-q "$Q/beta"
 OUT="$(CLAUDE_SKILLS_DIR="$Q" "$BASH" "$REPO/install.sh" beta 2>&1)"
 RC=$?
 status "a path that needs quoting: exit 1" 1
+has_line "a path that needs quoting: the rm line" "  rm -- '$SB/it'\\''s a dir/beta'"
 RM_LINE="$(LC_ALL=C grep -E '^  rm ' <<<"$OUT")"
 "$BASH" -c "$RM_LINE" >/dev/null 2>&1
 if [ ! -L "$Q/beta" ] && [ ! -e "$Q/beta" ]; then ok "a path that needs quoting: the rm line removes the link"; else bad "a path that needs quoting: the rm line removes the link (ran: $RM_LINE)"; fi
 present "a path that needs quoting: what the link pointed to is kept" "$SB/outside-q/precious.txt"
 present "a path that needs quoting: the directory holding it is kept" "$Q"
+
+# rm_case LABEL CWD TARGET LINE LINK [LOCALE]: run from CWD with CLAUDE_SKILLS_DIR=TARGET (and
+# LC_ALL=LOCALE, C by default), where the installed beta is LINK, a link to outside-q (made by
+# the caller). The rm line printed is LINE; run as printed from CWD, it removes the link and
+# nothing else (issue #59).
+rm_case() {
+	OUT="$(cd "$2" && LC_ALL="${6:-C}" CLAUDE_SKILLS_DIR="$3" "$BASH" "$REPO/install.sh" beta 2>&1)"
+	RC=$?
+	status "$1: exit 1" 1
+	has_line "$1: the rm line" "$4"
+	RM_LINE="$(LC_ALL=C grep -E '^  rm ' <<<"$OUT")"
+	(cd "$2" && LC_ALL="${6:-C}" "$BASH" -c "$RM_LINE") >/dev/null 2>&1
+	if [ ! -L "$5" ] && [ ! -e "$5" ]; then ok "$1: run as printed, it removes the link"; else bad "$1: run as printed, it removes the link (ran: $RM_LINE)"; fi
+	present "$1: what the link pointed to is kept" "$SB/outside-q/precious.txt"
+}
+# outside_q: the directory the links of rm_case point to.
+outside_q() { mkdir -p "$SB/outside-q"; echo keep >"$SB/outside-q/precious.txt"; }
+
+# A relative target starting with ~: in bash 3.2, %q left the ~ for the shell to expand, and
+# the line removed $HOME/t/beta instead.
+reset
+outside_q
+mkdir -p "$SB/~/t" "$HOME/t"
+ln -s ../../outside-q "$SB/~/t/beta"
+echo keep >"$HOME/t/beta"
+# shellcheck disable=SC2088 # the ~ is meant literally: a directory named ~ in $SB
+rm_case "a target starting with ~" "$SB" "~/t" "  rm -- '~/t/beta'" "$SB/~/t/beta"
+present "a target starting with ~: the same path under HOME is kept" "$HOME/t/beta"
+rm -rf "$HOME/t"
+
+# A relative target starting with -: rm (and readlink) read it as options.
+reset
+outside_q
+mkdir -p "$SB/-t"
+ln -s ../outside-q "$SB/-t/beta"
+rm_case "a target starting with -" "$SB" "-t" "  rm -- '-t/beta'" "$SB/-t/beta"
+has_line "a target starting with -: the link is named" "  '-t/beta' -> ../outside-q"
+
+# A path that is not ASCII, in a UTF-8 locale: in bash 3.2, %q mixed raw bytes and octal
+# escapes, and the line shown on a terminal was garbled.
+reset
+outside_q
+mkdir -p "$SB/日本"
+ln -s ../outside-q "$SB/日本/beta"
+rm_case "a path that is not ASCII" "$SB" "$SB/日本" "  rm -- '$SB/日本/beta'" "$SB/日本/beta" en_US.UTF-8
 
 reset
 linked beta
@@ -610,8 +657,8 @@ run alpha beta gamma
 status "two linked skills: exit 1" 1
 has "two linked skills: the first is named" "'$T/alpha' -> ../outside-alpha"
 has "two linked skills: the second is named" "'$T/gamma' -> ../outside-gamma"
-has_line "two linked skills: how to remove the first" "  rm $T/alpha"
-has_line "two linked skills: how to remove the second" "  rm $T/gamma"
+has_line "two linked skills: how to remove the first" "  rm -- '$T/alpha'"
+has_line "two linked skills: how to remove the second" "  rm -- '$T/gamma'"
 hasnt "two linked skills: beta is not named" "$T/beta"
 absent "two linked skills: beta not installed" "$T/beta"
 link_kept "two linked skills" alpha
@@ -654,7 +701,7 @@ linked_copy beta
 run --check alpha beta
 status "check a linked skill: exit 1" 1
 has "check a linked skill: the link is named" "'$T/beta' -> ../copy-beta"
-has "check a linked skill: why, checking" "--check would compare what it points to"
+has "check a linked skill: why, checking" "--check would compare what a link points to, or call it missing."
 hasnt "check a linked skill: nothing compared" "[ok]"
 hasnt "check a linked skill: no header" "skills/ →"
 still_link "check a linked skill: still a link" beta ../copy-beta

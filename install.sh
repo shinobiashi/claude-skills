@@ -133,8 +133,12 @@ fi
 # An installed skill that is a symbolic link: rsync follows a link to a directory, with or
 # without a trailing slash on the destination, and replaces what it points to with the skill,
 # deleting every file the skill does not have; "--check" would compare what it points to and
-# say nothing. Checked for every selected skill before anything is installed or compared, as
-# the names are. Only the entries are checked: the target directory itself may be a link.
+# say nothing; other links make the install fail and --check call the skill missing. Checked
+# for every selected skill before anything is installed or compared, as the names are. Only
+# the entries are checked: the target directory itself may be a link. Each rm line has the
+# path in single quotes (a ' in it as '\''), after "--": in bash 3.2, %q left a leading ~
+# for the shell to expand into $HOME, and wrote non-ASCII as raw bytes mixed with octal
+# escapes; in both, a path starting with - was read as options.
 links=()
 for skill in "${SELECTED[@]}"; do
     if [ -L "${TARGET_DIR}/${skill}" ]; then links+=("${TARGET_DIR}/${skill}"); fi
@@ -142,10 +146,12 @@ done
 if [ "${#links[@]}" -gt 0 ]; then
     {
         echo "install.sh: installed skills that are symbolic links (nothing was installed or compared):"
-        for link in "${links[@]}"; do echo "  '${link}' -> $(readlink "$link")"; done
-        echo "Installing would write through a link into what it points to (rsync --delete follows it),"
-        echo "and --check would compare what it points to. Remove each link (no trailing slash) and run again:"
-        for link in "${links[@]}"; do printf '  rm %q\n' "$link"; done
+        for link in "${links[@]}"; do echo "  '${link}' -> $(readlink -- "$link")"; done
+        echo "Installing would write into what a link to a directory points to (rsync --delete follows it)"
+        echo "and fail on any other link; --check would compare what a link points to, or call it missing."
+        echo "Remove each link (no trailing slash) and run again:"
+        q="'\\''"
+        for link in "${links[@]}"; do printf "  rm -- '%s'\n" "${link//\'/$q}"; done
     } >&2
     exit 1
 fi
