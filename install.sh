@@ -19,8 +19,8 @@
 # If the installed copy of a skill it would install or compare is a symbolic link
 # (~/.claude/skills/<name> -> elsewhere), it lists every such link and exits 1, also
 # before it changes anything: rsync --delete would write into what the link points to.
-# ~/.claude/skills/ itself may be a link, but not to this repository's skills/, and a skill in
-# skills/ may not be a link to its installed copy (it exits 1 for both).
+# ~/.claude/skills/ itself may be a link, but not to this repository's skills/ or a directory
+# inside it, and a skill in skills/ may not be a link to its installed copy (it exits 1 for all).
 #
 # ~/.claude/skills/ is treated as a build output of this repository:
 # edit skills here, run install.sh, and never hand-edit the installed copies.
@@ -131,6 +131,44 @@ if [ "$SKILLS_DIR" -ef "$TARGET_DIR" ]; then
     } >&2
     exit 1
 fi
+
+# Nor a directory inside skills/ (CLAUDE_SKILLS_DIR=~/Dev/claude-skills/skills/alpha): each skill
+# would be copied into the skills, rsync --delete replacing a skill's directory that has the name
+# of another skill, and cp -R copying a skill into itself until the path is too long. The target
+# is read as mkdir -p would make it: the deepest of its directories that exists, links resolved,
+# then the rest of the path, all directories mkdir makes, so a ".." there is the parent of the
+# one before it. CDPATH is cleared: cd would look for a relative directory there first, and print
+# where it went.
+real_target() {
+    local dir="$TARGET_DIR" rest="" real part parts=()
+    while [ ! -d "$dir" ]; do
+        rest="$(basename -- "$dir")${rest:+/$rest}"
+        dir="$(dirname -- "$dir")"
+    done
+    real="$(CDPATH='' cd -P -- "$dir" && pwd)" || return 1
+    IFS=/ read -r -a parts <<<"$rest"
+    for part in ${parts[@]+"${parts[@]}"}; do
+        case "$part" in
+            ''|.) ;;
+            ..) real="${real%/*}"; real="${real:-/}" ;;
+            *) real="${real%/}/${part}" ;;
+        esac
+    done
+    printf '%s\n' "$real"
+}
+target_real="$(real_target)"
+skills_real="$(cd -P -- "$SKILLS_DIR" && pwd)"
+case "${target_real%/}/" in
+"${skills_real}"/*)
+    {
+        echo "install.sh: the target is inside this repository's skills/ (nothing was installed or compared):"
+        echo "  '${TARGET_DIR}' is '${target_real}', in '${skills_real}'"
+        echo "Each skill would be copied into skills/ (with rsync, over a skill's directory named as another skill)."
+        echo "Point CLAUDE_SKILLS_DIR (or ~/.claude/skills) at a directory apart from skills/, and run again."
+    } >&2
+    exit 1
+    ;;
+esac
 
 # An installed skill that is a symbolic link: rsync follows a link to a directory, with or
 # without a trailing slash on the destination, and replaces what it points to with the skill,

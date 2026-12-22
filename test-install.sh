@@ -520,6 +520,86 @@ has "check, a target linked to skills/: said" "install.sh: the target is this re
 hasnt "check, a target linked to skills/: nothing compared" "[ok]"
 self_kept "check, a target linked to skills/"
 
+# A target inside skills/ (Copilot G2): every skill was copied into the skills, rsync --delete
+# replacing alpha's directory beta (named as the skill beta) and cp -R copying alpha into
+# itself until the path was too long. self_repo's alpha gets that directory.
+inside_repo() { self_repo; mkdir -p "$SB/self/skills/alpha/beta"; echo own >"$SB/self/skills/alpha/beta/own.txt"; }
+inside_kept() {
+	self_kept "$1"
+	present "$1: alpha's directory beta is kept" "$SB/self/skills/alpha/beta/own.txt"
+	absent "$1: no alpha in alpha" "$SB/self/skills/alpha/alpha"
+	absent "$1: no gamma in alpha" "$SB/self/skills/alpha/gamma"
+}
+for how in rsync norsync; do
+	if [ "$how" = rsync ]; then PATH_RUN="$PATH"; else PATH_RUN="$NORSYNC"; fi
+	reset
+	inside_repo
+	OUT="$(CLAUDE_SKILLS_DIR="$SB/self/skills/alpha" PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" 2>&1)"
+	RC=$?
+	status "a target inside skills/ ($how): exit 1" 1
+	has "a target inside skills/ ($how): said" "install.sh: the target is inside this repository's skills/ (nothing was installed or compared)"
+	has "a target inside skills/ ($how): the target is named" "'$SB/self/skills/alpha' is "
+	hasnt "a target inside skills/ ($how): no header" "skills/ →"
+	inside_kept "a target inside skills/ ($how)"
+	reset
+	inside_repo
+	OUT="$(CLAUDE_SKILLS_DIR="$SB/self/skills/alpha/new/t" PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" alpha 2>&1)"
+	RC=$?
+	status "a target not made yet inside skills/ ($how): exit 1" 1
+	has "a target not made yet inside skills/ ($how): said" "the target is inside this repository's skills/"
+	absent "a target not made yet inside skills/ ($how): nothing made" "$SB/self/skills/alpha/new"
+	inside_kept "a target not made yet inside skills/ ($how)"
+	reset
+	inside_repo
+	OUT="$(cd "$SB/self/skills/alpha" && CLAUDE_SKILLS_DIR=t PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" alpha 2>&1)"
+	RC=$?
+	status "a relative target inside skills/ ($how): exit 1" 1
+	has "a relative target inside skills/ ($how): said" "the target is inside this repository's skills/"
+	absent "a relative target inside skills/ ($how): nothing made" "$SB/self/skills/alpha/t"
+	reset
+	inside_repo
+	OUT="$(CLAUDE_SKILLS_DIR="$SB/to-skills/beta/t" PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" alpha 2>&1)"
+	RC=$?
+	status "a target inside skills/ through a link ($how): exit 1" 1
+	has "a target inside skills/ through a link ($how): said" "the target is inside this repository's skills/"
+	absent "a target inside skills/ through a link ($how): nothing made" "$SB/self/skills/beta/t"
+	reset
+	inside_repo
+	OUT="$(CLAUDE_SKILLS_DIR="$SB/self/zz/../skills/beta" PATH="$PATH_RUN" "$BASH" "$SB/self/install.sh" alpha 2>&1)"
+	RC=$?
+	status "'..' after a directory not made yet, into skills/ ($how): exit 1" 1
+	has "'..' after a directory not made yet, into skills/ ($how): said" "the target is inside this repository's skills/"
+	absent "'..' after a directory not made yet, into skills/ ($how): nothing made" "$SB/self/zz"
+	inside_kept "'..' after a directory not made yet, into skills/ ($how)"
+done
+reset
+inside_repo
+OUT="$(CLAUDE_SKILLS_DIR="$SB/self/skills/alpha" "$BASH" "$SB/self/install.sh" --check 2>&1)"
+RC=$?
+status "check, a target inside skills/: exit 1" 1
+has "check, a target inside skills/: said" "the target is inside this repository's skills/"
+hasnt "check, a target inside skills/: nothing compared" "[ok]"
+# Targets beside skills/ are not inside it: '..' out of skills/, and a name that starts the same.
+reset
+self_repo
+OUT="$(CLAUDE_SKILLS_DIR="$SB/self/skills/../elsewhere" "$BASH" "$SB/self/install.sh" alpha 2>&1)"
+RC=$?
+status "'..' out of skills/: exit 0" 0
+present "'..' out of skills/: installed beside skills/" "$SB/self/elsewhere/alpha/SKILL.md"
+OUT="$(CLAUDE_SKILLS_DIR="$SB/self/skills-copy" "$BASH" "$SB/self/install.sh" alpha 2>&1)"
+RC=$?
+status "a target named as skills/ and more: exit 0" 0
+present "a target named as skills/ and more: installed" "$SB/self/skills-copy/alpha/SKILL.md"
+# CDPATH: cd would read a relative directory from there first, here skills/, and print it.
+reset
+self_repo
+mkdir -p "$SB/alpha"
+OUT="$(cd "$SB" && CDPATH="$SB/self/skills" CLAUDE_SKILLS_DIR=alpha/t "$BASH" "$SB/self/install.sh" beta 2>&1)"
+RC=$?
+status "a relative target with CDPATH set: exit 0" 0
+present "a relative target with CDPATH set: installed where it says" "$SB/alpha/t/beta/SKILL.md"
+absent "a relative target with CDPATH set: not in skills/" "$SB/self/skills/alpha/t"
+
 # A skill in skills/ that is a link to its installed copy: that copy is the only one, and
 # without rsync it was deleted. self_repo's alpha is moved into the target and linked back.
 for how in rsync norsync; do
