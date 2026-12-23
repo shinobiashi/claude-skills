@@ -589,8 +589,10 @@ expect "self: a copy under another name stops" has 'started by a suite of'
 echo "== signals"
 # These end by themselves after 20 to 30 seconds, in case the script under test leaves them running.
 repo signals
+# One process has lost its parent before the signal: only its process group says whose it is.
 suite skills/s/scripts/test-long.sh <<'EOS'
 echo $$ >>"$MARKS/pids"
+(bash -c 'echo $$ >>"$MARKS/pids"; exec sleep 30' &)
 bash -c 'echo $$ >>"$MARKS/pids"; sleep 30 & echo $! >>"$MARKS/pids"; wait' && true
 EOS
 suite skills/s/scripts/test-stubborn.sh <<'EOS'
@@ -642,7 +644,7 @@ signalled() {
 	OUT="$(cat "$W/out")"
 }
 mv skills/s/scripts/test-stubborn.sh "$W/stubborn.sh"
-WANT_PIDS=3
+WANT_PIDS=4
 for pair in INT:130 QUIT:131 TERM:143 HUP:129; do
 	sig="${pair%%:*}"
 	signalled "$sig"
