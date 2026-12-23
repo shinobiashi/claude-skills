@@ -95,7 +95,8 @@ echo
 echo "passed: $2, failed: 0"
 EOS
 }
-# run ARGS...: run the script in the current directory.
+# run ARGS...: run the script in the current directory. A scenario that needs suites to run at the same
+# time, or a failed one to run again, passes --jobs: the default is 1 on a machine with few CPUs.
 run() {
 	rm -rf "$TMP_DIR" "$SLOTS" "$MARKS"
 	mkdir -p "$SLOTS" "$MARKS"
@@ -197,7 +198,7 @@ printf '  ok   - nul \000 and \377\376 bytes\n'
 printf 'passed: 1, failed: 0\n'
 EOS
 commit first
-run
+run --jobs 4
 why() { LC_ALL=C grep -qE -- "^FAIL  skills/a/scripts/$1\.sh  .*  <- $2\$" <<<"$OUT"; }
 passed() { LC_ALL=C grep -qE -- "^PASS  skills/a/scripts/$1\.sh  passed=1 failed=0  [0-9]+s\$" <<<"$OUT"; }
 expect "reasons: exit 1" exited 1
@@ -322,6 +323,19 @@ expect "--jobs 3: three at the same time, never more" most_is 3
 run --jobs 1
 expect "--jobs 1: one at a time" most_is 1
 
+# default_jobs CPUS N: with CPUS processors, the default is N.
+default_jobs() {
+	printf '#!/bin/sh\necho %s\n' "$1" >"$FAKEBIN/getconf"
+	chmod +x "$FAKEBIN/getconf"
+	run
+	rm "$FAKEBIN/getconf"
+	has_line "  6 suites, 6 runs, up to $2 at the same time"
+}
+expect "1 CPU: one at a time" default_jobs 1 1
+expect "6 CPUs: 4 at the same time" default_jobs 6 4
+expect "64 CPUs: 8 at the same time" default_jobs 64 8
+expect "an unknown number of CPUs: one at a time" default_jobs undefined 1
+
 echo "== the report is in the order of the names"
 repo order
 suite skills/o/scripts/test-1.sh <<'EOS'
@@ -355,7 +369,7 @@ exit 1
 EOS
 good skills/r/scripts/test-good.sh 1
 commit first
-run
+run --jobs 4
 expect "again: exit 1 even if it passes alone" exited 1
 expect "again: failed only in parallel" has_line \
 	'FAILED: skills/r/scripts/test-first-only.sh: exit 1; failed is 1 (failed only in parallel)'
@@ -415,6 +429,15 @@ EOS
 chmod +x "$W/it's venv/bin/python3"
 run --python "$W/it's venv/bin/python3"
 expect "--python: started by its own path, as a venv needs" saw "python=it's venv"
+# A python3 in PATH that is a shim: it puts a directory with another python3 first in PATH.
+mkdir "$W/shim"
+cp "$W/other/mypython" "$W/shim/python3"
+# shellcheck disable=SC2016  # expanded by the shim
+printf '#!/bin/sh\nPATH="%s:$PATH" exec "%s" "$@"\n' "$W/shim" "$(command -v python3)" >"$FAKEBIN/python3"
+chmod +x "$FAKEBIN/python3"
+run --python "$W/it's venv/bin/python3"
+rm "$FAKEBIN/python3"
+expect "--python: also when the python3 in PATH is a shim that changes PATH" saw "python=it's venv"
 mkdir relative
 RELATIVE="$TMP_DIR"
 TMP_DIR=relative/test-all.fixed
@@ -441,7 +464,7 @@ echo "  ok   - one"
 if [ -n "${TEST_BASH:-}" ]; then echo "  FAIL - only here"; echo "passed: 1, failed: 1"; exit 1; fi
 echo "passed: 1, failed: 0"
 EOS
-run --matrix
+run --matrix --jobs 4
 expect "--matrix: run again in the same environment" has_line \
 	'FAILED: [2] skills/e/scripts/test-env.sh: exit 1; failed is 1 (failed again alone)'
 expect "--matrix: the other environment passed" has_re '^runs: 3 passed, 1 failed; '
@@ -534,6 +557,23 @@ run
 expect "a suite that git ignores: exit 0" exited 0
 expect "a suite that git ignores: not called clean" has_line "commit: $(git rev-parse HEAD) with uncommitted changes:"
 expect "a suite that git ignores: named" has_line '    !! skills/hidden/scripts/test-h.sh (a suite that git ignores)'
+expect "a suite that git ignores: not moved" lacks 'WARNING'
+suite skills/hidden/scripts/test-h.sh <<'EOS'
+echo "  ok   - one"
+echo "passed: 1, failed: 0"
+echo "# $$" >>"$0"
+EOS
+run
+expect "a suite that git ignores and that changes" has_line "$MOVED"
+rm -r skills/hidden
+ln -s nowhere link
+suite skills/v/scripts/test-v.sh <<'EOS'
+ln -sfn "elsewhere-$$" link
+echo "  ok   - one"
+echo "passed: 1, failed: 0"
+EOS
+run
+expect "an untracked link that points elsewhere" has_line "$MOVED"
 
 echo "== the script itself among the suites"
 repo self

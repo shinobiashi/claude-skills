@@ -338,8 +338,15 @@ else
 	add_env "$WANT_BASH" "$WANT_PYTHON"
 fi
 
+# The suites that git ignores, NUL-separated: they are in no commit, and `git status` does not list them.
+# (Not in a command substitution: bash 3.2 runs the ERR trap there also when the failure is expected.)
+rc=0
+printf '%s\0' "${FOUND[@]}" >"${WORK}/found"
+git -C "$TOP" check-ignore -z --stdin <"${WORK}/found" >"${WORK}/ignored" || rc=$?
+if [ "$rc" -gt 1 ]; then die "git check-ignore failed in ${TOP}"; fi
+
 # state FILE: into FILE, what identifies the version under test: HEAD, the paths with changes, the
-# changes of tracked files, and the checksums of the untracked ones.
+# changes of tracked files, and the target and checksum of each untracked file and ignored suite.
 state() {
 	local f
 	git -C "$TOP" ls-files -z --others --exclude-standard --full-name >"${WORK}/untracked" ||
@@ -348,25 +355,21 @@ state() {
 		git -C "$TOP" rev-parse HEAD
 		git --no-optional-locks -C "$TOP" status --porcelain --untracked-files=all
 		git --no-optional-locks -C "$TOP" diff HEAD --no-ext-diff --no-textconv --binary
+		cat "${WORK}/untracked" "${WORK}/ignored" >"${WORK}/files"
 		while IFS= read -r -d '' f; do
-			if [ -f "${TOP}/${f}" ] && [ ! -L "${TOP}/${f}" ]; then
+			if [ -L "${TOP}/${f}" ]; then readlink "${TOP}/${f}" || echo "not readable"; fi
+			if [ -f "${TOP}/${f}" ]; then
 				cksum <"${TOP}/${f}" 2>/dev/null || echo "not readable"
 			fi
-		done <"${WORK}/untracked"
+		done <"${WORK}/files"
 	} >"$1" || die "git could not tell the state of ${TOP}"
 }
 state "${WORK}/before"
 CHANGES="$(git --no-optional-locks -C "$TOP" status --porcelain --untracked-files=all)" || die "git status failed in ${TOP}"
-# A suite that git ignores is in no commit, and `git status` does not list it.
-# (Not in a command substitution: bash 3.2 runs the ERR trap there also when the failure is expected.)
-rc=0
-printf '%s\n' "${FOUND[@]}" >"${WORK}/found"
-git -C "$TOP" check-ignore --stdin <"${WORK}/found" >"${WORK}/ignored" || rc=$?
-if [ "$rc" -gt 1 ]; then die "git check-ignore failed in ${TOP}"; fi
-if [ -s "${WORK}/ignored" ]; then
+while IFS= read -r -d '' f; do
 	CHANGES="${CHANGES}${CHANGES:+
-}$(LC_ALL=C awk '{ print "!! " $0 " (a suite that git ignores)" }' "${WORK}/ignored")"
-fi
+}!! ${f} (a suite that git ignores)"
+done <"${WORK}/ignored"
 
 # Running ----------------------------------------------------------------------------------------
 
@@ -396,11 +399,13 @@ done
 #   with nothing to find it by. Without a terminal, reading /dev/tty fails; it cannot stop the suite.
 # - A child started with & ignores INT and QUIT and passes that on, and a suite that sends itself an INT
 #   then fails. bash 3.2 cannot set them back. python3 itself starts with PIPE and XFSZ ignored.
+# - With the PATH that it is given: a python3 that is a shim (pyenv) puts its own directory first.
 LAUNCH='import os, signal, sys
 if os.getpgrp() != os.getpid():
     os.setsid()
 for name in ("SIGINT", "SIGQUIT", "SIGPIPE", "SIGXFSZ"):
     signal.signal(getattr(signal, name), signal.SIG_DFL)
+os.environ["PATH"] = sys.argv[2]
 os.execvp("bash", ["bash", sys.argv[1]])'
 
 # start RUN LOG: start the suite of RUN in the background, with its output in LOG.
@@ -413,7 +418,7 @@ start() {
 		if [ -n "${ENV_PYTHON[$e]}" ]; then export PYTHON="${ENV_PYTHON[$e]}"; fi
 		export TEST_ALL_TOP="$TOP"
 		cd "$TOP" || exit 126
-		exec "$LAUNCHER" -I -c "$LAUNCH" "$suite"
+		exec "$LAUNCHER" -I -c "$LAUNCH" "$suite" "$PATH"
 	) </dev/null >"$2" 2>&1 &
 }
 
