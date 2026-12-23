@@ -251,6 +251,13 @@ expect "one name: only its suites" ran skills/beta/scripts/test-c.sh
 run alpha/ -- alpha beta
 expect "names: a trailing slash, a name twice, --" ran skills/alpha/scripts/test-a.sh \
 	skills/alpha/scripts/test-b.sh skills/beta/scripts/test-c.sh
+good skills/.dotted/scripts/test-d.sh 1
+run .dotted
+expect "a name that starts with a dot" ran skills/.dotted/scripts/test-d.sh
+run
+expect "every suite: also of a name that starts with a dot" ran skills/.dotted/scripts/test-d.sh \
+	skills/alpha/scripts/test-a.sh skills/alpha/scripts/test-b.sh skills/beta/scripts/test-c.sh test-top.sh
+rm -r skills/.dotted
 ln -s alpha skills/linked
 mkdir skills/inside && ln -s ../alpha/scripts skills/inside/scripts
 # refused NAME REASON: exit 2 with the reason, and no suite ran, not even those of a good name.
@@ -438,13 +445,30 @@ chmod +x "$FAKEBIN/python3"
 run --python "$W/it's venv/bin/python3"
 rm "$FAKEBIN/python3"
 expect "--python: also when the python3 in PATH is a shim that changes PATH" saw "python=it's venv"
-mkdir relative
+# From another directory than the one that the suites run in: there the relative path names nothing.
+mkdir skills/relative
 RELATIVE="$TMP_DIR"
 TMP_DIR=relative/test-all.fixed
+cd skills || exit 2
 run --bash "$W/other/mybash"
+cd "$R" || exit 2
 expect "--bash: with a relative TMPDIR" saw 'inner=other'
 TMP_DIR="$RELATIVE"
-rmdir relative
+rmdir skills/relative
+# PATH with a relative entry: it means another directory where the suites run, or none.
+mkdir -p skills/bin
+# shellcheck disable=SC2016  # expanded by the fake python3
+printf '#!/bin/sh\ncase "$*" in *platform*) echo 9.9.9 ;; *) exec "%s" "$@" ;; esac\n' "$(command -v python3)" >skills/bin/python3
+chmod +x skills/bin/python3
+cd skills || exit 2
+RELATIVE="$PATH"
+PATH="./bin:$PATH"
+run
+PATH="$RELATIVE"
+cd "$R" || exit 2
+expect "a relative entry of PATH: exit 0" exited 0
+expect "a relative entry of PATH: the header names the python3 of the suites" lacks 'python3 9.9.9'
+rm -r skills/bin
 cd "$W/other" && cp -R "$R/." "$W/other/tree" && cd "$W/other/tree" || exit 2
 run --bash ../mybash
 expect "--bash: a relative path" saw "suite=other TEST_BASH=$W/other/mybash PYTHON=unset"

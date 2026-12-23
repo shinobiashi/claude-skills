@@ -120,7 +120,8 @@ if ! TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || [ -z "$TOP" ]; then
 fi
 # A copy or a link of this script under another name like test-*.sh would run itself without end.
 if [ "${TEST_ALL_TOP:-}" = "$TOP" ]; then die "started by a suite of ${TOP} that it is running"; fi
-LAUNCHER="$(command -v python3)" || die "python3 is not installed"
+# Looked up at the top, where the suites run: PATH may have relative entries.
+LAUNCHER="$(cd "$TOP" && command -v python3)" || die "python3 is not installed (or only in a relative entry of PATH)"
 if ! HEAD_SHA="$(git -C "$TOP" rev-parse --verify --quiet 'HEAD^{commit}')"; then
 	die "no commit yet in ${TOP}"
 fi
@@ -152,7 +153,7 @@ add_suites() {
 FOUND=()
 if [ "${#RAW[@]}" -eq 0 ]; then
 	add_suites ""
-	for dir in "${TOP}/skills/"*; do
+	for dir in "${TOP}/skills/"* "${TOP}/skills/".[!.]*; do
 		[ -d "$dir" ] || continue
 		before="${#FOUND[@]}"
 		add_suites "skills/${dir##*/}/scripts/"
@@ -319,9 +320,10 @@ add_env() {
 		printf '#!/bin/sh\nexec '\''%s'\'' "$@"\n' "${p//\'/$quote}" >"${bin}/python3"
 		chmod +x "${bin}/python3"
 	fi
+	# Asked at the top, where the suites run: PATH may have relative entries.
 	# shellcheck disable=SC2016  # expanded by the bash that is asked
-	bv="$(PATH="$path" bash -c 'echo "$BASH_VERSION"' 2>/dev/null)" || bv=
-	pv="$(PATH="$path" python3 -c 'import platform; print(platform.python_version())' 2>/dev/null)" || pv=
+	bv="$(cd "$TOP" && PATH="$path" bash -c 'echo "$BASH_VERSION"' 2>/dev/null)" || bv=
+	pv="$(cd "$TOP" && PATH="$path" python3 -c 'import platform; print(platform.python_version())' 2>/dev/null)" || pv=
 	if [ -z "$bv" ]; then die "cannot run ${b:-bash} (not a bash?)"; fi
 	if [ -z "$pv" ]; then die "cannot run ${p:-python3} (not a python3?)"; fi
 	ENV_BIN+=("$bin")
