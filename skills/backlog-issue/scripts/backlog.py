@@ -24,10 +24,12 @@ branches (R1-X1), so when several rows have it, --line picks one of them: it
 narrows the match and never replaces it. No row, or more than one, is exit 2
 with the candidates, and the file is not touched.
 
-A "|" separates cells unless a backslash comes right before it or it is inside
-a code span. GitHub does split inside code spans, so it shows such a row with
-its columns shifted; here the row is read as it was meant. A row that has the
-header's number of cells neither way is never written.
+A "|" separates cells unless a backslash comes right before it. When that gives
+more cells than the header has, a "|" inside a code span is text (`a|b`):
+the separators are then the ones with white space on both sides. GitHub does
+split inside code spans, so it shows such a row with its columns shifted; here
+it is read as it was meant. A row that has the header's number of cells neither
+way is never written.
 
 Exit codes: 0 done; 2 usage, no such row, more than one, or a row or a value
 that cannot be written safely.
@@ -44,6 +46,7 @@ import tempfile
 
 DATE, ID, SEVERITY, CONTENT, STATUS = '追記日', 'ID', '重大度', '内容', '起票状況'
 PENDING = '未起票'.encode()
+PIPE_RE = re.compile(rb'(?<!\\)\|')  # GitHub: escaped by the byte before it, whatever is before that
 DELIMITER_RE = re.compile(rb'^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$')
 
 
@@ -57,39 +60,53 @@ def text(raw):
 
 # ---- reading a row ---------------------------------------------------------
 
-def split(line, code_spans):
-    """The (start, end) of every cell of a table row. With code_spans, a "|"
-    inside a code span is part of the cell."""
-    at = len(line) - len(line.lstrip())
-    if line[at:at + 1] != b'|':
-        return []
-    cells = []
-    at += 1
-    start = at
-    while at < len(line):
-        char = line[at:at + 1]
-        if char == b'|' and line[at - 1:at] != b'\\':
-            cells.append((start, at))
-            start = at + 1
-        elif char == b'\\' and line[at + 1:at + 2] in (b'\\', b'`'):
+def bounds_of(line):
+    """The positions of every "|" with no backslash right before it, and the
+    end of a row that does not end with one."""
+    bounds = [match.start() for match in PIPE_RE.finditer(line)]
+    if not bounds or line[:bounds[0]].strip():
+        return []  # a row starts with a "|"
+    if line[bounds[-1] + 1:].strip():
+        bounds.append(len(line))
+    return bounds
+
+
+def between(bounds):
+    return [(start + 1, end) for start, end in zip(bounds, bounds[1:])]
+
+
+def in_code(cell):
+    """Whether every "|" of the cell is escaped or inside a code span."""
+    at = 0
+    while at < len(cell):
+        char = cell[at:at + 1]
+        if char == b'|' and cell[at - 1:at] != b'\\':
+            return False
+        if char == b'\\' and cell[at + 1:at + 2] in (b'\\', b'`'):
             at += 1  # an escaped backtick opens no code span
-        elif char == b'`' and code_spans:
-            run = re.compile(rb'`+').match(line, at).group()
-            close = re.compile(rb'(?<!`)' + run + rb'(?!`)').search(line, at + len(run))
+        elif char == b'`':
+            run = re.compile(rb'`+').match(cell, at).group()
+            close = re.compile(rb'(?<!`)' + run + rb'(?!`)').search(cell, at + len(run))
             at = (close.end() if close else at + len(run)) - 1
         at += 1
-    if line[start:].strip():
-        cells.append((start, len(line)))  # no "|" at the end of the row
-    return cells
+    return True
 
 
 def cells_of(line, count):
-    """The cells of a row of a table with count columns, or None."""
-    for code_spans in (True, False):
-        cells = split(line, code_spans)
-        if len(cells) == count:
-            return cells
-    return None
+    """The (start, end) of the cells of a row of a table with count columns, or
+    None when the row does not say for sure where they are."""
+    bounds = bounds_of(line)
+    if len(bounds) > count + 1:
+        # Some "|" are text in a code span. Those with white space on both sides
+        # are the separators; each other one has to be in a code span of its own
+        # cell. Pairing the backticks over the whole row instead would join two
+        # cells that have a lone one each, and mark would write into the wrong
+        # cell when the count comes out right by chance.
+        bounds = [at for at in bounds if at in (bounds[0], bounds[-1])
+                  or line[at - 1:at].isspace() and line[at + 1:at + 2].isspace()]
+        if not all(in_code(line[start:end]) for start, end in between(bounds)):
+            return None
+    return between(bounds) if len(bounds) == count + 1 else None
 
 
 class Row:
@@ -101,7 +118,7 @@ class Row:
         self.readable = self.spans is not None
         if not self.readable:
             # Its first cells are most likely right: enough to name the row.
-            self.spans = split(line, True)
+            self.spans = between(bounds_of(line))
 
     @property
     def number(self):
@@ -144,9 +161,9 @@ def rows_of(lines):
             if columns:
                 rows.append(Row(index, line, columns))
         else:
-            header = [text(line[a:b].strip()) for a, b in split(line, True)]
+            header = [text(line[a:b].strip()) for a, b in between(bounds_of(line))]
             below = lines[index + 1] if index + 1 < len(lines) else b''
-            if b'|' in below and DELIMITER_RE.match(below) and len(split(below, True)) == len(header):
+            if b'|' in below and DELIMITER_RE.match(below) and len(between(bounds_of(below))) == len(header):
                 # A table without an ID column is not a backlog: skipped.
                 columns = {name: at for at, name in enumerate(header)} if ID in header else {}
                 if columns and len(columns) != len(header):
@@ -281,7 +298,7 @@ def cell_value(name, value):
         raise Refused('the new %s is empty' % name)
     if b'\n' in raw or b'\r' in raw:
         raise Refused('the new %s has a line break: a table cell is one line' % name)
-    if re.search(rb'(?<!\\)\|', raw):
+    if PIPE_RE.search(raw):
         raise Refused('the new %s has a "|": write it as "\\|"' % name)
     return raw
 

@@ -175,16 +175,36 @@ row '| d | R1-L1 | Low | a ` b | c | 未起票 |' >"$F"
 row '| d | R1-L1 | Low | a ` b | c | #56 `x |' >"$W/want"
 run mark R1-L1 '#56 `x' --file "$F"
 expect "a lone backtick in the row and one in the new value do not join cells" same
-row '| d | R1-L1 | Low | `x|y` | a ` b | 未起票 |' >"$F"
+
+# Backticks paired over the whole row gave 6 cells here too, the wrong ones, and
+# mark deleted a part of the cell before the status.
+row '| d | R1-L1 | Low | w | a ` b | `x|y` z ` w |' >"$F"
+row '| d | R1-L1 | Low | w | a ` b | #56 |' >"$W/want"
+run mark R1-L1 '#56' --file "$F"
+expect "a lone backtick before a pipe in a code span of the status" same
+row '| d | R1-L1 | Low | w | a ` b `c|d` | 解消 `x` |' >"$F"
 cp "$F" "$W/want"
-run mark R1-L1 '#56 `x' --file "$F"
-expect "a new value whose backtick would pair with one in the row is refused" \
-	refused 'with the new value the cells of line 3 would be read differently'
+run mark R1-L1 '#56' --file "$F"
+expect "a pipe that a lone backtick leaves outside the code spans is refused" \
+	refused 'the cells of the row cannot be told apart'
+row '| d | R1-L1 | Low | w | `c | d` | 未起票 |' >"$F"
+cp "$F" "$W/want"
+run mark R1-L1 '#56' --file "$F"
+expect "a pipe with spaces around it in a code span is refused" \
+	refused 'the cells of the row cannot be told apart'
 row '|d|R1-L1|Low|x|y|未起票|' >"$F"
 cp "$F" "$W/want"
 run mark R1-L1 $'#56 \\' --file "$F"
 expect "a new value whose backslash would escape the pipe is refused" \
 	refused 'with the new value the cells of line 3 would be read differently'
+
+{
+	row '| d | R1-L1 | Low | x | y | 未起票 |'
+	echo '| d | R1-L1 | Low | a | b | c | 未起票 |'
+} >"$F"
+cp "$F" "$W/want"
+run mark R1-L1 '#56' --file "$F"
+expect "a row that cannot be read still counts as a row with the ID" refused '2 rows have the ID "R1-L1"'
 
 echo "values"
 
