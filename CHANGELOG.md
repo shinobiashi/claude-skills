@@ -5,6 +5,9 @@
 ## [Unreleased]
 
 ### Added
+- `skill-cycle`（`.claude/skills/skill-cycle/`。このリポジトリ専用で、配置されない）: `dev-cycle` をこのリポジトリで回すための差分だけを書いたプロジェクトスキル（issue #100）。使わない手順（CI 待ち・見た目の確認）、worktree の作り方、ゲートで Codex に依頼し Copilot は待つだけにするコマンド、PR 本文を push の前に直す順番、配置はマージの後、を手順の形にした。`dev-cycle` の本文は写していない。
+  あわせて `CLAUDE.md`（31,113 バイト・39 項目。セッションの始まりに毎回読み込まれる）を 7,568 バイトに減らした。12 項目を残し、27 項目を `skill-cycle` の `references/`（`writing-scripts.md`・`quality-checks.md`・`review-and-gates.md`）へ移した。項目の文は変えていない（元の空でない 43 行が、移した後のファイルのどれかに 1 回ずつある）。
+  `.claude/rules/`（パス指定のルール）は使わない。`main` の作業ツリーで始めたセッションから別の場所の worktree のファイルを読んでも、`main` 側・worktree 側のどちらのルールも届かなかった（Claude Code 2.1.357 で実測。`main` のファイルを読めば届く）。
 - `test-all.sh`（リポジトリ直下。配置されない）: 全スイート（トップの `test-*.sh` と `skills/*/scripts/test-*.sh`）を流し、件数が合うかを確かめる（issue #93。`--all-checks` は残っている）。スキル名を渡すとその分だけ流す。
   - 終了コードが 0 でない・結果の行が読めない・failed が 0 でない・passed が 0・`ok` の行数と passed が違う・`FAIL` の行数と failed が違う、のどれかで exit 1。結果の行は今ある 4 つの形を行全体で読み、スイートの側は変えていない
   - 並列に流す（既定は CPU の数 − 2、最大 8。`--jobs N`）。落ちたスイートは 1 本だけで流し直し、「並列でだけ落ちた」と分けて出す（通っても exit 1）
