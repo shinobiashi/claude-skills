@@ -1153,7 +1153,16 @@ started36() { [ "$(grep -c . started.txt 2>/dev/null)" = 2 ]; }
 for _ in $(seq 1 100); do started36 && break; sleep 0.1; done
 if started36; then
 	RUNNERS36="$(sort runner36.pid)"
-	alive36() { local pid; for pid in $RUNNERS36; do kill -0 "$pid" 2>/dev/null && return 0; done; return 1; }
+	# Not kill -0: it succeeds for a zombie too, and a runner whose bash ended
+	# first stays one in a container whose PID 1 reaps no orphans.
+	alive36() {
+		local pid
+		for pid in $RUNNERS36; do
+			case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|*Z*) ;; *) return 0 ;; esac
+		done
+		return 1
+	}
+	alive36; ALIVE36=$? # before the line runs: the check after it can fail
 	kill -TERM "$PID"
 	CHILD36=""
 	STOP36=""
@@ -1173,7 +1182,7 @@ if started36; then
 			OUT="$(cat wait.out)"
 			check "sigterm alone, slow entry: the line stops it, STOPPED, the file restored, exit 143" "$( [ "$STATUS" -eq 143 ] && has 'STOPPED     capability: interrupted (the file is as before)' && has '1 of 2 entries: 1 STOPPED' && clean_tree && started36 && echo 0 || echo 1 )"
 			for _ in $(seq 1 20); do alive36 || break; sleep 0.1; done
-			check "sigterm alone, slow entry: the line stops both runners under the test command's bash too" "$(alive36 && echo 1 || echo 0)"
+			check "sigterm alone, slow entry: the line stops both runners under the test command's bash too" "$( [ "$ALIVE36" -eq 0 ] && ! alive36 && echo 0 || echo 1 )"
 			;;
 		*)
 			bad "sigterm alone, slow entry: names it, with a command line of its own for its pid"
