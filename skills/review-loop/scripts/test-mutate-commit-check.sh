@@ -19,6 +19,22 @@ ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 check() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi }
 
+# Starts a command with INT, TERM and HUP at their defaults, as a terminal does.
+# This suite may itself have been started with one of them ignored (nohup, or
+# "&" in a script, which ignores INT), and what it starts with "&" ignores INT:
+# a shell cannot trap a signal it was started with ignored, and neither script
+# undoes that, so a scenario that sends one would test nothing (issue #40).
+cat > "$W/start.py" <<'EOF'
+import os
+import signal
+import sys
+
+# SIGPIPE: Python ignores it from its own start.
+for name in ('SIGINT', 'SIGTERM', 'SIGHUP', 'SIGPIPE'):
+    signal.signal(getattr(signal, name), signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])
+EOF
+
 # Runs the script; OUT holds stdout and stderr, STATUS the exit status.
 run() { OUT="$("$RUN_BASH" "$SCRIPT" "$@" 2>&1)"; STATUS=$?; }
 has() { grep -qF -e "$1" <<<"$OUT"; }
@@ -236,6 +252,18 @@ check "autocrlf: --replace keeps CRLF" "$( [ "$(git cat-file blob "$(out_sha):cr
 git config core.autocrlf false
 run --dry-run --replace crlf.txt $'one\ntwo' $'1\n2'
 check "crlf: a multi-line OLD written with \\n matches CRLF, and NEW takes CRLF" "$( [ "$(git cat-file blob "$(out_sha):crlf.txt" | od -An -c | tr -s ' ')" = "$(printf '1\r\n2\r\n' | od -An -c | tr -s ' ')" ] && echo 0 || echo 1 )"
+# A lone CR left right before an LF would read as one line end (CRLF), as in
+# mutate-check.sh (issue #40).
+printf 'a\rX\nb\rdrop\n\nc\n' > "$W/cr"
+JOINS='mutate-commit-check.sh: could not apply the mutation: it would leave a lone CR right before an LF, and the two line ends would read as one (CRLF)'
+run --dry-run --put cr.txt "$W/cr" --replace cr.txt 'X' ''
+check "lone CR: --replace that joins it with an LF is refused" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e "$JOINS" <<<"$OUT" && [ -z "$(out_sha)" ] && echo 0 || echo 1 )"
+run --dry-run --put cr.txt "$W/cr" --delete-matching cr.txt 'drop'
+check "lone CR: --delete-matching that joins it with an LF is refused" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e "$JOINS" <<<"$OUT" && [ -z "$(out_sha)" ] && echo 0 || echo 1 )"
+run --dry-run --replace crlf.txt $'one\r\n' $'1\r\n1b\r\n'
+check "crlf: a NEW written with CRLF applies" "$( [ "$STATUS" -eq 0 ] && [ "$(git cat-file blob "$(out_sha):crlf.txt" | od -An -c | tr -s ' ')" = "$(printf '1\r\n1b\r\ntwo\r\n' | od -An -c | tr -s ' ')" ] && echo 0 || echo 1 )"
+run --dry-run --put cr.txt "$W/cr" --replace cr.txt 'X' 'Y'
+check "lone CR: a --replace that joins no line ends applies" "$( [ "$STATUS" -eq 0 ] && [ "$(git cat-file blob "$(out_sha):cr.txt" | od -An -c | tr -s ' ')" = "$(printf 'a\rY\nb\rdrop\n\nc\n' | od -An -c | tr -s ' ')" ] && echo 0 || echo 1 )"
 printf 'bin\377ary\n' > "$W/binary"
 run --dry-run --put bin.dat "$W/binary" --replace bin.dat 'bin' 'x'
 check "non-UTF-8: --replace says so and exits 2" "$( [ "$STATUS" -eq 2 ] && has 'is not UTF-8 text' && echo 0 || echo 1 )"
@@ -343,7 +371,7 @@ cat > "$W/fakebin/mktemp" <<EOF
 mkdir -p "$W/fixed-tmp" && echo "$W/fixed-tmp"
 EOF
 chmod +x "$W/fakebin/mktemp"
-run_fixed() { OUT="$(PATH="$W/fakebin:$PATH" "$RUN_BASH" "$SCRIPT" "$@" 2>&1)"; STATUS=$?; }
+run_fixed() { OUT="$(PATH="$W/fakebin:$PATH" python3 "$W/start.py" "$RUN_BASH" "$SCRIPT" "$@" 2>&1)"; STATUS=$?; }
 # What the check saw goes to a file: its output is not printed on CAUGHT.
 SEEN="$W/seen.txt"
 run_fixed --test-cmd '{ echo "index=${GIT_INDEX_FILE-unset} literal=${GIT_LITERAL_PATHSPECS-unset}"; test -f '"$W"'/fixed-tmp/index && echo "index file found"; } > '"$SEEN"'; '"$CHECK" --remove license.txt

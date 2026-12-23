@@ -12,15 +12,17 @@ wrong:
     (--replace-file), never through shell quoting.
   - OLD must occur exactly once in the file, overlapping places counted ("aa"
     is twice in "aaa"). mutate-check.sh replaces the first occurrence; an OLD
-    found twice would break some other place than the guard. Such an entry, and one whose OLD is gone (a stale entry), is an
-    ERROR, and the remaining entries still run. OLD is counted the way
-    mutate-check.sh reads the file and OLD (text mode: \\r\\n and a lone \\r
-    read as \\n), so an OLD written with \\n is found in a CRLF file.
+    found twice would break some other place than the guard. Such an entry,
+    and one whose OLD is gone (a stale entry), is an ERROR, and the remaining
+    entries still run. OLD is counted the way mutate-check.sh looks for it
+    (\\r\\n and a lone \\r read as \\n, on both sides), so an OLD written with
+    \\n is found in a CRLF file.
   - After every entry the file is compared with its bytes before the entry.
     When it differs (mutate-check.sh was killed hard, ...), it is written back
-    from that copy and the batch stops, after the counts of the entries so far
-    (the signal that killed mutate-check.sh, if one did, is named). When it
-    cannot be written back, those bytes are saved to a directory of their own
+    from that copy, the entry is an ERROR whatever its tests said, and the
+    batch stops, after the counts of the entries so far, this one too (the
+    signal that killed mutate-check.sh, if one did, is named). When it cannot
+    be written back, those bytes are saved to a directory of their own
     (outside the batch's temporary directory, which goes when it ends) and
     named. When mutate-check.sh left its own
     pre-run copy behind (its restore failed: the RESTORE FAILED line; it was
@@ -42,8 +44,9 @@ wrong:
     closed terminal). A Ctrl-C, SIGTERM or SIGHUP that reaches this script
     alone lets the running entry finish: its verdict is kept, then the batch
     stops. Still running 2 seconds after the signal, the entry is named on
-    stderr, with mutate-check.sh's pid to stop it sooner. SIGHUP ignored when
-    the batch starts (nohup) stays ignored.
+    stderr, with a command line that stops it sooner (mutate-check.sh and
+    every process under it). A signal ignored when the batch starts stays
+    ignored: SIGHUP under nohup, SIGINT for a job a script starts with "&".
 
 The JSON file:
 
@@ -81,10 +84,11 @@ One line per entry as it finishes:
   STOPPED      a signal interrupted it (the file is as before; when only
                git still sees a change, with mutate-check.sh's RESTORE FAILED
                line saying the bytes are back)
-then the counts and the names of the entries that were not caught. A guard
-that another one already covers shows up there too: whether that is a gap is
-the reader's call. What the terminal cannot encode (a Japanese name on an
-ASCII-only stream) is printed escaped (\\u6a29).
+then the counts (of every entry that started, a STOPPED one too) and the names
+of the entries that were not caught. A guard that another one already covers
+shows up there too: whether that is a gap is the reader's call. What the
+terminal cannot encode (a Japanese name on an ASCII-only stream) is printed
+escaped (\\u6a29).
 
   --dry-run   apply and restore each mutation (mutate-check.sh --dry-run): the
               entries still apply, nothing is run
@@ -171,11 +175,13 @@ class Signals:
 
     def __enter__(self):
         for signum in SIGNALS:
-            # SIGHUP ignored from the start (nohup) stays ignored. A handler
-            # here undid it for this script and, reset to the default by exec,
-            # for mutate-check.sh and its tests: closing the terminal stopped
-            # a batch started to outlive it.
-            if signum == signal.SIGHUP and signal.getsignal(signum) == signal.SIG_IGN:
+            # A signal ignored from the start stays ignored: SIGHUP under
+            # nohup, SIGINT for a job a script starts with "&". A handler here
+            # undid it for this script and, reset to the default by exec, for
+            # mutate-check.sh and its tests: closing the terminal, or a Ctrl-C
+            # meant for the script in front, stopped a batch started to outlive
+            # it (issue #40: SIGHUP alone was left ignored).
+            if signal.getsignal(signum) == signal.SIG_IGN:
                 continue
             self.saved[signum] = signal.signal(signum, self.handler)
         return self
@@ -286,8 +292,8 @@ def command(entry, work, dry_run):
 
 
 def as_read(text):
-    """Text as mutate-check.sh's Python reads it from a file: open() in text
-    mode turns \\r\\n, then a lone \\r, into \\n."""
+    """Text as mutate-check.sh compares it: it reads the bytes of the file and
+    of OLD, and looks for OLD with \\r\\n, then a lone \\r, read as \\n."""
     return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
@@ -308,7 +314,7 @@ def precheck(entry, body, dry_run):
     if not dry_run and 'test_cmd' not in entry and not os.environ.get('MUTATE_CHECK_TEST_CMD'):
         return 'no "test_cmd" (give one at the top or in the entry, or set MUTATE_CHECK_TEST_CMD)'
     if 'replace' in entry:
-        # mutate-check.sh reads the file and OLD (--replace-file) in text mode.
+        # mutate-check.sh looks for OLD with the line ends of both read as \n.
         count = occurrences(as_read(body), as_read(entry['replace'][0]))
         if count == 0:
             return f'OLD is not in {entry["file"]} (a stale entry?)'
@@ -457,6 +463,18 @@ def rescue(path, before):
     return kept
 
 
+def stop_command(pid):
+    """A command line that sends TERM to mutate-check.sh (pid), then to every
+    process under it, parents first. The tree is read when the line runs, not
+    when it is printed: by then the tests have started others. `pkill -P`
+    reached the direct child only: of a test_cmd such as "a && b" that is the
+    bash running it, and the runner under it went on, on the restored file
+    (issue #40)."""
+    walk = ('{c[$2]=c[$2]" "$1} END{q[n=1]=%d; for(i=1;i<=n;i++){print q[i]; '
+            'm=split(c[q[i]],k); for(j=1;j<=m;j++)q[++n]=k[j]}}' % pid)
+    return f"kill -TERM $(ps -A -o pid= -o ppid= | awk '{walk}')"
+
+
 def run(args, signals, name):
     """Run mutate-check.sh, waiting for it however long it takes (a Ctrl-C
     reaches it from the terminal and its trap restores the file).
@@ -481,8 +499,8 @@ def run(args, signals, name):
                 told = True
                 say(f'{PROG}: "{name}" is still running (mutate-check.sh, pid {process.pid}, '
                     f'for {int(time.monotonic() - started)}s); the batch waits until its tests end, then stops. '
-                    f'To stop it sooner: kill -TERM {process.pid} && pkill -TERM -P {process.pid} '
-                    '(mutate-check.sh, then its tests: its trap restores the file).', sys.stderr)
+                    'To stop it sooner, run the next line (TERM to mutate-check.sh, whose trap restores the file, '
+                    f'then to every process under it):\n{stop_command(process.pid)}', sys.stderr)
     finally:
         # Never leave it running: the file is compared once this returns.
         if process.returncode is None:
@@ -595,8 +613,15 @@ def main(argv=None):
                 # here it went unsaid (issue #37).
                 killed = f' ({killed_by(code)})' if code is not None and code < 0 else ''
                 say(f'{PROG}: {entry["file"]} was not as before "{entry["name"]}" after it ran{killed}; {outcome}. Stopping.', sys.stderr)
-                # The counts of the entries so far still follow: stopping here
-                # used to drop them (issue #12).
+                # An entry like the others, on a line of its own and in the
+                # counts: left out, the batch that stopped on its first entry
+                # said "none run" (issue #40). An ERROR even when the tests
+                # gave a verdict: the file changed under them, or after them.
+                # The counts still follow: stopping here used to drop them
+                # (issue #12).
+                why = reason or f'{entry["file"]} was not as before after it ran, so nothing was concluded'
+                results.append((entry['name'], 'ERROR', why))
+                say(f'{"ERROR":<11} {entry["name"]}: {why}')
                 written_back = True
                 break
             if code is not None and code not in (0, 1):
@@ -639,6 +664,7 @@ def main(argv=None):
                 # replaced the right "the file is as before" (issue #37).
                 failed = [line for line in output.splitlines() if line.startswith(BYTES_BACK)]
                 why = f'interrupted; {failed[-1]}' if failed else 'interrupted (the file is as before)'
+                results.append((entry['name'], 'STOPPED', why))
                 say(f'{"STOPPED":<11} {entry["name"]}: {why}')
                 break
             state, why = verdict(code, output)
@@ -650,7 +676,7 @@ def main(argv=None):
     counts = {}
     for _, state, _ in results:
         counts[state] = counts.get(state, 0) + 1
-    shown = ', '.join(f'{counts[state]} {state}' for state in ('APPLIES', 'CAUGHT', 'NOT CAUGHT', 'ERROR') if state in counts)
+    shown = ', '.join(f'{counts[state]} {state}' for state in ('APPLIES', 'CAUGHT', 'NOT CAUGHT', 'ERROR', 'STOPPED') if state in counts)
     say(f'{len(results)} of {len(entries)} entries: {shown or "none run"}')
     missed = [name for name, state, _ in results if state == 'NOT CAUGHT']
     if missed:
