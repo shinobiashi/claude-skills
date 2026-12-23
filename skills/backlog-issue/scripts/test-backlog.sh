@@ -1,0 +1,315 @@
+#!/usr/bin/env bash
+# Scenario tests for backlog.py on throwaway backlogs (no network).
+# Usage: bash test-backlog.sh [path/to/backlog.py]
+# PYTHON=/usr/bin/python3 runs the script with another python3.
+# The cells hold literal backticks, not command substitutions.
+# shellcheck disable=SC2016
+set -uo pipefail
+
+SCRIPT="${1:-$(cd "$(dirname "$0")" && pwd)/backlog.py}"
+PYTHON="${PYTHON:-python3}"
+W="$(mktemp -d)"
+trap 'rm -rf "$W"' EXIT
+cd "$W" || exit 2
+PASS=0
+FAIL=0
+F="$W/backlog.md"
+
+ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
+# expect NAME CMD...: CMD must succeed.
+expect() {
+	local name="$1"
+	shift
+	if "$@"; then ok "$name"; else
+		bad "$name"
+		printf '%s\n' "exit $RC" "$OUT" "$ERR" | LC_ALL=C sed 's/^/         | /'
+	fi
+}
+# run ARGS...: stdout in $OUT, stderr in $ERR, the exit status in $RC.
+run() {
+	"$PYTHON" -B "$SCRIPT" "$@" >"$W/out" 2>"$W/err"
+	RC=$?
+	OUT="$(cat "$W/out")"
+	ERR="$(cat "$W/err")"
+}
+status() { [ "$RC" -eq "$1" ]; }
+out_is() { [ "$OUT" = "$1" ]; }
+out_has() { LC_ALL=C grep -qF -- "$1" <<<"$OUT"; }
+err_has() { LC_ALL=C grep -qF -- "$1" <<<"$ERR"; }
+# The column of line numbers in the output of list, on one line.
+lines_are() { [ "$(cut -f1 <<<"$OUT" | tr '\n' ' ')" = "$1 " ]; }
+same() { cmp -s "$F" "$W/want"; }
+# refused TEXT: exit 2, the script's own message, and the file as it was.
+refused() { status 2 && err_has "backlog.py: $1" && [ -z "$OUT" ] && same; }
+
+# table [STATUS] [SEVERITY]: the backlog, with these two cells in the row of
+# line 6 (R1-X1). Lines: 4 R1-L1, 5 R1-X10, 6 R1-X1, 7 a branch, 8 R1-L1 again,
+# 9 partly filed, 10 done, 11 filed.
+table() {
+	cat <<TABLE
+# レビューバックログ(今回対応しない指摘)
+| 追記日 | ID | 重大度 | 場所 | 内容 | 起票状況 |
+|---|---|---|---|---|---|
+| 2026-01-01 | R1-L1 | Low | \`a.php:1\` | 一つ目 | 未起票 |
+| 2026-01-01 | R1-X10 | Low | \`a.php:2\` | R1-X1 と同じ原因 | 未起票 |
+| 2026-01-02 | R1-X1 | ${2-Low} | \`a.php:3\` | 対象の行 | ${1-未起票（PR #5 で保留）} |
+| 2026-01-02 | fix/9-foo X1 | Medium | \`b.php\` | ブランチ名の付いた ID | 未起票 |
+| 2026-01-03 | R1-L1 | Low | \`c.php\` | 二つ目 | 未起票 |
+| 2026-01-03 | R1-L2 | Low | \`c.php\` | 途中 | 一部解消（JS は未起票） |
+| 2026-01-03 | R1-L3 | Low | \`c.php\` | 済み | 解消済み（未起票のまま） |
+| 2026-01-03 | R1-L4 | Low | \`c.php\` | 起票済み | #12 |
+TABLE
+}
+# row LINE: a backlog of one row, given whole.
+row() {
+	printf '%s\n' '| 追記日 | ID | 重大度 | 場所 | 内容 | 起票状況 |' '|---|---|---|---|---|---|' "$1"
+}
+
+echo "mark"
+
+table >"$F"
+table '#56（2026-12-15 起票）' >"$W/want"
+run mark R1-X1 '#56（2026-12-15 起票）' --file "$F"
+expect "mark writes the status cell and leaves every other byte" same
+expect "mark exits 0" status 0
+expect "mark names the row" out_has "$F:6 R1-X1"
+expect "mark prints the old and the new value" out_has '起票状況: 未起票（PR #5 で保留） -> #56（2026-12-15 起票）'
+
+table >"$F"
+table '#56' Medium >"$W/want"
+run mark R1-X1 '#56' --severity Medium --file "$F"
+expect "--severity writes that cell too" same
+expect "--severity prints the change" out_has '重大度: Low -> Medium'
+
+table >"$F"
+table >"$W/want"
+run mark R1-X1 '未起票（PR #5 で保留）' --file "$F"
+expect "mark with the current value changes nothing" same
+expect "mark with the current value says so" out_has '起票状況: 未起票（PR #5 で保留） (unchanged)'
+
+echo "which row"
+
+table >"$F"
+cp "$F" "$W/want"
+run mark X1 '#56' --file "$F"
+expect "an ID that is only part of a cell is refused" refused 'no row has the ID "X1"'
+expect "the refusal names the IDs that contain it" err_has 'fix/9-foo X1'
+run mark R1 '#56' --file "$F"
+expect "R1 lists R1-X10" err_has $'\tR1-X10\t'
+run mark 'R1-X' '#56' --file "$F"
+expect "a cut ID is refused" refused 'no row has the ID "R1-X"'
+lacks_candidates() { [ -n "$ERR" ] && ! err_has 'IDs that contain it'; }
+expect "a cut ID is not taken for part of R1-X1 or R1-X10" lacks_candidates
+run mark R1-L1 '#56' --file "$F"
+expect "an ID of two rows is refused" refused '2 rows have the ID "R1-L1"'
+both() { err_has $'  4\t2026-01-01\tR1-L1\t' && err_has $'  8\t2026-01-03\tR1-L1\t'; }
+expect "the refusal lists both rows with their lines" both
+run mark R1-L1 '#56' --line 6 --file "$F"
+expect "--line on a row with another ID is refused" refused 'line 6 is not a row with the ID "R1-L1"'
+expect "--line on another ID lists the rows with the ID" both
+run mark '' '#56' --file "$F"
+expect "an empty ID is refused" refused 'the ID is empty'
+
+LC_ALL=C sed '8s/| 未起票 |$/| #56 |/' "$F" >"$W/want"
+run mark R1-L1 '#56' --line 8 --file "$F"
+second() { same && ! cmp -s "$W/want" <(table); }
+expect "--line picks one of the rows with the ID" second
+
+echo "cells"
+
+row '| d | R1-L1 | Low | x\|y | `a\|b` と c | 未起票 |' >"$F"
+row '| d | R1-L1 | High | x\|y | `a\|b` と c | #56 |' >"$W/want"
+run mark R1-L1 '#56' --severity High --file "$F"
+expect "an escaped pipe does not end a cell" same
+
+row '| d | R1-L1 | Low | x\\|y | c | 未起票 |' >"$F"
+row '| d | R1-L1 | Low | x\\|y | c | #56 |' >"$W/want"
+run mark R1-L1 '#56' --file "$F"
+expect "a pipe after two backslashes does not end a cell either (as on GitHub)" same
+
+row '| d | R1-L1 | Low | `x|y` | ``a|`|b`` と c | 未起票 |' >"$F"
+row '| d | R1-L1 | Low | `x|y` | ``a|`|b`` と c | #56 |' >"$W/want"
+run mark R1-L1 '#56' --file "$F"
+expect "a pipe in a code span does not end a cell" same
+
+row '| d | R1-L1 | Low | a ` b | c ` d | 未起票 |' >"$F"
+row '| d | R1-L1 | Low | a ` b | c ` d | #56 |' >"$W/want"
+run mark R1-L1 '#56' --file "$F"
+expect "lone backticks in two cells do not join them" same
+
+row '| d | R1-L1 | Low | a \` b | `c|d` | 未起票 |' >"$F"
+row '| d | R1-L1 | Low | a \` b | `c|d` | #56 |' >"$W/want"
+run mark R1-L1 '#56' --file "$F"
+expect "an escaped backtick opens no code span" same
+
+row '|d|R1-L1|Low|x|y||' >"$F"
+row '|d|R1-L1|High|x|y| #56 |' >"$W/want"
+run mark R1-L1 '#56' --severity High --file "$F"
+expect "an empty cell and cells without spaces" same
+
+row '| d | R1-L1 | Low | x | y | 未起票' >"$F"
+row '| d | R1-L1 | Low | x | y | #56' >"$W/want"
+run mark R1-L1 '#56' --file "$F"
+expect "a row without the last pipe" same
+
+for bad_row in '| d | R1-L1 | Low | a | b | c | 未起票 |' '| d | R1-L1 | Low | a | 未起票 |'; do
+	row "$bad_row" >"$F"
+	cp "$F" "$W/want"
+	run mark R1-L1 '#56' --file "$F"
+	expect "a row with $(LC_ALL=C tr -cd '|' <<<"$bad_row" | wc -c | tr -d ' ') pipes is refused" \
+		refused 'the cells of the row cannot be told apart'
+	run list --pending --file "$F"
+	expect "list --pending names that row in a NOTE" err_has "look at them by hand: line 3"
+done
+
+row '| d | R1-L1 | Low | a ` b | c | 未起票 |' >"$F"
+row '| d | R1-L1 | Low | a ` b | c | #56 `x |' >"$W/want"
+run mark R1-L1 '#56 `x' --file "$F"
+expect "a lone backtick in the row and one in the new value do not join cells" same
+row '| d | R1-L1 | Low | `x|y` | a ` b | 未起票 |' >"$F"
+cp "$F" "$W/want"
+run mark R1-L1 '#56 `x' --file "$F"
+expect "a new value whose backtick would pair with one in the row is refused" \
+	refused 'with the new value the cells of line 3 would be read differently'
+row '|d|R1-L1|Low|x|y|未起票|' >"$F"
+cp "$F" "$W/want"
+run mark R1-L1 $'#56 \\' --file "$F"
+expect "a new value whose backslash would escape the pipe is refused" \
+	refused 'with the new value the cells of line 3 would be read differently'
+
+echo "values"
+
+table >"$F"
+cp "$F" "$W/want"
+run mark R1-X1 'a|b' --file "$F"
+expect "a pipe in the new status is refused" refused 'the new 起票状況 has a "|"'
+run mark R1-X1 $'#56\n| x |' --file "$F"
+expect "a line break in the new status is refused" refused 'the new 起票状況 has a line break'
+run mark R1-X1 $'#56\rx' --file "$F"
+expect "a carriage return in the new status is refused" refused 'the new 起票状況 has a line break'
+run mark R1-X1 ' ' --file "$F"
+expect "an empty new status is refused" refused 'the new 起票状況 is empty'
+run mark R1-X1 '#56' --severity 'a|b' --file "$F"
+expect "a pipe in the new severity is refused" refused 'the new 重大度 has a "|"'
+table 'a\|b' >"$W/want"
+run mark R1-X1 'a\|b' --file "$F"
+expect "an escaped pipe in the new status is written" same
+
+echo "bytes"
+
+table | LC_ALL=C awk '{ printf "%s\r\n", $0 }' >"$F"
+table '#56' | LC_ALL=C awk '{ printf "%s\r\n", $0 }' >"$W/want"
+run mark R1-X1 '#56' --file "$F"
+expect "CRLF line ends stay" same
+
+row '| d | R1-L1 | Low | x | y | 未起票' | LC_ALL=C awk '{ printf "%s\r\n", $0 }' >"$F"
+row '| d | R1-L1 | Low | x | y | #56' | LC_ALL=C awk '{ printf "%s\r\n", $0 }' >"$W/want"
+run mark R1-L1 '#56' --file "$F"
+expect "a CR after a row without the last pipe stays" same
+
+printf '%s' "$(row '| d | R1-L1 | Low | x | y | 未起票 |')" >"$F"
+printf '%s' "$(row '| d | R1-L1 | Low | x | y | #56 |')" >"$W/want"
+run mark R1-L1 '#56' --file "$F"
+expect "a missing line break at the end stays missing" same
+
+{ table; printf '| d | R9-L1 | Low | x | \xff\xfe | \xff |\n\n\n'; } >"$F"
+{ table '#56'; printf '| d | R9-L1 | Low | x | \xff\xfe | \xff |\n\n\n'; } >"$W/want"
+run mark R1-X1 '#56' --file "$F"
+expect "invalid UTF-8 and blank lines at the end stay" same
+LC_ALL=C run list --file "$F"
+expect "list prints a row with invalid UTF-8" out_has $'\tR9-L1\t'
+
+table >"$F"
+chmod 640 "$F"
+ln -s "$F" "$W/link.md"
+table '#56' >"$W/want"
+run mark R1-X1 '#56' --file "$W/link.md"
+kept() { same && [ -L "$W/link.md" ] && [ -n "$(find "$F" -perm 640)" ]; }
+expect "through a symbolic link: the link and the mode stay" kept
+no_leftover() { [ -f "$F" ] && [ -z "$(find "$W" -name '.review-backlog.*')" ]; }
+expect "no temporary file is left" no_leftover
+
+table >"$F"
+cp "$F" "$W/want"
+chmod 444 "$F"
+run mark R1-X1 '#56' --file "$F"
+if [ "$(id -u)" -eq 0 ]; then
+	echo "  skip - a read-only file (running as root)"
+else
+	expect "a read-only file is refused" refused "$(cd "$W" && pwd -P)/backlog.md is not writable"
+fi
+rm -f "$F"
+
+echo "list"
+
+table >"$F"
+run list --file "$F"
+expect "list prints every row" lines_are '4 5 6 7 8 9 10 11'
+expect "list prints date, ID, severity, status and content" \
+	out_has $'6\t2026-01-02\tR1-X1\tLow\t未起票（PR #5 で保留）\t対象の行'
+run list --pending --file "$F"
+expect "list --pending prints the rows whose status starts with 未起票" lines_are '4 5 6 7 8'
+expect "list --pending names the rows that say it later" err_has '未起票 later in the cell (done, or only partly filed): line 9, 10'
+row '| d | R1-L1 | Low | x | y | |' >"$F"
+run list --pending --file "$F"
+expect "list --pending names a row with an empty status" err_has 'no 起票状況: line 3'
+{ row '| d | R1-L1 | Low | x | y | 未起票 |'; printf '\n| d | R1-L2 | Low | x | y | 未起票 |\n'; } >"$F"
+run list --file "$F"
+expect "list names a row cut off from the table" err_has 'in no table (a blank line above?), not read: line 5'
+expect "list does not read that row" lines_are 3
+
+echo "show"
+
+table >"$F"
+run show R1-X1 --file "$F"
+expect "show prints every column" out_is "line: 6
+追記日: 2026-01-02
+ID: R1-X1
+重大度: Low
+場所: \`a.php:3\`
+内容: 対象の行
+起票状況: 未起票（PR #5 で保留）"
+run show R1-L1 --line 8 --file "$F"
+expect "show takes --line" out_has '内容: 二つ目'
+
+echo "tables"
+
+{
+	printf '%s\n' '| 状況 | 件数 |' '|---|---|' '| R1-L1 | 3 |' '' \
+		'| ID | 起票状況 | 重大度 |' '|:--|---|--:|' '| R1-L1 | 未起票 | Low |'
+} >"$F"
+LC_ALL=C sed '7s/未起票 | Low/#56 | High/' "$F" >"$W/want"
+run mark R1-L1 '#56' --severity High --file "$F"
+expect "columns are found by the header, and a table without an ID column is skipped" same
+
+printf '%s\n' '| ID | 重大度 | 内容 |' '|---|---|---|' '| B-1 | Low | x |' >"$F"
+cp "$F" "$W/want"
+run mark B-1 '#56' --file "$F"
+expect "a table without a status column is refused" refused 'the table has no "起票状況" column'
+run list --pending --file "$F"
+expect "list --pending refuses it too" refused 'the table has no "起票状況" column'
+run list --file "$F"
+expect "list still prints its rows" out_has $'3\t\tB-1\tLow\t\tx'
+printf 'no table\n' >"$F"
+cp "$F" "$W/want"
+run list --file "$F"
+expect "a file without a table is refused" refused "$F has no table row"
+
+echo "the default file"
+
+mkdir -p "$W/repo/docs" "$W/repo/sub"
+git init -q "$W/repo"
+table >"$W/repo/docs/review-backlog.md"
+cd "$W/repo/sub" || exit 2
+run show R1-X1
+expect "docs/review-backlog.md at the top of the work tree" out_has 'line: 6'
+rm "$W/repo/docs/review-backlog.md"
+run list
+missing() { status 2 && err_has 'docs/review-backlog.md: No such file or directory (pass the backlog with --file)'; }
+expect "a missing default file points to --file" missing
+cd "$W" || exit 2
+
+echo
+echo "passed: $PASS, failed: $FAIL"
+[ "$FAIL" -eq 0 ]
