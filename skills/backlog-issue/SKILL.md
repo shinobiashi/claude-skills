@@ -19,7 +19,8 @@ python3 "$S" mark 'R1-X1' '#56（2026-12-15 起票）' --line 187 --severity Med
 
 - **ID**（複数可）— 「ID」の列の文字列。無ければ `list --pending` の結果を見せ、どれを issue にするか尋ねる
 - 記録を `docs/` に置かないリポジトリでは、backlog は
-  `$(git rev-parse --path-format=absolute --git-common-dir)/dev-cycle/<ブランチ>/review-backlog.md`。どのコマンドにも `--file` で渡す
+  `$(git rev-parse --path-format=absolute --git-common-dir)/dev-cycle/<ブランチ>/review-backlog.md`。`backlog.py` のどのコマンドにも `--file` で渡す。
+  以下の `<backlog>` は、`docs/review-backlog.md` か、このファイルのパス
 
 ## 手順
 
@@ -36,6 +37,7 @@ python3 "$S" mark 'R1-X1' '#56（2026-12-15 起票）' --line 187 --severity Med
 ```bash
 gh repo view --json nameWithOwner,visibility,defaultBranchRef
 gh issue list --state all --limit 5 --json number,title,body,labels,milestone
+gh api "repos/{owner}/{repo}/milestones" --jq '.[].title'      # 開いている milestone（無ければ何も出ない）
 ```
 
 題の形（`fix: …` など）・本文の見出し・言語・ラベルの付け方を、最近の issue に合わせる。
@@ -56,19 +58,28 @@ backlog の文をそのまま写さない。行番号・関数名・起きる条
 - 影響は、行に書かれた経路のほかでも起きないかを見る（payjp-for-wc #56 では、影響が大きいのは行に無い経路だった）
 - 行番号には版を添える（既定ブランチの sha か「#55 のマージ後」）。マージ前の PR のブランチの行番号は、既定ブランチと違う
 - 重大度は、確かめた結果で決め直す。行と違えば、手順 7 で行の重大度も同じ値にする
-- 出どころの PR は、行を足したコミットから引ける（`git blame` は、後で起票状況を直したコミットを指すことがある）。
-  ID が重複するときは、`-S` に「内容」の特徴のある一部を渡す:
+- 出どころの PR は、backlog の置き場所で引き方が違う。`docs/review-backlog.md` なら、行を足したコミットから引く（`git blame` は、
+  後で起票状況を直したコミットを指すことがある）。ID が重複するときは、`-S` に「内容」の特徴のある一部を渡す。`$SHA` が空なら、
+  行はまだコミットされていない（今のブランチの PR が出どころ）:
 
 ```bash
 SHA=$(git log -S'| <ID の列の全体> |' --reverse --format=%H -- docs/review-backlog.md | head -n 1)
 gh api "repos/{owner}/{repo}/commits/$SHA/pulls" --jq '.[] | "#\(.number) \(.title)"'
 ```
 
+  `.git/dev-cycle/<ブランチ>/` の backlog は git の履歴に無いので、パスのブランチ名から引く（同じ名前のブランチを使い回していれば
+  複数出る。行の追記日と比べて選ぶ）:
+
+```bash
+gh pr list --state all --head '<ブランチ>' --json number,title,createdAt,mergedAt
+```
+
 ### 5. 本文を書き、確認を取る
 
 本文はファイルに書く。必ず入れるもの:
 
-- **出どころ** — PR の番号と backlog の ID（`docs/review-backlog.md` の `<ID>`）
+- **出どころ** — PR の番号と backlog の ID（`docs/review-backlog.md` の `<ID>`。`.git/` の下の backlog はほかの人には見えないので、
+  パスは書かず「PR #N の review backlog の `<ID>`」とする）
 - **事実** — 起きる条件と結果。手順 4 で確かめたことだけを書き、実行して確かめたことと、読んで確かめたことを分ける
 - **重大度** と理由
 - **提案** — 直し方の案、足すテスト
@@ -82,7 +93,7 @@ gh api "repos/{owner}/{repo}/commits/$SHA/pulls" --jq '.[] | "#\(.number) \(.tit
 ### 6. issue を作る
 
 ```bash
-gh issue create --title '<題>' --body-file <本文ファイル> --label <ラベル>
+gh issue create --title '<題>' --body-file <本文ファイル> --label <ラベル>      # milestone を付けると決まったら --milestone '<題>' も
 ```
 
 複数の issue が関係するときは、すべて作ってから、互いの番号を本文に足す（`gh issue edit <N> --body-file <ファイル>`）。
@@ -90,11 +101,13 @@ gh issue create --title '<題>' --body-file <本文ファイル> --label <ラベ
 ### 7. backlog に書き戻す
 
 ```bash
-python3 "$S" mark '<ID>' '#56（2026-12-15 起票）' --line <行番号>      # 重大度を変えたら --severity も
-git diff -- docs/review-backlog.md
+cp '<backlog>' <控えのファイル>
+python3 "$S" mark '<ID>' '#56（2026-12-15 起票）' --line <行番号> --file '<backlog>'      # 重大度を変えたら --severity も
+diff -u <控えのファイル> '<backlog>'
 ```
 
-- 出力の「古い値 -> 新しい値」と `git diff` で、狙った行だけが変わったことを確かめる
+- 出力の「古い値 -> 新しい値」と `diff` で、狙った行だけが変わったことを確かめる（`git diff` は、`.git/` の下の backlog では何も出さず、
+  前からの未コミットの変更も混ざる）
 - 起票状況は丸ごと置き換わる。古い値に残すべき経緯（「PR #62 で保留。ユーザー判断」など）があれば、新しい値に含める
 - 手順 4 で「内容」が誤りだと分かった行は、「内容」のセルを Edit で直す（スクリプトは起票状況と重大度だけを書く）
 
@@ -109,7 +122,7 @@ bash ~/.claude/skills/dev-cycle/scripts/gate-round.sh body <N> <本文ファイ�
 
 ### 9. 報告し、コミットは指示を待つ
 
-issue の番号と URL、書き換えた行、起票しなかった行と理由を報告する。backlog の変更は、ユーザーの指示があってからコミット・push する
+issue の番号と URL、書き換えた行、起票しなかった行と理由を報告する。`docs/` の backlog の変更は、ユーザーの指示があってからコミット・push する
 （ドキュメントだけの変更なので、既定ブランチへ直接でよいかはリポジトリの決まりに従う）。
 
 ## backlog.py の決まり
