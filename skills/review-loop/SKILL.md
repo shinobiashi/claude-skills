@@ -306,6 +306,8 @@ null の参照や型エラーは、ガードを外して正当に起きるので
   シグナルで止まったときは、復元の前に `stopped by SIG…; nothing was concluded.` の行を出す。
   - 復元に失敗したときは、RESTORE FAILED の行が最後に来る
   - 以前は `--- running: … ---` の後に何も出さず、`mutate-batch.py` がその行を ERROR の理由にしていた（issue #37）
+  - 判定を出し始めてから（`--dry-run` ではファイルを戻してから）届いたシグナルは無視し、判定と終了コードを保つ。以前は判定の後に「nothing was concluded」と出して exit 2 で終わっていた（issue #40）
+  - 起動時に無視されていたシグナル（`nohup` の SIGHUP、スクリプトの中で `&` を付けて起動したときの SIGINT）は、bash の `trap` では捕まえられず、無視のまま
 - **復元を検証する**（実行前に取った控えと 1 バイトも違わないこと、既定ではさらに `git diff`・`git diff --cached` が空であることを確認し、
   違えば exit 2 で大きく報告。index も見るのは、テストが `git rm --cached` すると作業ツリーの `git diff` には何も出ないため）。そのため既定では開始時にそのファイルが clean であることも要求する。
   復元できなかったときは控えを消さずに残し、RESTORE FAILED の行にその場所を出す（手で書き戻す。以前は終了時に控えごと
@@ -322,6 +324,8 @@ null の参照や型エラーは、ガードを外して正当に起きるので
   強制終了で作業ディレクトリが残ったときに、それを名指すのはこの行だけなので（issue #35）。`--allow-dirty` では「the only way back」と書き、`--quiet` でも出す。どちらの文言にも `git checkout` は書かない。
   git が追跡していないファイルは、`--allow-dirty` なしでは断る（git では復元を確かめられず、強制終了の後に戻す手段も控えしかないため）。
   以前は clean の確認を通り、控えとだけ比べて「working tree clean」と出していた（issue #37）。
+  git が答えられないファイル（今いる作業ツリーの外のパスなど）は、git のエラーを理由に断る（以前は「has uncommitted changes」と出していた。issue #40）。
+  そのファイルのある作業ツリーで流すか、`--allow-dirty` を付ける
   git のコマンドは、どれもファイル名を glob ではなく文字どおりに読む（`GIT_LITERAL_PATHSPECS=1`）。関数で包んでいるので、テストのコマンドの環境には渡らない
 - **no-op の変異を拒否する**。マッチしなかった変異はファイルを変えないままテストを通し、
   「ガードは覆われている」と誤読させる。実績: `perm => 'editable'` を足しただけの修正が
@@ -330,11 +334,12 @@ null の参照や型エラーは、ガードを外して正当に起きるので
   - 以前はテキストモードで読み書きしていたので、全行が LF になっていた
   - どの行にも当たらない `--delete-matching` でもファイルを書き直したので、no-op の拒否が効かず NOT CAUGHT と出ていた（issue #12）
   - 照合は改行を `\n` にそろえて行う（`$` も今までどおり効く。`--replace` の OLD も `--replace-file` と同じくそろえる）。差し替えた行は、置き換えた範囲の改行を引き継ぐ
+  - 単独の CR と LF が混ざったファイルで、変異の結果、CR のすぐ後ろに LF が来るときは断る（exit 2。`mutate-commit-check.sh` も同じ）。2 つの改行が CRLF の 1 つに読まれ、変異の意図より 1 行少ないファイルをテストしていた（issue #40）
   - UTF-8 でないファイルと、Python で読めない `--delete-matching` の正規表現は、理由を 1 行で出して exit 2 で止まる（以前は Python のトレースバックを出していた）
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）
 
-`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（164件）が走る
+`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（181件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
 
 ### 何個もまとめて試す（`scripts/mutate-batch.py`）
@@ -371,6 +376,7 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
   ERROR にして、残りの件は続ける。手書きのループは `assert` で止まり、後ろの件が走らないまま終わっていた。
   数えるときは `mutate-check.sh` と同じく改行を `\n` にそろえるので、`\n` で書いた複数行の OLD は CRLF のファイルにも当たる
 - 1 件ごとに、ファイルが件の前と 1 バイトも違わないかを自分の控えで比べる。違えば（強制終了など）控えから書き戻して止まる。
+  その件は、テストの判定が何であっても ERROR として 1 行出し、集計にも数える（以前はどちらにも出ず、最初の件なら「none run」になった。issue #40）。
   止まる前に、それまでの件の集計を出す。`mutate-check.sh` がシグナルで死んでいれば、その名前（`killed by signal 9 (SIGKILL)`）も書き戻しの行に添える（以前はどちらも出なかった。issue #12・#37）。
   書き戻せなかったときは、件の前のバイト列を一時ディレクトリ（`mutate-batch-…`。このスクリプトの終わりに消える作業用のものとは別）に残して、その場所を出す。
   以前はメモリにしか無く、`allow_dirty` の件では未コミットの内容を取り戻す手段が無かった（issue #12）。
@@ -392,12 +398,14 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
   控えをどうするか（消してよい・比べる・確かめる）を stderr に出し、その件を ERROR にして続ける（以前は何も言わず、一時ディレクトリが残った。issue #35）。
   判定を出して終わった件では見ない（控えは消えている）。走らせる前に出す控えの行は ERROR の理由にしない。シグナルで死んだ件の理由は `killed by signal 9 (SIGKILL)` のように出す
 - Ctrl-C は端末から `mutate-check.sh` にも届き、その trap が戻す。こちらは待つだけで、走っている件が戻してから止まる
-  （`subprocess.run` だと KeyboardInterrupt で子を殺し、変異が残る）。端末を閉じたときの SIGHUP も同じく待つ（以前は何も言わずに 129 で終わり、ファイルを比べなかった。issue #12）。`nohup` で起動して SIGHUP が無視されているときは、無視のままにする（端末を閉じても止まらない）。
+  （`subprocess.run` だと KeyboardInterrupt で子を殺し、変異が残る）。端末を閉じたときの SIGHUP も同じく待つ（以前は何も言わずに 129 で終わり、ファイルを比べなかった。issue #12）。
+  起動時に無視されているシグナルは、無視のままにする（`nohup` の SIGHUP なら端末を閉じても止まらない。スクリプトの中で `&` を付けて起動したときの SIGINT も同じ。以前は SIGHUP だけで、INT・TERM は捕まえ直していた。issue #40）。
   Ctrl-C・SIGTERM・SIGHUP がこちらにだけ届いたときは、走っている件を最後まで待ち、その判定（CAUGHT・NOT CAUGHT）を残してから止まる。
-  シグナルから 2 秒たっても件が走っていれば、その件の名前と、早く止める方法を stderr に 1 度だけ出す（`kill -TERM <pid> && pkill -TERM -P <pid>`）。
+  シグナルから 2 秒たっても件が走っていれば、その件の名前と、早く止めるコマンドの行を stderr に 1 度だけ出す。その行だけを貼って実行すると、`mutate-check.sh`、その下のすべてのプロセスの順に TERM を送る（貼った時点の `ps` からたどる）。
+  - 以前の `pkill -TERM -P <pid>` は直下の子だけを止めた。`a && b` のような `test_cmd` ではそれは間の bash なので、ランナーが残り、元に戻したファイルの上で走り続けた（issue #40）
   - 先に `mutate-check.sh` に送る: bash は、待っているテストが終わるまで trap を走らせない
   - テストが先に終わると「落ちた」と読まれ、CAUGHT になる
-  止めた件は STOPPED と出す。バイト列は戻っていて git だけが差を見ているとき（テストが mode を変えた・stage した）は、
+  止めた件は STOPPED と出し、集計にも数える（以前は数えなかった。issue #40）。バイト列は戻っていて git だけが差を見ているとき（テストが mode を変えた・stage した）は、
   `mutate-check.sh` の RESTORE FAILED の行（the bytes of … are back の形だけ）を理由に添える。
   以前は「the file is as before」とだけ出していた（issue #35）。ほかの形の RESTORE FAILED の行を添えて、正しい「as before」を消していたこともある（issue #37）
 - 最後に件数と、捕まらなかった件の名前を出す。ほかのガードが同じ場面を守っている二重の守りもここに出るので、穴かどうかは読む人が決める。
@@ -405,7 +413,7 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
 - 終了コード: `0` 全件 CAUGHT（`--dry-run` は全件 APPLIES）/ `1` 捕まらない件あり / `2` ERROR の件・書き戻し・JSON の誤り
   （ERROR は何も判定していないので 1 より優先）/ `129` SIGHUP / `130` Ctrl-C / `143` SIGTERM。`--verbose` で各件の `mutate-check.sh` の出力も出す
 
-`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（188件）が走る。
+`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（194件）が走る。
 
 ### コミットから作る検査（`scripts/mutate-commit-check.sh`）
 
@@ -465,7 +473,7 @@ C=<Base directory for this skill>/scripts/mutate-commit-check.sh
 - タグに関わる分岐（「タグのコミットからの ZIP の名前」など）は対象外。タグは作らない（クローンでも許可されない）
 - 呼び出しは `bash` のスクリプトなので、Bash ツールの zsh で `path` を変数名にして PATH を壊す類の事故は起きない。何件も試すときも、ループを書かずに 1 件ずつ呼ぶか、`bash -c` の中で書く
 
-`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（136件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
+`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（139件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 

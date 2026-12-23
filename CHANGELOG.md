@@ -541,6 +541,17 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `review-loop`: `mutate-check.sh`・`mutate-batch.py` の残り 8 件（issue #40。PR #39 のレビューの Low）と、同じ形の 3 件。
+  - `mutate-batch.py`: 起動時に無視されている INT・TERM も、SIGHUP と同じく無視のままにする（スクリプトの中で `&` を付けて起動した場合など。以前はハンドラーを入れて止まっていた）
+  - `mutate-batch.py`: 走っている件を早く止める案内を、貼って実行できる 1 行にした。`mutate-check.sh`、その下のすべてのプロセスの順に TERM を送る（`ps -A` と `awk` で、貼った時点の木をたどる）。以前の `pkill -TERM -P` は直下の子だけを止め、複合コマンドの `test_cmd` ではランナーが残って走り続けた
+  - `mutate-batch.py`: 書き戻して止まった件を、ERROR として 1 行出して集計に数える（以前はどちらにも出ず、最初の件なら「none run」）。シグナルで止まった STOPPED の件も数える
+  - `mutate-batch.py`: 「`mutate-check.sh` は text mode で読む」という古いコメントを、今の読み方（バイト列で読み、照合のときだけ改行をそろえる）に直した
+  - `mutate-check.sh`: clean の確認で `git diff` が 0・1 以外で終わったとき（作業ツリーの外のパスなど）は、「has uncommitted changes」ではなく git のエラーを理由に断る
+  - `mutate-check.sh`・`mutate-commit-check.sh`: 変異で単独の CR のすぐ後ろに LF が来る場面は、理由を 1 行で出して断る（exit 2）。2 つの改行が CRLF の 1 つに読まれ、変異の意図より 1 行少ないファイルをテストしていた
+  - `mutate-check.sh`: 判定を出し始めてから届いた INT・TERM・HUP を無視する（`--dry-run` ではファイルを戻してから）。以前は判定の後に「nothing was concluded」と出して exit 2 で終わった
+
+  テストは、シグナルを送る場面を、INT・TERM・HUP を既定に戻してから起動するようにした。以前は、`nohup` や `&` で流すと `test-mutate-batch.sh`（SIGHUP で 2 件）と `test-mutate-check.sh`（SIGINT・SIGHUP で 1 件ずつ、SIGTERM で 3 件）と `test-mutate-commit-check.sh`（SIGTERM で 2 件）が落ちた。
+  `test-mutate-check.sh` は 164 件から 181 件、`test-mutate-batch.sh` は 188 件から 194 件、`test-mutate-commit-check.sh` は 136 件から 139 件。変更前の版では、それぞれ 13 件・10 件・2 件が落ちる
 - `install.sh`: 配置先のディレクトリがこのリポジトリの `skills/` そのもの（そこへのリンク、または `CLAUDE_SKILLS_DIR` に `skills/` を渡したとき）なら、何も配置・比較せずに止まる（issue #72）。rsync が無いと、`rm -rf` が元のスキル（コミットしていないファイルも）を消し、続く `cp` は何も写さずに exit 1 で終わっていた（rsync があれば各スキルを自分自身に写すだけ。`--check` は各スキルを自分自身と比べて `[ok]` を出していた）。
   配置先が `skills/` の中のディレクトリ（`CLAUDE_SKILLS_DIR=<リポジトリ>/skills/alpha` など）のときも止まる（Copilot G2）。rsync があると、全スキルを `skills/alpha` の中へ写し、ほかのスキルと同じ名前の alpha のディレクトリ（`skills/alpha/beta`）を `--delete` で beta に置き換えて、その中のファイルを消したまま exit 0 で終わった（変更前の版も同じ）。rsync が無いと、`cp -R` が alpha を自分の中へ写し続け、パスが長すぎて止まるまで `skills/alpha` の中に写しを重ねた。配置先は `mkdir -p` が作るとおりに、名前を 1 つずつ読む（ある中でいちばん深いディレクトリから始め、そこにあるディレクトリの名前はリンクを解く。無い名前はこれから作るディレクトリなので、その後の `..` は 1 つ前のディレクトリの親で、そこから先はまたあるディレクトリに戻ることがある。最初の版はいちばん深いディレクトリのリンクだけを解いていたので、`<無いディレクトリ>/../<skills/alpha へのリンク>/inner` が通り、`skills/alpha` の中に書いた。Copilot、G3 の後のレビュー）。`CDPATH` は外して `cd` する（相対のディレクトリを先に `CDPATH` から探し、行き先を出力する）。中かどうかは、そこから上のディレクトリを 1 つずつ `-ef` で `skills/` と比べて決める（パスの文字列で比べると、`pwd` は打たれた大文字小文字のまま返し、APFS は `SKILLS` と `skills` を区別しないので、`…/SELF/skills/alpha` が通った）。
   選んだスキルごとにも同じことを調べ、`skills/<名前>` が配置先のコピーへのリンク（唯一のコピーが配置先にある）なら止まる（rsync が無いと、そのコピーを消していた。review-loop R1）。選んだスキルの配置先のコピーと、`skills/` のどれかのスキル（リンクを解いた実際の場所）の一方がもう一方の中にあるときも止まる（Copilot、G3 の後のレビュー。変更前の版も同じ不具合があった）。スキルがコピーの中にある（`skills/alpha -> ~/.claude/skills/alpha/src`、別のスキルのコピーの中の `~/.claude/skills/beta/src`、リポジトリそのものがコピーの中）と、rsync の `--delete` も rsync の無いときの `rm` も、そのスキルをコピーのほかのファイルと一緒に消してから写そうとした（別のスキルのコピーの中なら、exit 0 で唯一のコピーを消した）。コピーがスキルの中にある（`skills/alpha -> ~/.claude/skills`）と、配置先をそのスキルのコピーの中へ写した（rsync は exit 0）。この検査はリンクの検査の後に置く（`-ef` はリンクをたどるので、先に置くと、配置先のスキルがリポジトリのスキルへのリンクのときに、リンクの消し方の代わりに逆向きの案内を出した。R2）。
