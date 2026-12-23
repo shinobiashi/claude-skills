@@ -156,6 +156,11 @@ suite skills/a/scripts/test-lost-fail.sh <<'EOS'
 echo "  ok   - one"; echo "  FAIL - lost in a subshell"
 echo "passed: 1, failed: 0"
 EOS
+suite skills/a/scripts/test-nul.sh <<'EOS'
+printf '\000  FAIL - after a NUL byte\n'
+echo "  ok   - one"
+echo "passed: 1, failed: 0"
+EOS
 suite skills/a/scripts/test-no-result.sh <<<'echo "  ok   - one"'
 suite skills/a/scripts/test-exit.sh <<'EOS'
 echo "  ok   - one"
@@ -198,6 +203,7 @@ passed() { LC_ALL=C grep -qE -- "^PASS  skills/a/scripts/$1\.sh  passed=1 failed
 expect "reasons: exit 1" exited 1
 expect "ok lines more than passed" why test-subshell '3 ok lines, but passed is 2'
 expect "FAIL line with failed: 0 and exit 0" why test-lost-fail '1 FAIL lines, but failed is 0'
+expect "FAIL line after a NUL byte" why test-nul '1 FAIL lines, but failed is 0'
 expect "no result line" why test-no-result 'no result line'
 expect "exit status with good counts" why test-exit 'exit 3'
 expect "failed is not 0 with exit 0" why test-failed 'failed is 1'
@@ -208,7 +214,7 @@ expect "the last result line counts" passed test-two-results
 expect "lines that quote another output are not counted" passed test-quoted
 expect "NUL and bytes that are not UTF-8" passed test-bytes
 expect "a good suite next to them passes" passed test-good
-expect "reasons: the totals" has_re '^runs: 4 passed, 8 failed; '
+expect "reasons: the totals" has_re '^runs: 4 passed, 9 failed; '
 expect "reasons: named again at the end" has_line 'FAILED: skills/a/scripts/test-exit.sh: exit 3 (failed again alone)'
 expect "reasons: the output of a failed suite" has_line '    |   FAIL - lost in a subshell'
 expect "reasons: not the output of one that passed" lacks 'not a check of this suite'
@@ -507,9 +513,21 @@ EOS
 mkdir new && : >new/first
 run
 expect "an untracked file more, in an untracked directory" has_line "$MOVED"
+rm -r new
+suite skills/v/scripts/test-v.sh <<'EOS'
+mv untracked.txt renamed.txt
+echo "  ok   - one"
+echo "passed: 1, failed: 0"
+EOS
+run
+expect "an untracked file with another name" has_line "$MOVED"
 good skills/v/scripts/test-v.sh 1
+chmod 000 renamed.txt
+run
+expect "an untracked file that cannot be read: exit 0" exited 0
+expect "an untracked file that cannot be read: not moved" lacks 'WARNING'
 good skills/hidden/scripts/test-h.sh 1
-rm -r new untracked.txt
+rm -f renamed.txt
 echo /skills/hidden >.gitignore
 commit second
 run
@@ -585,7 +603,7 @@ signalled() {
 }
 mv skills/s/scripts/test-stubborn.sh "$W/stubborn.sh"
 WANT_PIDS=3
-for pair in INT:130 TERM:143 HUP:129; do
+for pair in INT:130 QUIT:131 TERM:143 HUP:129; do
 	sig="${pair%%:*}"
 	signalled "$sig"
 	expect "$sig: exit ${pair##*:}" exited "${pair##*:}"

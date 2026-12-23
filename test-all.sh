@@ -41,7 +41,8 @@
 #   0  every suite passed
 #   1  a suite failed
 #   2  usage error, nothing to run, or anything else failed (never 1 for a failure of this script)
-#   129, 130, 141, 143  stopped by SIGHUP, SIGINT, SIGPIPE, SIGTERM (the suites are stopped too)
+#   129, 130, 131, 141, 143  stopped by SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGTERM (the suites are stopped
+#      too; after a SIGKILL of this script they run on to their own end)
 
 set -euo pipefail
 # A command that fails unexpectedly ends the script with 2, not with its own status: that is often 1,
@@ -246,7 +247,7 @@ stop_children() {
 # shellcheck disable=SC2329  # called from the EXIT trap
 cleanup() {
 	local rc=$?
-	trap '' INT TERM HUP PIPE
+	trap '' INT QUIT TERM HUP PIPE
 	trap - ERR
 	set +e
 	if [ -n "$WORK" ]; then
@@ -260,12 +261,13 @@ cleanup() {
 }
 # shellcheck disable=SC2329  # called from the signal traps
 on_signal() {
-	trap '' INT TERM HUP PIPE
+	trap '' INT QUIT TERM HUP PIPE
 	exit "$1"
 }
 trap cleanup EXIT
 trap 'on_signal 129' HUP
 trap 'on_signal 130' INT
+trap 'on_signal 131' QUIT
 # Output piped into `head` that has exited: clean up too (a plain SIGPIPE would end the script without it).
 trap 'on_signal 141' PIPE
 trap 'on_signal 143' TERM
@@ -347,7 +349,9 @@ state() {
 		git --no-optional-locks -C "$TOP" status --porcelain --untracked-files=all
 		git --no-optional-locks -C "$TOP" diff HEAD --no-ext-diff --no-textconv --binary
 		while IFS= read -r -d '' f; do
-			if [ -f "${TOP}/${f}" ] && [ ! -L "${TOP}/${f}" ]; then cksum <"${TOP}/${f}"; fi
+			if [ -f "${TOP}/${f}" ] && [ ! -L "${TOP}/${f}" ]; then
+				cksum <"${TOP}/${f}" 2>/dev/null || echo "not readable"
+			fi
 		done <"${WORK}/untracked"
 	} >"$1" || die "git could not tell the state of ${TOP}"
 }
@@ -417,7 +421,8 @@ start() {
 # line) and COUNTS.
 judge() {
 	local rc="${RUN_RC[$1]}" ok fail skip found failed
-	LC_ALL=C awk '
+	# The awk of macOS ends a line at a NUL byte: a FAIL line after one would not be seen.
+	LC_ALL=C tr -d '\000' <"$2" | LC_ALL=C awk '
 		/^  ok +- / { ok++ }
 		/^  FAIL +- / { fail++ }
 		/^ +\(?[Ss][Kk][Ii][Pp]([Pp][Ee][Dd])?[ :]/ { skip++ }
@@ -428,7 +433,7 @@ judge() {
 			split(line, n, " ")
 			found = 1
 		}
-		END { print ok + 0, fail + 0, skip + 0, found + 0, n[1] + 0, n[2] + 0 }' "$2" >"${WORK}/counts"
+		END { print ok + 0, fail + 0, skip + 0, found + 0, n[1] + 0, n[2] + 0 }' >"${WORK}/counts"
 	read -r ok fail skip found PASSED failed <"${WORK}/counts"
 	WHY=
 	if [ "$rc" -eq 77 ]; then
