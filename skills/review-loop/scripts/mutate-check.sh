@@ -75,7 +75,8 @@
 #      (it held the same bytes); when the copy itself was removed during the
 #      run, the line says so, and whether the file matches git again. Stopped
 #      by INT, TERM or HUP, it says so on a line of its own, restores the file
-#      and exits 2. After a setup error the file is as before
+#      and exits 2 (one that comes once the verdict is being printed is
+#      ignored: the verdict stands). After a setup error the file is as before
 
 set -uo pipefail
 
@@ -173,9 +174,16 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not inside a git wor
 # as a way back). --allow-dirty drops that for a fix that may not be committed
 # yet; the copy is then the only reference.
 if [ "$ALLOW_DIRTY" -eq 0 ]; then
-	if ! git diff --quiet -- "$FILE" 2>/dev/null || ! git diff --cached --quiet -- "$FILE" 2>/dev/null; then
-		die "$FILE has uncommitted changes; commit or stash them first so the restore can be verified (or pass --allow-dirty)"
-	fi
+	for staged in "" --cached; do
+		err="$(git diff --quiet ${staged:+"$staged"} -- "$FILE" 2>&1)"
+		case $? in
+			0) ;;
+			1) die "$FILE has uncommitted changes; commit or stash them first so the restore can be verified (or pass --allow-dirty)" ;;
+			# Not an answer: a path outside this work tree or in a submodule
+			# (exit 128). It read as "has uncommitted changes" (issue #40).
+			*) die "git cannot check $FILE here (${err##*$'\n'}): run this in the work tree that has the file, or pass --allow-dirty (the restore is then checked against the copy taken before the run)" ;;
+		esac
+	done
 	# A file git does not track passed the check above (git diff does not see
 	# it), but git has no version of it: the restore was checked against the
 	# copy alone, and "working tree clean" was said of it (issue #37). That is
@@ -375,17 +383,25 @@ apply_mutation() {
 		        except re.error as error:
 		            raise Refused(f'--delete-matching is not a valid Python regular expression: {error}')
 		        lines = io.StringIO(raw, newline='').readlines()
-		        out = ''.join(line for line in lines if not pattern.search(as_read(line)))
+		        kept = [line for line in lines if not pattern.search(as_read(line))]
+		        out, want = ''.join(kept), ''.join(map(as_read, kept))
 		    else:
 		        if mutation == 'replace':
 		            old, new = as_read(os.environ['MC_ARG1']), os.environ['MC_ARG2']
 		        else:
 		            old, new = as_read(read(os.environ['MC_ARG1'])), read(os.environ['MC_ARG2'])
-		        out, start = raw, as_read(raw).find(old)
+		        out, want = raw, as_read(raw)
+		        start = want.find(old)
 		        if start != -1:
 		            begin, end = raw_offset(raw, start), raw_offset(raw, start + len(old))
 		            newline = (ENDS.findall(raw[begin:end]) or ENDS.findall(raw) or ['\n'])[0]
 		            out = raw[:begin] + as_read(new).replace('\n', newline) + raw[end:]
+		            want = want[:start] + as_read(new) + want[start + len(old):]
+		    # A lone CR kept right before an LF reads as one line end (CRLF): the
+		    # tests would see a line less than the mutation says (issue #40). There is
+		    # no way to write the two next to each other, so it is refused.
+		    if as_read(out) != want:
+		        raise Refused('it would leave a lone CR right before an LF, and the two line ends would read as one (CRLF)')
 		    if out != raw:
 		        with open(path, 'w', encoding='utf-8', newline='') as fh:
 		            fh.write(out)
@@ -413,6 +429,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
 	say "--- mutation (not run, will be restored) ---"
 	show_diff
 	restore
+	trap '' INT TERM HUP    # concluded, as at the verdict below
 	is_restored || exit 2   # cleanup reports it (and keeps the copy unless the bytes are back)
 	say "restored."
 	exit 0
@@ -470,6 +487,11 @@ if [ -n "$EXPECT" ] && [ -n "$FAILING" ]; then
 	OTHERS="$(grep -Ev -e "$EXPECT" <<<"$FAILING" || true)"
 fi
 
+# From here on the run is concluded: a signal between the verdict and the exit
+# printed "stopped by SIG...; nothing was concluded" after it, and exit 2 took
+# the verdict back (issue #40). The file is restored and only lines are left to
+# print, so there is nothing to stop.
+trap '' INT TERM HUP
 VERDICT=0
 if [ "$TEST_STATUS" -eq 0 ]; then
 	printf 'NOT CAUGHT: the tests passed with the guard broken — nothing covers it.\n'

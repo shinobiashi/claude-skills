@@ -20,7 +20,30 @@ ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 check() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi }
 has() { grep -qF -- "$1" <<<"$OUT"; }
-batch() { python3 -B "$SCRIPT" "$@" 2>&1; }
+batch() { python3 "$W/start.py" python3 -B "$SCRIPT" "$@" 2>&1; }
+
+# Starts a command with INT, TERM and HUP at their defaults, as a terminal does.
+# This suite may itself have been started with one of them ignored (nohup, or
+# "&" in a script, which ignores INT), and what it starts with "&" ignores INT:
+# a shell cannot trap a signal it was started with ignored, and neither script
+# undoes that, so a scenario that sends one would test nothing (issue #40).
+# --group: in a process group of its own; --ignore NAME: with that one ignored.
+cat > "$W/start.py" <<'EOF'
+import os
+import signal
+import sys
+
+args = sys.argv[1:]
+for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+    signal.signal(getattr(signal, name), signal.SIG_DFL)
+if args[0] == '--group':
+    os.setpgid(0, 0)
+    args = args[1:]
+if args[0] == '--ignore':
+    signal.signal(getattr(signal, args[1]), signal.SIG_IGN)
+    args = args[2:]
+os.execvp(args[0], args)
+EOF
 
 # ---- fixture: two covered guards (one a block of three lines), one that no
 #      test covers, and a word that occurs twice.
@@ -453,11 +476,12 @@ check "leak: another mutate-check.sh line is not printed" "$(has 'an unrelated l
 check "leak: a pre-run line for another file is not printed" "$(has 'pre-run copy of guard.phq' && echo 1 || echo 0)"
 check "leak: a pre-run line with another ending is not printed" "$(has 'killed HARD' && echo 1 || echo 0)"
 check "leak: the file is as before" "$(clean_tree && echo 0 || echo 1)"
+check "leak: an ERROR, counted, whatever its tests said" "$(has 'ERROR       capability: guard.php was not as before after it ran, so nothing was concluded' && has '1 of 2 entries: 1 ERROR' && ! has 'CAUGHT      ' && echo 0 || echo 1)"
 check "leak: no entry after it runs" "$( [ "$(grep -c . leaks.txt)" -eq 1 ] && echo 0 || echo 1 )"
 
 # ---- 9. a Ctrl-C that reaches the batch between two entries: no other starts
 reset; write late.json "$COVERED" "$BLOCK"
-OUT="$(MUTATE_BATCH_CHECK="$PWD/late-signal-check.sh" python3 -B "$SCRIPT" late.json 2>&1)"; STATUS=$?
+OUT="$(MUTATE_BATCH_CHECK="$PWD/late-signal-check.sh" python3 "$W/start.py" python3 -B "$SCRIPT" late.json 2>&1)"; STATUS=$?
 check "late signal: exits 130" "$( [ "$STATUS" -eq 130 ] && echo 0 || echo 1 )"
 check "late signal: the finished entry keeps its verdict" "$(has 'CAUGHT      capability' && echo 0 || echo 1)"
 check "late signal: the next entry does not start" "$( [ "$(grep -c . late.txt)" -eq 1 ] && echo 0 || echo 1 )"
@@ -466,7 +490,7 @@ check "late signal: the next entry does not start" "$( [ "$(grep -c . late.txt)"
 #      restores the file, the batch waits for it and stops
 reset
 printf '{"file": "guard.php", "test_cmd": "./slow.sh", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > slow.json
-python3 -c 'import os, sys; os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' \
+python3 "$W/start.py" --group \
 	python3 -B "$SCRIPT" slow.json > ctrlc.out 2>&1 &
 PID=$!
 for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
@@ -476,6 +500,7 @@ if [ -f started.txt ]; then
 	OUT="$(cat ctrlc.out)"
 	check "ctrl-c: exits 130" "$( [ "$STATUS" -eq 130 ] && echo 0 || echo 1 )"
 	check "ctrl-c: says it stopped the running entry" "$(has 'STOPPED     capability: interrupted (the file is as before)' && echo 0 || echo 1)"
+	check "ctrl-c: the stopped entry is counted" "$(has '1 of 2 entries: 1 STOPPED' && echo 0 || echo 1)"
 	check "ctrl-c: the file is restored" "$(clean_tree && echo 0 || echo 1)"
 	check "ctrl-c: the next entry does not start" "$( [ "$(grep -c . started.txt)" -eq 1 ] && echo 0 || echo 1 )"
 else
@@ -486,7 +511,7 @@ fi
 # ---- 11. SIGTERM that reaches the batch alone while an entry runs: the entry
 #      finishes NOT CAUGHT, keeps that verdict, and the batch stops with 143
 reset; write term.json "$UNCOVERED" "$COVERED"
-OUT="$(LATE_SIGNAL=TERM LATE_EXIT=1 MUTATE_BATCH_CHECK="$PWD/late-signal-check.sh" python3 -B "$SCRIPT" term.json 2>&1)"; STATUS=$?
+OUT="$(LATE_SIGNAL=TERM LATE_EXIT=1 MUTATE_BATCH_CHECK="$PWD/late-signal-check.sh" python3 "$W/start.py" python3 -B "$SCRIPT" term.json 2>&1)"; STATUS=$?
 check "sigterm: exits 143" "$( [ "$STATUS" -eq 143 ] && echo 0 || echo 1 )"
 check "sigterm: a finished NOT CAUGHT keeps its verdict" "$(has 'NOT CAUGHT  secret: NOT CAUGHT: the tests passed' && ! has 'STOPPED' && echo 0 || echo 1)"
 check "sigterm: it is in the summary and the not-caught list" "$(has '1 of 2 entries: 1 NOT CAUGHT' && grep -q '^  secret$' <<<"$(grep -A1 '^not caught' <<<"$OUT")" && echo 0 || echo 1)"
@@ -578,7 +603,7 @@ RESCUED17="$(find "$W/tmp17" -path '*/mutate-batch-*/victim.php')"
 check "cannot write back: exits 2" "$( [ "$STATUS" -eq 2 ] && ! has 'Traceback' && echo 0 || echo 1 )"
 check "cannot write back: says so, naming where the bytes before it are kept" "$( [ -n "$RESCUED17" ] && has "victim.php was not as before \"vanish\" after it ran; COULD NOT WRITE IT BACK: its bytes before the entry are kept at $RESCUED17: copy them back by hand. Stopping." && echo 0 || echo 1)"
 check "cannot write back: the kept bytes are the file before the entry" "$( [ -n "$RESCUED17" ] && git show HEAD:victim.php | cmp -s - "$RESCUED17" && echo 0 || echo 1)"
-check "cannot write back: stops there (no entry after it), after the counts so far" "$( [ "$(grep -c . vanish.txt)" -eq 1 ] && has '0 of 2 entries: none run' && echo 0 || echo 1 )"
+check "cannot write back: stops there (no entry after it), after the counts so far" "$( [ "$(grep -c . vanish.txt)" -eq 1 ] && has 'ERROR       vanish: victim.php was not as before after it ran, so nothing was concluded' && has '1 of 2 entries: 1 ERROR' && echo 0 || echo 1 )"
 [ -d victim.php ] && rmdir victim.php
 git checkout -q -- victim.php
 reset
@@ -631,7 +656,7 @@ check "overlap: an OLD at two overlapping places is an ERROR" "$( [ "$STATUS" -e
 reset
 printf '{"file": "guard.php", "test_cmd": "./runner.sh", "mutations": [%s, %s]}\n' \
 	'{"name": "first", "replace": ["current_user_can", "x"]}' '{"name": "second", "replace": ["current_user_can", "y"]}' > reentrant.json
-OUT="$(MUTATE_BATCH_CHECK="$PWD/argv-check.sh" python3 -B reentrant-signal.py "$SCRIPT" reentrant.json 2>&1)"; STATUS=$?
+OUT="$(MUTATE_BATCH_CHECK="$PWD/argv-check.sh" python3 "$W/start.py" python3 -B reentrant-signal.py "$SCRIPT" reentrant.json 2>&1)"; STATUS=$?
 check "signal mid-write: the verdict is kept, exit 143" "$( [ "$STATUS" -eq 143 ] && has 'handler ran mid-write: True' && has 'CAUGHT      first' && ! has 'reentrant call' && ! has 'Traceback' && echo 0 || echo 1)"
 check "signal mid-write: says it stops, the next entry does not start" "$(has 'mutate-batch.py: interrupted; no further entry starts.' && [ "$(grep -c '^====$' argv.txt)" -eq 1 ] && echo 0 || echo 1)"
 
@@ -744,11 +769,14 @@ copy_back() { # NAME: the batch could not write the file back and points to the 
 reset; cp guard.php "$W/before26"
 write kept.json "$COVERED" "$BLOCK"
 # stdout and stderr apart: the lines about the file go to stderr, and stdout
-# holds only the counts (none run), as the batch stops on the first entry.
+# holds only the entry's line and the counts, as the batch stops on the first
+# entry (which was left out of both, "none run", issue #40).
+STDOUT_STOPPED="ERROR       capability: guard.php was not as before after it ran, so nothing was concluded
+1 of 2 entries: 1 ERROR"
 OUT="$(PATH="$W/badcp26:$PATH" python3 -B "$SCRIPT" kept.json 2>"$W/err26")"; STATUS=$?
 STDOUT26="$OUT"; OUT="$(cat "$W/err26")"
 check "kept copy, written back: exits 2, mutate-check.sh kept its copy" "$( [ "$STATUS" -eq 2 ] && cmp -s "$W/before26" "$KEPT" && echo 0 || echo 1 )"
-check "kept copy, written back: prints the RESTORE FAILED line naming the copy on stderr, before its own" "$(names_kept && kept_line_first && [ "$STDOUT26" = '0 of 2 entries: none run' ] && echo 0 || echo 1)"
+check "kept copy, written back: prints the RESTORE FAILED line naming the copy on stderr, before its own" "$(names_kept && kept_line_first && [ "$STDOUT26" = "$STDOUT_STOPPED" ] && echo 0 || echo 1)"
 check "kept copy, written back: says the copy is not needed, naming its directory" "$(not_needed capability && echo 0 || echo 1)"
 check "kept copy, written back: the file is as before, no entry after it runs" "$(clean_tree && [ "$(runs)" -eq 1 ] && echo 0 || echo 1)"
 reset26
@@ -786,7 +814,7 @@ printf '{"file": "guard.php", "test_cmd": "kill -KILL $PPID", "allow_dirty": tru
 OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" killed.json 2>"$W/err26")"; STATUS=$?
 STDOUT26="$OUT"; OUT="$(cat "$W/err26")"
 check "killed, written back: exits 2, the file is as before with its uncommitted content" "$( [ "$STATUS" -eq 2 ] && cmp -s guard.php "$W/before26" && echo 0 || echo 1 )"
-check "killed, written back: prints the pre-run line naming the copy on stderr, before its own" "$(names_prerun && kept_line_first && [ "$STDOUT26" = '0 of 2 entries: none run' ] && echo 0 || echo 1)"
+check "killed, written back: prints the pre-run line naming the copy on stderr, before its own" "$(names_prerun && kept_line_first && [ "$STDOUT26" = "$STDOUT_STOPPED" ] && echo 0 || echo 1)"
 check "killed, written back: says the copy is not needed, naming its directory" "$(not_needed capability && echo 0 || echo 1)"
 check "killed, written back: the copy holds the uncommitted content byte for byte" "$(cmp -s "$W/before26" "$KEPT" && echo 0 || echo 1)"
 reset26
@@ -836,6 +864,7 @@ reset26
 reset; write stale.json "$COVERED" "$BLOCK"
 OUT="$(RAISE_FROM=2 MUTATE_BATCH_CHECK="$PWD/stale-check.sh" python3 -B raise-after-run.py "$SCRIPT" stale.json 2>&1)"; STATUS=$?
 check "earlier line: the first entry finished, the second raised" "$(has 'CAUGHT      capability' && [ "$(grep -c . raised.txt 2>/dev/null)" = 1 ] && [ -f stale/pre-run/guard.php ] && echo 0 || echo 1)"
+check "earlier line: the second entry is an ERROR with why the batch failed on it, counted" "$(has 'ERROR       empty block: mutate-batch.py failed on it: RuntimeError: failed after mutate-check.sh ran' && has '2 of 2 entries: 1 CAUGHT, 1 ERROR' && echo 0 || echo 1)"
 check "earlier line: not printed for the second entry, which is written back plainly" "$( [ "$STATUS" -eq 2 ] && ! has 'stale/pre-run' && has 'guard.php was not as before "empty block" after it ran; wrote back the copy taken before it. Stopping.' && clean_tree && echo 0 || echo 1)"
 
 # ---- 28. a clean file (no allow_dirty): mutate-check.sh names its pre-run copy
@@ -844,7 +873,7 @@ check "earlier line: not printed for the second entry, which is written back pla
 reset; cp guard.php "$W/before26"
 printf '{"file": "guard.php", "test_cmd": "kill -KILL $PPID", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > killed-clean.json
 OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" killed-clean.json 2>&1)"; STATUS=$?
-check "killed, clean file: exits 2, the file written back, the batch stopped after the counts" "$( [ "$STATUS" -eq 2 ] && clean_tree && has '0 of 2 entries: none run' && echo 0 || echo 1 )"
+check "killed, clean file: exits 2, the file written back, the batch stopped after the counts" "$( [ "$STATUS" -eq 2 ] && clean_tree && has '1 of 2 entries: 1 ERROR' && echo 0 || echo 1 )"
 check "killed, clean file: prints the clean form of the pre-run line, says the copy is not needed" "$(names_prerun guard.php "$CLEAN_END" && kept_line_first && not_needed capability && echo 0 || echo 1)"
 reset26
 # The line naming the copy is no reason: mutate-check.sh prints it before
@@ -958,7 +987,7 @@ exit 0
 EOF
 chmod +x slow-mode.sh
 printf '{"file": "guard.php", "test_cmd": "./slow-mode.sh", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > slow-mode.json
-python3 -c 'import os, sys; os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' \
+python3 "$W/start.py" --group \
 	python3 -B "$SCRIPT" slow-mode.json > ctrlc-mode.out 2>&1 &
 PID=$!
 for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
@@ -999,7 +1028,7 @@ exit 2
 EOF
 chmod +x restore-failed-check.sh
 reset; write stopped-differs.json "$COVERED" "$BLOCK"
-OUT="$(MUTATE_BATCH_CHECK="$PWD/restore-failed-check.sh" python3 -B "$SCRIPT" stopped-differs.json 2>&1)"; STATUS=$?
+OUT="$(MUTATE_BATCH_CHECK="$PWD/restore-failed-check.sh" python3 "$W/start.py" python3 -B "$SCRIPT" stopped-differs.json 2>&1)"; STATUS=$?
 check "STOPPED, a RESTORE FAILED line of another form: the file is as before, the line not added" "$( [ "$STATUS" -eq 130 ] && has 'STOPPED     capability: interrupted (the file is as before)' && ! has 'interrupted; mutate-check.sh' && clean_tree && echo 0 || echo 1 )"
 
 # ---- 33. what the bytes do not show (issue #37): before calling mutate-check.sh's
@@ -1061,7 +1090,7 @@ check "MUTATE_CHECK_TEST_CMD: an entry without test_cmd runs with it" "$( [ "$ST
 #      mutate-check.sh to restore the file, then stops with 129. It used to end
 #      at once, with 129 and nothing said (issue #12).
 reset
-python3 -c 'import os, sys; os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' \
+python3 "$W/start.py" --group \
 	python3 -B "$SCRIPT" slow.json > hup.out 2>&1 &
 PID=$!
 for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
@@ -1075,55 +1104,76 @@ else
 	kill -KILL -- "-$PID" 2>/dev/null
 	bad "sighup: the slow entry did not start"
 fi
-# Started under nohup (SIGHUP ignored): the batch leaves it ignored, so
-# closing the terminal stops neither it nor mutate-check.sh and its tests.
-# A handler set over it stopped the batch with 129.
-reset
+# A signal ignored when the batch starts stays ignored, for it and for
+# mutate-check.sh and its tests: SIGHUP under nohup (closing the terminal stops
+# none of them), SIGINT for a job a script starts with "&" (issue #40: a
+# handler set over INT and TERM stopped the batch all the same).
 printf '{"file": "guard.php", "test_cmd": "echo started >> started.txt; sleep 1; exit 1", "mutations": [%s, %s]}\n' \
-	'{"name": "capability", "replace": ["current_user_can", "__return_true"]}' "$BLOCK" > nohup.json
-python3 -c 'import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_IGN); os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' \
-	python3 -B "$SCRIPT" nohup.json > nohup.out 2>&1 &
-PID=$!
-for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
-if [ -f started.txt ]; then
-	kill -HUP -- "-$PID" 2>/dev/null
-	wait "$PID"; STATUS=$?
-	OUT="$(cat nohup.out)"
-	check "sighup under nohup: ignored, every entry runs to its verdict" "$( [ "$STATUS" -eq 0 ] && has '2 of 2 entries: 2 CAUGHT' && ! has 'STOPPED' && [ "$(grep -c . started.txt)" -eq 2 ] && clean_tree && echo 0 || echo 1 )"
-else
-	kill -KILL -- "-$PID" 2>/dev/null
-	bad "sighup under nohup: the entry did not start"
-fi
+	'{"name": "capability", "replace": ["current_user_can", "__return_true"]}' "$BLOCK" > ignored.json
+for sig in HUP INT TERM; do
+	reset
+	python3 "$W/start.py" --group --ignore "SIG$sig" python3 -B "$SCRIPT" ignored.json > ignored.out 2>&1 &
+	PID=$!
+	for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
+	if [ -f started.txt ]; then
+		kill -"$sig" -- "-$PID" 2>/dev/null
+		wait "$PID"; STATUS=$?
+		OUT="$(cat ignored.out)"
+		check "SIG$sig ignored from the start: every entry runs to its verdict" "$( [ "$STATUS" -eq 0 ] && has '2 of 2 entries: 2 CAUGHT' && ! has 'STOPPED' && ! has 'interrupted' && [ "$(grep -c . started.txt)" -eq 2 ] && clean_tree && echo 0 || echo 1 )"
+	else
+		kill -KILL -- "-$PID" 2>/dev/null
+		bad "SIG$sig ignored from the start: the entry did not start"
+	fi
+done
 
 # ---- 36. SIGTERM to the batch alone while a slow entry runs: still running 2
 #      seconds later, the entry is named on stderr with how to stop it sooner
-#      (issue #12: nothing said how long the batch would wait). Doing what it
-#      says stops the entry: STOPPED, the file restored, exit 143.
-reset
-python3 -c 'import os, sys; os.setpgid(0, 0); os.execvp(sys.argv[1], sys.argv[1:])' \
-	python3 -B "$SCRIPT" slow.json > wait.out 2>&1 &
+#      (issue #12: nothing said how long the batch would wait). The command
+#      line it prints, run as it stands, stops the entry: STOPPED, the file
+#      restored, exit 143. The test command is two commands, so its runner is
+#      not mutate-check.sh's child but one of the bash between them: the line
+#      used to stop that bash alone, and the runner went on (issue #40).
+cat > slow36.sh <<'EOF'
+#!/usr/bin/env bash
+echo $$ > runner36.pid
+echo started >> started.txt
+i=0
+while [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+exit 0
+EOF
+chmod +x slow36.sh
+reset; rm -f runner36.pid
+printf '{"file": "guard.php", "test_cmd": "./slow36.sh; exit 1", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > slow36.json
+python3 "$W/start.py" --group python3 -B "$SCRIPT" slow36.json > wait.out 2>&1 &
 PID=$!
 for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
 if [ -f started.txt ]; then
+	RUNNER36="$(cat runner36.pid)"
 	kill -TERM "$PID"
 	CHILD36=""
+	STOP36=""
 	for _ in $(seq 1 60); do
-		CHILD36="$(sed -n 's/^mutate-batch\.py: "capability" is still running (mutate-check\.sh, pid \([0-9]*\), for [0-9]*s); .*/\1/p' wait.out)"
-		[ -n "$CHILD36" ] && break
+		CHILD36="$(sed -n 's/^mutate-batch\.py: "capability" is still running (mutate-check\.sh, pid \([0-9]*\), for [0-9]*s); the batch waits until its tests end, then stops\. .*/\1/p' wait.out)"
+		STOP36="$(sed -n '/ is still running (mutate-check\.sh, pid /{n;p;}' wait.out)"
+		[ -n "$CHILD36" ] && [ -n "$STOP36" ] && break
 		sleep 0.1
 	done
-	if [ -n "$CHILD36" ]; then
-		OUT="$(cat wait.out)"
-		check "sigterm alone, slow entry: names it and how to stop it sooner" "$(has "the batch waits until its tests end, then stops. To stop it sooner: kill -TERM $CHILD36 && pkill -TERM -P $CHILD36 (mutate-check.sh, then its tests: its trap restores the file)." && echo 0 || echo 1 )"
-		kill -TERM "$CHILD36" && pkill -TERM -P "$CHILD36"
-		wait "$PID"; STATUS=$?
-		OUT="$(cat wait.out)"
-		check "sigterm alone, slow entry: doing so stops it, STOPPED, the file restored, exit 143" "$( [ "$STATUS" -eq 143 ] && has 'STOPPED     capability: interrupted (the file is as before)' && clean_tree && [ "$(grep -c . started.txt)" -eq 1 ] && echo 0 || echo 1 )"
-	else
-		kill -KILL -- "-$PID" 2>/dev/null; wait "$PID" 2>/dev/null
-		bad "sigterm alone, slow entry: names it and how to stop it sooner"
-		git checkout -q -- guard.php
-	fi
+	case "$STOP36" in
+		"kill -TERM "*"=$CHILD36;"*)
+			ok "sigterm alone, slow entry: names it, with a command line of its own for its pid"
+			bash -c "$STOP36"; KILLED36=$?
+			wait "$PID"; STATUS=$?
+			OUT="$(cat wait.out)"
+			check "sigterm alone, slow entry: the line stops it, STOPPED, the file restored, exit 143" "$( [ "$KILLED36" -eq 0 ] && [ "$STATUS" -eq 143 ] && has 'STOPPED     capability: interrupted (the file is as before)' && has '1 of 2 entries: 1 STOPPED' && clean_tree && [ "$(grep -c . started.txt)" -eq 1 ] && echo 0 || echo 1 )"
+			for _ in $(seq 1 20); do kill -0 "$RUNNER36" 2>/dev/null || break; sleep 0.1; done
+			check "sigterm alone, slow entry: the line stops the runner under the test command's bash too" "$(kill -0 "$RUNNER36" 2>/dev/null && echo 1 || echo 0)"
+			;;
+		*)
+			bad "sigterm alone, slow entry: names it, with a command line of its own for its pid"
+			;;
+	esac
+	kill -KILL -- "-$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+	git checkout -q -- guard.php
 else
 	kill -KILL -- "-$PID" 2>/dev/null
 	bad "sigterm alone, slow entry: the slow entry did not start"

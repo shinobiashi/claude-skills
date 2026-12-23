@@ -16,6 +16,21 @@ ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 check() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi }
 
+# Starts a command with INT, TERM and HUP at their defaults, as a terminal does.
+# This suite may itself have been started with one of them ignored (nohup, or
+# "&" in a script, which ignores INT), and what it starts with "&" ignores INT:
+# a shell cannot trap a signal it was started with ignored, and neither script
+# undoes that, so a scenario that sends one would test nothing (issue #40).
+cat > "$W/start.py" <<'EOF'
+import os
+import signal
+import sys
+
+for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+    signal.signal(getattr(signal, name), signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])
+EOF
+
 # ---- fixture: a repo with a "guard" and a fake runner that only fails when
 #      the guard is gone.
 git init -q "$W/repo"
@@ -509,7 +524,7 @@ cp "$W/mk19/mktemp" "$W/badcp/mktemp"
 chmod +x "$W/badcp/cp" "$W/badcp/mktemp" "$W/mk19/mktemp"
 KEPT="$W/work19/pre-run/guard.php"
 reset19() { rm -rf "$W/work19" "$W/cp-calls"; git checkout -q -- guard.php; }
-failing_cp() { PATH="$W/badcp:$PATH" bash "$SCRIPT" "$@" 2>&1; }
+failing_cp() { PATH="$W/badcp:$PATH" python3 "$W/start.py" bash "$SCRIPT" "$@" 2>&1; }
 restore_failed_once() { [ "$(grep -c 'RESTORE FAILED' <<<"$OUT")" -eq 1 ]; }
 # Collected first, then matched: under pipefail, `grep | grep -q` can read a
 # match as a miss (grep -q closes the pipe on its first match).
@@ -556,7 +571,7 @@ for sig in TERM INT HUP; do
 	sed "s/^echo \"cp: stand-in failure\"/kill -$sig \$PPID; &/" "$W/badcp/cp" > "$W/sigcp-$sig/cp"
 	cp "$W/mk19/mktemp" "$W/sigcp-$sig/mktemp"
 	chmod +x "$W/sigcp-$sig/cp" "$W/sigcp-$sig/mktemp"
-	OUT="$(PATH="$W/sigcp-$sig:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "kill -$sig \$PPID; exit 1" \
+	OUT="$(PATH="$W/sigcp-$sig:$PATH" python3 "$W/start.py" bash "$SCRIPT" --file guard.php --test-cmd "kill -$sig \$PPID; exit 1" \
 		--delete-matching 'current_user_can' 2>&1)"
 	STATUS=$?
 	check "second $sig during the restore: exits 2, says it once, naming the kept copy" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && names_copy && kept_as_before && echo 0 || echo 1 )"
@@ -584,7 +599,7 @@ exec "$REAL_CMP" "\$@"
 EOF
 	cp "$W/mk19/mktemp" "$W/exitcmp-$sig/mktemp"
 	chmod +x "$W/exitcmp-$sig/cp" "$W/exitcmp-$sig/cmp" "$W/exitcmp-$sig/mktemp"
-	OUT="$(PATH="$W/exitcmp-$sig:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh \
+	OUT="$(PATH="$W/exitcmp-$sig:$PATH" python3 "$W/start.py" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh \
 		--delete-matching 'current_user_can' 2>&1)"
 	STATUS=$?
 	check "$sig while cleanup runs on exit: exits 2, says it once, naming the kept copy" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && names_copy && kept_as_before && ! grep -q 'stopped by SIG' <<<"$OUT" && echo 0 || echo 1 )"
@@ -608,7 +623,7 @@ rm -rf "$W/work19"
 # Stopped by TERM with a cp that works: the trap puts the file back. Scenario 9
 # only returns 143 and never sends a signal.
 # shellcheck disable=SC2016  # $PPID is for the runner's shell
-OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'kill -TERM $PPID; exit 1' \
+OUT="$(PATH="$W/mk19:$PATH" python3 "$W/start.py" bash "$SCRIPT" --file guard.php --test-cmd 'kill -TERM $PPID; exit 1' \
 	--delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "TERM: exits 2 with the file restored and the work directory removed" "$( [ "$STATUS" -eq 2 ] && clean_tree && [ ! -e "$W/work19" ] && ! grep -q 'RESTORE FAILED' <<<"$OUT" && echo 0 || echo 1 )"
@@ -778,13 +793,13 @@ check "a regex Python cannot compile: one line saying so, no traceback" "$( [ "$
 #      reason). HUP is trapped too (a closed terminal). When the restore then
 #      fails, its RESTORE FAILED line comes last.
 for sig in TERM INT HUP; do
-	OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd "kill -$sig \$PPID; exit 1" --delete-matching 'current_user_can' 2>&1)"
+	OUT="$(PATH="$W/mk19:$PATH" python3 "$W/start.py" bash "$SCRIPT" --file guard.php --test-cmd "kill -$sig \$PPID; exit 1" --delete-matching 'current_user_can' 2>&1)"
 	STATUS=$?
 	check "stopped by SIG$sig: says so last, exits 2, the file restored" "$( [ "$STATUS" -eq 2 ] && [ "$(last_line)" = "mutate-check.sh: stopped by SIG$sig; nothing was concluded." ] && clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
 	reset19
 done
 # shellcheck disable=SC2016  # $PPID is for the runner's shell
-OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'chmod 755 guard.php; kill -TERM $PPID; exit 1' --delete-matching 'current_user_can' 2>&1)"
+OUT="$(PATH="$W/mk19:$PATH" python3 "$W/start.py" bash "$SCRIPT" --file guard.php --test-cmd 'chmod 755 guard.php; kill -TERM $PPID; exit 1' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 bytes_back_last() { case "$(last_line)" in 'mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back'*) return 0 ;; esac; return 1; }
 check "stopped by SIGTERM, the mode changed: the stop line, then RESTORE FAILED last" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: stopped by SIGTERM; nothing was concluded.' <<<"$OUT" && bytes_back_last && echo 0 || echo 1 )"
@@ -975,6 +990,86 @@ check "sed fails: exit 2, no verdict" "$( [ "$STATUS" -eq 2 ] && ! grep -q 'CAUG
 check "sed fails: says the output could not be read, on the last line" "$(tail -n 1 <<<"$OUT" | grep -q '^mutate-check.sh: could not read the test output' && echo 0 || echo 1)"
 check "sed fails: file restored, work directory removed" "$(clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1)"
 reset19
+
+# ---- 29. a file git cannot answer for (outside this work tree: git diff exits
+#      128) is refused for that, not as "has uncommitted changes" (issue #40).
+#      A staged change alone still is one. --allow-dirty takes the outside file.
+printf 'keep current_user_can\n' > "$W/outside29.php"
+OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file "$W/outside29.php" --test-cmd 'echo ran > ran29.txt; exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "outside the work tree: refused with git's reason, not as uncommitted changes" "$( [ "$STATUS" -eq 2 ] && grep -q "^mutate-check.sh: git cannot check $W/outside29.php here (..*): run this in the work tree that has the file, or pass --allow-dirty" <<<"$OUT" && ! grep -q 'uncommitted changes' <<<"$OUT" && echo 0 || echo 1 )"
+check "outside the work tree: nothing ran, the file untouched" "$( [ ! -e ran29.txt ] && [ ! -e "$W/work19" ] && [ "$(cat "$W/outside29.php")" = 'keep current_user_can' ] && echo 0 || echo 1 )"
+rm -f ran29.txt
+OUT="$(bash "$SCRIPT" --file "$W/outside29.php" --allow-dirty --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "outside the work tree, --allow-dirty: CAUGHT, restored" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT' <<<"$OUT" && [ "$(cat "$W/outside29.php")" = 'keep current_user_can' ] && echo 0 || echo 1 )"
+echo "// staged" >> guard.php; git add guard.php
+OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "a staged change alone: refused as uncommitted changes" "$( [ "$STATUS" -eq 2 ] && grep -qF -e 'mutate-check.sh: guard.php has uncommitted changes' <<<"$OUT" && echo 0 || echo 1 )"
+git reset -q -- guard.php; git checkout -q -- guard.php
+
+# ---- 30. a mutation that would leave a lone CR right before an LF is refused:
+#      the two line ends would read as one CRLF, and the tests would see a line
+#      less than the mutation says (issue #40). Three ways to get there: the
+#      text between them goes, the line between them goes, and NEW starts with
+#      a line end after a lone CR. Others in the same file apply as before.
+refused30() { # NAME ARG...: the mutation of cr30.txt is refused, and no test runs
+	local name="$1"
+	shift
+	rm -f "$W/during30"
+	OUT="$(bash "$SCRIPT" --file cr30.txt --test-cmd "cp cr30.txt '$W/during30'; exit 1" "$@" 2>&1)"
+	STATUS=$?
+	check "$name" "$( [ "$STATUS" -eq 2 ] && [ "$(last_line)" = 'mutate-check.sh: could not apply the mutation: it would leave a lone CR right before an LF, and the two line ends would read as one (CRLF)' ] && [ ! -e "$W/during30" ] && cmp -s cr30.txt "$W/cr30.orig" && echo 0 || echo 1 )"
+}
+printf 'a\rX\nb\rdrop\n\nc\n' > cr30.txt
+git add cr30.txt && git commit -q -m cr30
+cp cr30.txt "$W/cr30.orig"
+refused30 "lone CR, the text up to the LF removed: refused" --replace 'X' ''
+refused30 "lone CR, the line up to an empty line deleted: refused" --delete-matching 'drop'
+refused30 "lone CR, NEW starts with a line end: refused" --replace $'X\n' $'\nY\n'
+printf 'a\rY\nb\rdrop\n\nc\n' > "$W/cr30.replaced"
+rm -f "$W/during30"
+OUT="$(bash "$SCRIPT" --file cr30.txt --test-cmd "cp cr30.txt '$W/during30'; exit 1" --replace 'X' 'Y' 2>&1)"
+STATUS=$?
+check "lone CR, a mutation that joins no line ends: applied" "$( [ "$STATUS" -eq 0 ] && cmp -s "$W/during30" "$W/cr30.replaced" && cmp -s cr30.txt "$W/cr30.orig" && echo 0 || echo 1 )"
+
+# ---- 31. a signal between the verdict and the exit: the verdict stands. It
+#      printed "stopped by SIG...; nothing was concluded" after the verdict and
+#      exited 2 (issue #40). The signal comes from a head stand-in: the list of
+#      failing tests, printed after the verdict, goes through `head -20`. With
+#      --dry-run it comes from the last git diff, once the file is restored.
+REAL_HEAD="$(command -v head)"
+REAL_GIT="$(command -v git)"
+for sig in TERM INT HUP; do
+	mkdir -p "$W/sig31-$sig" "$W/dry31-$sig"
+	cat > "$W/sig31-$sig/head" <<EOF
+#!/bin/sh
+[ "\$1" = -20 ] && echo sent >> "$W/sent31" && kill -$sig \$PPID
+exec "$REAL_HEAD" "\$@"
+EOF
+	cat > "$W/dry31-$sig/git" <<EOF
+#!/bin/sh
+if [ "\$1 \$2" = "diff --cached" ]; then
+	echo call >> "$W/cached31"
+	[ "\$(grep -c . "$W/cached31")" -eq 2 ] && echo sent >> "$W/sent31" && kill -$sig \$PPID
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+	chmod +x "$W/sig31-$sig/head" "$W/dry31-$sig/git"
+	rm -f "$W/sent31"
+	OUT="$(PATH="$W/sig31-$sig:$PATH" python3 "$W/start.py" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "SIG$sig after CAUGHT: the verdict stands, exit 0" "$( [ "$STATUS" -eq 0 ] && [ -e "$W/sent31" ] && grep -q '^CAUGHT' <<<"$OUT" && ! grep -q 'stopped by' <<<"$OUT" && clean_tree && echo 0 || echo 1 )"
+	rm -f "$W/sent31"
+	OUT="$(PATH="$W/sig31-$sig:$PATH" python3 "$W/start.py" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --expect 'another test' --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "SIG$sig after NOT CAUGHT BY THE NAMED TEST: the verdict stands, exit 1" "$( [ "$STATUS" -eq 1 ] && [ -e "$W/sent31" ] && grep -q '^NOT CAUGHT BY THE NAMED TEST' <<<"$OUT" && ! grep -q 'stopped by' <<<"$OUT" && clean_tree && echo 0 || echo 1 )"
+	rm -f "$W/sent31" "$W/cached31"
+	OUT="$(PATH="$W/dry31-$sig:$PATH" python3 "$W/start.py" bash "$SCRIPT" --file guard.php --dry-run --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "SIG$sig after a dry run's restore: restored, exit 0" "$( [ "$STATUS" -eq 0 ] && [ -e "$W/sent31" ] && [ "$(tail -n 1 <<<"$OUT")" = 'restored.' ] && ! grep -q 'stopped by' <<<"$OUT" && clean_tree && echo 0 || echo 1 )"
+done
 
 echo ""
 echo "passed: $PASS  failed: $FAIL"

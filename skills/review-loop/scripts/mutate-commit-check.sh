@@ -345,14 +345,22 @@ rewrite_text() {
 		        except re.error as error:
 		            raise Refused(f'--delete-matching is not a valid Python regular expression: {error}')
 		        lines = io.StringIO(raw, newline='').readlines()
-		        out = ''.join(line for line in lines if not pattern.search(as_read(line)))
+		        kept = [line for line in lines if not pattern.search(as_read(line))]
+		        out, want = ''.join(kept), ''.join(map(as_read, kept))
 		    else:
 		        old, new = as_read(os.environ['MCC_ARG1']), os.environ['MCC_ARG2']
-		        out, start = raw, as_read(raw).find(old)
+		        out, want = raw, as_read(raw)
+		        start = want.find(old)
 		        if start != -1:
 		            begin, end = raw_offset(raw, start), raw_offset(raw, start + len(old))
 		            newline = (ENDS.findall(raw[begin:end]) or ENDS.findall(raw) or ['\n'])[0]
 		            out = raw[:begin] + as_read(new).replace('\n', newline) + raw[end:]
+		            want = want[:start] + as_read(new) + want[start + len(old):]
+		    # A lone CR kept right before an LF reads as one line end (CRLF): the
+		    # tests would see a line less than the mutation says (issue #40). There is
+		    # no way to write the two next to each other, so it is refused.
+		    if as_read(out) != want:
+		        raise Refused('it would leave a lone CR right before an LF, and the two line ends would read as one (CRLF)')
 		    if out != raw:
 		        with open(path, 'w', encoding='utf-8', newline='') as fh:
 		            fh.write(out)
