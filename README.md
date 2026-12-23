@@ -179,6 +179,7 @@ bash install.sh --check dev-cycle       # 名前を渡したものだけを比�
 |---|---|
 | [`dev-cycle`](skills/dev-cycle/SKILL.md) | WordPress / WooCommerce プラグイン開発向けの開発サイクル司令塔。「計画(plan mode)→ ブランチ作成 → 実装 → review-loop → … |
 | [`review-loop`](skills/review-loop/SKILL.md) | 重大度ベースの終了条件を持つ収束型コードレビューループを実行するスキル。 「レビューして」「review-loop」「再レビュー」「レビューを回して」「マージ前チェック」 など… |
+| [`backlog-issue`](skills/backlog-issue/SKILL.md) | `docs/review-backlog.md` の行（review-loop・dev-cycle が「今回は直さない」とした指摘）から GitHub issue を立て、「起票状況」を番号に書き戻す。未起票の一覧、重複の検索、コードでの確かめ直し、本文の確認まで。表の読み書きは、同じ ID の行が何行あっても取り違えないスクリプト |
 | [`start-task`](skills/start-task/SKILL.md) | 「issue 作成 → ブランチ作成 → コミット → プッシュ → PR 作成」を一気通貫で行うタスク開始/完了フロー。ワーキングツリーに変更がある状態なら PR まで、変更… |
 | [`check-pr`](skills/check-pr/SKILL.md) | 指定した PR の head を scratchpad の worktree に取得し、PHPCS / PHPStan / PHPUnit の 3 点チェックを実行して結果を報… |
 | [`ci-triage`](skills/ci-triage/SKILL.md) | GitHub Actions の CI 失敗を「コード起因」か「インフラ起因（課金・ランナー・ ワークフロー設定・キャッシュ）」かに切り分けるスキル。失敗ジョブの所要時間と ス… |

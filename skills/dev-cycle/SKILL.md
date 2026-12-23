@@ -763,6 +763,7 @@ commit/push・GitHub への反映」。**ターンが完結してから次のタ
 - 保留分の修正: `/dev-cycle fix G1-2 G2-1` または `/fix-copilot-review <N>`
 - 状態が「未確認」の bot があれば: 数時間後(別セッションでもよい)に `/fix-copilot-review <N>`
   を実行し、遅れて届いた指摘が無いか確認することを推奨(「収束」した bot は再確認不要)
+- backlog に送った指摘の issue 化: `/backlog-issue <ID>`(ID を省くと未起票の一覧から選ぶ)
 - マージ(GitHub 上で人間が行う)→ マージ後は `/post-merge`
 ```
 
