@@ -20,8 +20,9 @@ wrong:
   - After every entry the file is compared with its bytes before the entry.
     When it differs (mutate-check.sh was killed hard, ...), it is written back
     from that copy, the entry is an ERROR whatever its tests said, and the
-    batch stops, after the counts of the entries so far, this one too (the signal that killed mutate-check.sh, if one did, is named). When it
-    cannot be written back, those bytes are saved to a directory of their own
+    batch stops, after the counts of the entries so far, this one too (the
+    signal that killed mutate-check.sh, if one did, is named). When it cannot
+    be written back, those bytes are saved to a directory of their own
     (outside the batch's temporary directory, which goes when it ends) and
     named. When mutate-check.sh left its own
     pre-run copy behind (its restore failed: the RESTORE FAILED line; it was
@@ -84,10 +85,10 @@ One line per entry as it finishes:
                git still sees a change, with mutate-check.sh's RESTORE FAILED
                line saying the bytes are back)
 then the counts (of every entry that started, a STOPPED one too) and the names
-of the entries that were not caught. A guard
-that another one already covers shows up there too: whether that is a gap is
-the reader's call. What the terminal cannot encode (a Japanese name on an
-ASCII-only stream) is printed escaped (\\u6a29).
+of the entries that were not caught. A guard that another one already covers
+shows up there too: whether that is a gap is the reader's call. What the
+terminal cannot encode (a Japanese name on an ASCII-only stream) is printed
+escaped (\\u6a29).
 
   --dry-run   apply and restore each mutation (mutate-check.sh --dry-run): the
               entries still apply, nothing is run

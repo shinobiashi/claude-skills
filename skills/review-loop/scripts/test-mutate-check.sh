@@ -26,7 +26,8 @@ import os
 import signal
 import sys
 
-for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+# SIGPIPE: Python ignores it from its own start.
+for name in ('SIGINT', 'SIGTERM', 'SIGHUP', 'SIGPIPE'):
     signal.signal(getattr(signal, name), signal.SIG_DFL)
 os.execvp(sys.argv[1], sys.argv[1:])
 EOF
@@ -1003,6 +1004,17 @@ rm -f ran29.txt
 OUT="$(bash "$SCRIPT" --file "$W/outside29.php" --allow-dirty --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "outside the work tree, --allow-dirty: CAUGHT, restored" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT' <<<"$OUT" && [ "$(cat "$W/outside29.php")" = 'keep current_user_can' ] && echo 0 || echo 1 )"
+# A git that fails without a word: refused, with its exit code as the reason.
+mkdir -p "$W/git29"
+cat > "$W/git29/git" <<EOF
+#!/bin/sh
+[ "\$1" = diff ] && exit 141
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$W/git29/git"
+OUT="$(PATH="$W/git29:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "git diff fails without a word: refused, naming its exit code" "$( [ "$STATUS" -eq 2 ] && grep -qF -e 'mutate-check.sh: git cannot check guard.php here (git diff exited 141): ' <<<"$OUT" && clean_tree && echo 0 || echo 1 )"
 echo "// staged" >> guard.php; git add guard.php
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?

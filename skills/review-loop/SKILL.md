@@ -334,12 +334,13 @@ null の参照や型エラーは、ガードを外して正当に起きるので
   - 以前はテキストモードで読み書きしていたので、全行が LF になっていた
   - どの行にも当たらない `--delete-matching` でもファイルを書き直したので、no-op の拒否が効かず NOT CAUGHT と出ていた（issue #12）
   - 照合は改行を `\n` にそろえて行う（`$` も今までどおり効く。`--replace` の OLD も `--replace-file` と同じくそろえる）。差し替えた行は、置き換えた範囲の改行を引き継ぐ
-  - 単独の CR と LF が混ざったファイルで、変異の結果、CR のすぐ後ろに LF が来るときは断る（exit 2。`mutate-commit-check.sh` も同じ）。2 つの改行が CRLF の 1 つに読まれ、変異の意図より 1 行少ないファイルをテストしていた（issue #40）
+  - 単独の CR と LF が混ざったファイルで、変異の結果、CR のすぐ後ろに LF が来るときは断る（exit 2。`mutate-commit-check.sh` も同じ）。2 つの改行が CRLF の 1 つに読まれ、変異の意図より 1 行少ないファイルをテストしていた（issue #40）。
+    OLD に改行が無いと NEW の改行はファイルの最初の改行になるので、その CR が原因のこともある。隣の改行を OLD に含めれば通る
   - UTF-8 でないファイルと、Python で読めない `--delete-matching` の正規表現は、理由を 1 行で出して exit 2 で止まる（以前は Python のトレースバックを出していた）
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）
 
-`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（181件）が走る
+`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（182件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
 
 ### 何個もまとめて試す（`scripts/mutate-batch.py`）
@@ -400,6 +401,7 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
 - Ctrl-C は端末から `mutate-check.sh` にも届き、その trap が戻す。こちらは待つだけで、走っている件が戻してから止まる
   （`subprocess.run` だと KeyboardInterrupt で子を殺し、変異が残る）。端末を閉じたときの SIGHUP も同じく待つ（以前は何も言わずに 129 で終わり、ファイルを比べなかった。issue #12）。
   起動時に無視されているシグナルは、無視のままにする（`nohup` の SIGHUP なら端末を閉じても止まらない。スクリプトの中で `&` を付けて起動したときの SIGINT も同じ。以前は SIGHUP だけで、INT・TERM は捕まえ直していた。issue #40）。
+  無視はテストにも引き継がれる。SIGINT を送って試すテストは、`&` で起動したバッチの中では変異と関係なく落ちて CAUGHT に見えるので、テストの中でシグナルを既定に戻してから起動する
   Ctrl-C・SIGTERM・SIGHUP がこちらにだけ届いたときは、走っている件を最後まで待ち、その判定（CAUGHT・NOT CAUGHT）を残してから止まる。
   シグナルから 2 秒たっても件が走っていれば、その件の名前と、早く止めるコマンドの行を stderr に 1 度だけ出す。その行だけを貼って実行すると、`mutate-check.sh`、その下のすべてのプロセスの順に TERM を送る（貼った時点の `ps` からたどる）。
   - 以前の `pkill -TERM -P <pid>` は直下の子だけを止めた。`a && b` のような `test_cmd` ではそれは間の bash なので、ランナーが残り、元に戻したファイルの上で走り続けた（issue #40）
@@ -413,7 +415,7 @@ python3 -B "$B" /path/to/scratchpad/r2.json --dry-run   # どの件もまだ当�
 - 終了コード: `0` 全件 CAUGHT（`--dry-run` は全件 APPLIES）/ `1` 捕まらない件あり / `2` ERROR の件・書き戻し・JSON の誤り
   （ERROR は何も判定していないので 1 より優先）/ `129` SIGHUP / `130` Ctrl-C / `143` SIGTERM。`--verbose` で各件の `mutate-check.sh` の出力も出す
 
-`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（194件）が走る。
+`bash scripts/test-mutate-batch.sh "$PWD/scripts/mutate-batch.py"` でシナリオテスト（195件）が走る。
 
 ### コミットから作る検査（`scripts/mutate-commit-check.sh`）
 
@@ -473,7 +475,7 @@ C=<Base directory for this skill>/scripts/mutate-commit-check.sh
 - タグに関わる分岐（「タグのコミットからの ZIP の名前」など）は対象外。タグは作らない（クローンでも許可されない）
 - 呼び出しは `bash` のスクリプトなので、Bash ツールの zsh で `path` を変数名にして PATH を壊す類の事故は起きない。何件も試すときも、ループを書かずに 1 件ずつ呼ぶか、`bash -c` の中で書く
 
-`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（139件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
+`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（140件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 

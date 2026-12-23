@@ -34,7 +34,8 @@ import signal
 import sys
 
 args = sys.argv[1:]
-for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+# SIGPIPE: Python ignores it from its own start.
+for name in ('SIGINT', 'SIGTERM', 'SIGHUP', 'SIGPIPE'):
     signal.signal(getattr(signal, name), signal.SIG_DFL)
 if args[0] == '--group':
     os.setpgid(0, 0)
@@ -1130,12 +1131,14 @@ done
 #      seconds later, the entry is named on stderr with how to stop it sooner
 #      (issue #12: nothing said how long the batch would wait). The command
 #      line it prints, run as it stands, stops the entry: STOPPED, the file
-#      restored, exit 143. The test command is two commands, so its runner is
-#      not mutate-check.sh's child but one of the bash between them: the line
-#      used to stop that bash alone, and the runner went on (issue #40).
+#      restored, exit 143. The test command starts two runners side by side, so
+#      they are not mutate-check.sh's children but those of the bash between
+#      them: the line used to stop that bash alone, and the runners went on
+#      (issue #40). mutate-check.sh comes first in what it signals: tests that
+#      end before its own TERM arrives would read as failed (CAUGHT).
 cat > slow36.sh <<'EOF'
 #!/usr/bin/env bash
-echo $$ > runner36.pid
+echo $$ >> runner36.pid
 echo started >> started.txt
 i=0
 while [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
@@ -1143,12 +1146,14 @@ exit 0
 EOF
 chmod +x slow36.sh
 reset; rm -f runner36.pid
-printf '{"file": "guard.php", "test_cmd": "./slow36.sh; exit 1", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > slow36.json
+printf '{"file": "guard.php", "test_cmd": "./slow36.sh & ./slow36.sh & wait; exit 1", "mutations": [%s, %s]}\n' "$COVERED" "$BLOCK" > slow36.json
 python3 "$W/start.py" --group python3 -B "$SCRIPT" slow36.json > wait.out 2>&1 &
 PID=$!
-for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
-if [ -f started.txt ]; then
-	RUNNER36="$(cat runner36.pid)"
+started36() { [ "$(grep -c . started.txt 2>/dev/null)" = 2 ]; }
+for _ in $(seq 1 100); do started36 && break; sleep 0.1; done
+if started36; then
+	RUNNERS36="$(sort runner36.pid)"
+	alive36() { local pid; for pid in $RUNNERS36; do kill -0 "$pid" 2>/dev/null && return 0; done; return 1; }
 	kill -TERM "$PID"
 	CHILD36=""
 	STOP36=""
@@ -1161,12 +1166,14 @@ if [ -f started.txt ]; then
 	case "$STOP36" in
 		"kill -TERM "*"=$CHILD36;"*)
 			ok "sigterm alone, slow entry: names it, with a command line of its own for its pid"
-			bash -c "$STOP36"; KILLED36=$?
+			PIDS36="$(bash -c "printf '%s\n' ${STOP36#kill -TERM }")"
+			check "sigterm alone, slow entry: the line signals mutate-check.sh first, and both runners" "$( [ "$(head -n 1 <<<"$PIDS36")" = "$CHILD36" ] && [ "$(grep -xF -e "$RUNNERS36" <<<"$PIDS36" | sort)" = "$RUNNERS36" ] && echo 0 || echo 1 )"
+			bash -c "$STOP36" 2>/dev/null
 			wait "$PID"; STATUS=$?
 			OUT="$(cat wait.out)"
-			check "sigterm alone, slow entry: the line stops it, STOPPED, the file restored, exit 143" "$( [ "$KILLED36" -eq 0 ] && [ "$STATUS" -eq 143 ] && has 'STOPPED     capability: interrupted (the file is as before)' && has '1 of 2 entries: 1 STOPPED' && clean_tree && [ "$(grep -c . started.txt)" -eq 1 ] && echo 0 || echo 1 )"
-			for _ in $(seq 1 20); do kill -0 "$RUNNER36" 2>/dev/null || break; sleep 0.1; done
-			check "sigterm alone, slow entry: the line stops the runner under the test command's bash too" "$(kill -0 "$RUNNER36" 2>/dev/null && echo 1 || echo 0)"
+			check "sigterm alone, slow entry: the line stops it, STOPPED, the file restored, exit 143" "$( [ "$STATUS" -eq 143 ] && has 'STOPPED     capability: interrupted (the file is as before)' && has '1 of 2 entries: 1 STOPPED' && clean_tree && started36 && echo 0 || echo 1 )"
+			for _ in $(seq 1 20); do alive36 || break; sleep 0.1; done
+			check "sigterm alone, slow entry: the line stops both runners under the test command's bash too" "$(alive36 && echo 1 || echo 0)"
 			;;
 		*)
 			bad "sigterm alone, slow entry: names it, with a command line of its own for its pid"

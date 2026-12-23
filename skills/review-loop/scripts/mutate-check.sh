@@ -176,12 +176,14 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not inside a git wor
 if [ "$ALLOW_DIRTY" -eq 0 ]; then
 	for staged in "" --cached; do
 		err="$(git diff --quiet ${staged:+"$staged"} -- "$FILE" 2>&1)"
-		case $? in
+		code=$?
+		err="${err##*$'\n'}"
+		case $code in
 			0) ;;
 			1) die "$FILE has uncommitted changes; commit or stash them first so the restore can be verified (or pass --allow-dirty)" ;;
-			# Not an answer: a path outside this work tree or in a submodule
-			# (exit 128). It read as "has uncommitted changes" (issue #40).
-			*) die "git cannot check $FILE here (${err##*$'\n'}): run this in the work tree that has the file, or pass --allow-dirty (the restore is then checked against the copy taken before the run)" ;;
+			# Not an answer: a path outside this work tree (exit 128), a git
+			# that failed. It read as "has uncommitted changes" (issue #40).
+			*) die "git cannot check $FILE here (${err:-git diff exited $code}): run this in the work tree that has the file, or pass --allow-dirty (the restore is then checked against the copy taken before the run)" ;;
 		esac
 	done
 	# A file git does not track passed the check above (git diff does not see
@@ -399,7 +401,9 @@ apply_mutation() {
 		            want = want[:start] + as_read(new) + want[start + len(old):]
 		    # A lone CR kept right before an LF reads as one line end (CRLF): the
 		    # tests would see a line less than the mutation says (issue #40). There is
-		    # no way to write the two next to each other, so it is refused.
+		    # no way to write the two next to each other, so it is refused. The CR may
+		    # be NEW's: without a line end in OLD, it takes the file's first; an OLD
+		    # that includes the line end next to it gives NEW that one.
 		    if as_read(out) != want:
 		        raise Refused('it would leave a lone CR right before an LF, and the two line ends would read as one (CRLF)')
 		    if out != raw:

@@ -29,7 +29,8 @@ import os
 import signal
 import sys
 
-for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+# SIGPIPE: Python ignores it from its own start.
+for name in ('SIGINT', 'SIGTERM', 'SIGHUP', 'SIGPIPE'):
     signal.signal(getattr(signal, name), signal.SIG_DFL)
 os.execvp(sys.argv[1], sys.argv[1:])
 EOF
@@ -259,6 +260,8 @@ run --dry-run --put cr.txt "$W/cr" --replace cr.txt 'X' ''
 check "lone CR: --replace that joins it with an LF is refused" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e "$JOINS" <<<"$OUT" && [ -z "$(out_sha)" ] && echo 0 || echo 1 )"
 run --dry-run --put cr.txt "$W/cr" --delete-matching cr.txt 'drop'
 check "lone CR: --delete-matching that joins it with an LF is refused" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e "$JOINS" <<<"$OUT" && [ -z "$(out_sha)" ] && echo 0 || echo 1 )"
+run --dry-run --replace crlf.txt $'one\r\n' $'1\r\n1b\r\n'
+check "crlf: a NEW written with CRLF applies" "$( [ "$STATUS" -eq 0 ] && [ "$(git cat-file blob "$(out_sha):crlf.txt" | od -An -c | tr -s ' ')" = "$(printf '1\r\n1b\r\ntwo\r\n' | od -An -c | tr -s ' ')" ] && echo 0 || echo 1 )"
 run --dry-run --put cr.txt "$W/cr" --replace cr.txt 'X' 'Y'
 check "lone CR: a --replace that joins no line ends applies" "$( [ "$STATUS" -eq 0 ] && [ "$(git cat-file blob "$(out_sha):cr.txt" | od -An -c | tr -s ' ')" = "$(printf 'a\rY\nb\rdrop\n\nc\n' | od -An -c | tr -s ' ')" ] && echo 0 || echo 1 )"
 printf 'bin\377ary\n' > "$W/binary"
