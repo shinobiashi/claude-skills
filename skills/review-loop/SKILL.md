@@ -335,7 +335,7 @@ null の参照や型エラーは、ガードを外して正当に起きるので
   - どの行にも当たらない `--delete-matching` でもファイルを書き直したので、no-op の拒否が効かず NOT CAUGHT と出ていた（issue #12）
   - 照合は改行を `\n` にそろえて行う（`$` も今までどおり効く。`--replace` の OLD も `--replace-file` と同じくそろえる）。差し替えた行は、置き換えた範囲の改行を引き継ぐ
   - 単独の CR と LF が混ざったファイルで、変異の結果、CR のすぐ後ろに LF が来るときは断る（exit 2。`mutate-commit-check.sh` も同じ）。2 つの改行が CRLF の 1 つに読まれ、変異の意図より 1 行少ないファイルをテストしていた（issue #40）。
-    OLD に改行が無いと NEW の改行はファイルの最初の改行になるので、その CR が原因のこともある。隣の改行を OLD に含めれば通る
+    NEW の改行は OLD の中の最初の改行（無ければファイルの最初の改行）になるので、その CR が原因のこともある。すぐ後ろの LF を OLD に含め、OLD の改行をそれだけにすれば通る
   - UTF-8 でないファイルと、Python で読めない `--delete-matching` の正規表現は、理由を 1 行で出して exit 2 で止まる（以前は Python のトレースバックを出していた）
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）

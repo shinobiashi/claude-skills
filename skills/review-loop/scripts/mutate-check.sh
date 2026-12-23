@@ -402,8 +402,9 @@ apply_mutation() {
 		    # A lone CR kept right before an LF reads as one line end (CRLF): the
 		    # tests would see a line less than the mutation says (issue #40). There is
 		    # no way to write the two next to each other, so it is refused. The CR may
-		    # be NEW's: without a line end in OLD, it takes the file's first; an OLD
-		    # that includes the line end next to it gives NEW that one.
+		    # be NEW's: NEW takes the first line end in OLD, or the file's first when
+		    # OLD has none. An OLD that takes in the LF after it, and no line end
+		    # before that one, gives NEW an LF.
 		    if as_read(out) != want:
 		        raise Refused('it would leave a lone CR right before an LF, and the two line ends would read as one (CRLF)')
 		    if out != raw:
