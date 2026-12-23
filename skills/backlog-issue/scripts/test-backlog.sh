@@ -142,6 +142,14 @@ row '| d | R1-L1 | Low | a \` b | `c|d` | 未起票 |' >"$F"
 row '| d | R1-L1 | Low | a \` b | `c|d` | #56 |' >"$W/want"
 run mark R1-L1 '#56' --file "$F"
 expect "an escaped backtick opens no code span" same
+run show R1-L1 --file "$F"
+shows_cells() { out_has '場所: a \` b' && out_has '内容: `c|d`'; }
+expect "the cells around an escaped backtick are told apart" shows_cells
+
+row '| d | R1-L1 | Low | x\\`a|b` | `a```|b` | 未起票 |' >"$F"
+row '| d | R1-L1 | Low | x\\`a|b` | `a```|b` | #56 |' >"$W/want"
+run mark R1-L1 '#56' --file "$F"
+expect "a code span after an escaped backslash, and one that holds a longer run of backticks" same
 
 row '|d|R1-L1|Low|x|y||' >"$F"
 row '|d|R1-L1|High|x|y| #56 |' >"$W/want"
@@ -281,7 +289,9 @@ echo "tables"
 } >"$F"
 LC_ALL=C sed '7s/未起票 | Low/#56 | High/' "$F" >"$W/want"
 run mark R1-L1 '#56' --severity High --file "$F"
-expect "columns are found by the header, and a table without an ID column is skipped" same
+expect "columns are found by the header" same
+run list --file "$F"
+expect "a table without an ID column is skipped" lines_are 7
 
 printf '%s\n' '| ID | 重大度 | 内容 |' '|---|---|---|' '| B-1 | Low | x |' >"$F"
 cp "$F" "$W/want"
