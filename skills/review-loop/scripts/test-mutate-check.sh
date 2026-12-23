@@ -1038,7 +1038,8 @@ check "lone CR, a mutation that joins no line ends: applied" "$( [ "$STATUS" -eq
 #      printed "stopped by SIG...; nothing was concluded" after the verdict and
 #      exited 2 (issue #40). The signal comes from a head stand-in: the list of
 #      failing tests, printed after the verdict, goes through `head -20`. With
-#      --dry-run it comes from the last git diff, once the file is restored.
+#      --dry-run it comes from the first `git diff --cached` after the mutation
+#      is shown: the check just after the restore.
 REAL_HEAD="$(command -v head)"
 REAL_GIT="$(command -v git)"
 for sig in TERM INT HUP; do
@@ -1050,10 +1051,10 @@ exec "$REAL_HEAD" "\$@"
 EOF
 	cat > "$W/dry31-$sig/git" <<EOF
 #!/bin/sh
-if [ "\$1 \$2" = "diff --cached" ]; then
-	echo call >> "$W/cached31"
-	[ "\$(grep -c . "$W/cached31")" -eq 2 ] && echo sent >> "$W/sent31" && kill -$sig \$PPID
-fi
+case "\$*" in
+	"--no-pager diff "*) echo shown >> "$W/shown31" ;;
+	"diff "*--cached*) [ -e "$W/shown31" ] && [ ! -e "$W/sent31" ] && echo sent >> "$W/sent31" && kill -$sig \$PPID ;;
+esac
 exec "$REAL_GIT" "\$@"
 EOF
 	chmod +x "$W/sig31-$sig/head" "$W/dry31-$sig/git"
@@ -1065,7 +1066,7 @@ EOF
 	OUT="$(PATH="$W/sig31-$sig:$PATH" python3 "$W/start.py" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --expect 'another test' --delete-matching 'current_user_can' 2>&1)"
 	STATUS=$?
 	check "SIG$sig after NOT CAUGHT BY THE NAMED TEST: the verdict stands, exit 1" "$( [ "$STATUS" -eq 1 ] && [ -e "$W/sent31" ] && grep -q '^NOT CAUGHT BY THE NAMED TEST' <<<"$OUT" && ! grep -q 'stopped by' <<<"$OUT" && clean_tree && echo 0 || echo 1 )"
-	rm -f "$W/sent31" "$W/cached31"
+	rm -f "$W/sent31" "$W/shown31"
 	OUT="$(PATH="$W/dry31-$sig:$PATH" python3 "$W/start.py" bash "$SCRIPT" --file guard.php --dry-run --delete-matching 'current_user_can' 2>&1)"
 	STATUS=$?
 	check "SIG$sig after a dry run's restore: restored, exit 0" "$( [ "$STATUS" -eq 0 ] && [ -e "$W/sent31" ] && [ "$(tail -n 1 <<<"$OUT")" = 'restored.' ] && ! grep -q 'stopped by' <<<"$OUT" && clean_tree && echo 0 || echo 1 )"
