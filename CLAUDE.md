@@ -3,6 +3,7 @@
 共有スキルの元本。`skills/<name>/` を編集し、`bash install.sh <name>` で `~/.claude/skills/` へ配置する（配置先は直接編集しない）。`bash install.sh --check` で配置先との差分を確かめる。
 
 ## 品質チェック（CI は無い）
+- 全スイートは `bash test-all.sh --matrix` で流す（bash 5・Python 3.14 と、`/bin/bash` 3.2・`/usr/bin/python3` 3.9 の両方。スキル名を渡すとその分だけ）。報告に書く件数は、最後に出る `commit:` の行が最終の HEAD で、未コミットの変更が無いことを確かめてから、その出力から取る。手でループを組んで数えない。流し方と判定は `test-all.sh --help`。`test-all.sh` を変えたら `bash test-test-all.sh` を流す（`/bin/bash` でも）
 - 変更したスキルの `scripts/test-*.sh`（偽の `gh` やスタブのツールで動くシナリオテスト。ネットワーク不要）
 - `install.sh` を変えたら `bash test-install.sh` と `bash test-install-grid.sh`（どちらも `/bin/bash` でも流す。旧版は `<旧版のパス>` を引数に渡す）。一時ディレクトリの偽のリポジトリと配置先で動き、`~/.claude/skills/` には触れない。格子のほうは、止まるべきかを場面の形から決め、止まる場面ではサンドボックス全体が、配置する場面では選んだスキルのほかが前後で同じことを見る（432 場面、約 1 分）
 - 配置先を環境変数（`CLAUDE_SKILLS_DIR` など）で一時ディレクトリに向けるテストでも、`HOME` を一時ディレクトリに向ける。その変数を読む行を消した変異は、`$HOME` の下の実物（`~/.claude/skills/`）に書く（PR #57 の R1-4）

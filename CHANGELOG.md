@@ -5,6 +5,15 @@
 ## [Unreleased]
 
 ### Added
+- `test-all.sh`（リポジトリ直下。配置されない）: 全スイート（トップの `test-*.sh` と `skills/*/scripts/test-*.sh`）を流し、件数が合うかを確かめる（issue #93。`--all-checks` は残っている）。スキル名を渡すとその分だけ流す。
+  - 終了コードが 0 でない・結果の行が読めない・failed が 0 でない・passed が 0・`ok` の行数と passed が違う・`FAIL` の行数と failed が違う、のどれかで exit 1。結果の行は今ある 4 つの形を行全体で読み、スイートの側は変えていない
+  - 並列に流す（既定は CPU の数 − 2、最大 8。`--jobs N`）。落ちたスイートは 1 本だけで流し直し、「並列でだけ落ちた」と分けて出す（通っても exit 1）
+  - `--matrix` は、PATH の bash・python3 と、`/bin/bash`・`/usr/bin/python3` の両方で流す。`/bin/bash` でスイートを起動するだけでは、中で呼ぶスクリプトは PATH の bash 5 のままだったので、`PATH` の先頭にリンクを置く
+  - 飛ばした確認（`skip - …`）は理由を出す。`--matrix` では、2 つの環境で件数の違うスイートも名指しする（Python 3.9 には Pillow が無く、`wp-visual-diff` の `test-compare.sh` は 38 件が 32 件に減るが、exit 0 で終わる）。1 本まるごと飛ばしたスイート（exit 77）は落ちたものとする
+  - 最後に、測ったコミットと未コミットの変更を出す。流している間に変わったら警告する
+  - bash の `&` で起動した子は INT を無視し、bash 3.2 では戻せない（`test-swap-run.sh` が落ちた）ので、python3 を挟んで既定に戻してからスイートを起動する
+
+  本物の 39 本を両方の環境で流し、別に数えておいた件数と 78 件すべてが一致した。`test-test-all.sh` はシナリオテスト 126 件（bash 3.2 でも通る）
 - `backlog-issue`: 新規（issue #63）。`docs/review-backlog.md` の行から GitHub issue を立て、行の「起票状況」を書き戻す。対象の行を決める・最近の issue の書式に合わせる・重複を探す・今のコードで確かめ直す・本文を見せて確認を取る・`gh issue create`・書き戻し・PR 本文の更新・報告（コミットは指示を待つ）の 9 つの手順。
   表の読み書きは `scripts/backlog.py`（Python 3.9 以降、標準ライブラリだけ、通信なし）の `list [--pending]`・`show <ID>`・`mark <ID> <起票状況> [--severity]`。ID の列に完全に一致する行がちょうど 1 件のときだけ、指定したセルだけを書き換え、ほかはバイト単位で変えない。0 件・2 件以上は候補を出して exit 2。
   手元の backlog 20 ファイル・約 2,300 行を測って、issue の案から次を足した・決めた:
