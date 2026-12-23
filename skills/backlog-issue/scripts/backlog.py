@@ -102,7 +102,10 @@ def cells_of(line, count):
     backtick in two cells when cut outside the code spans. mark would then
     write over a part of the cell before. So a row with a "|" in a code span is
     read only if both signs agree: the "|" outside have white space on both
-    sides, as separators do, those inside do not, and no backtick is alone."""
+    sides, as separators do, those inside do not, and no backtick is alone.
+    Without code spans, a|b in a row that lacks a cell does the same: a row with
+    white space on both sides of one separator and on neither side of another is
+    not read."""
     spans, alone = code_spans(line)
     bounds = bounds_of(line)
     inside = [at for at in bounds if any(start < at < end for start, end in spans)]
@@ -112,11 +115,17 @@ def cells_of(line, count):
     if inside and (alone or any(spaced(line, at) for at in inside)
                    or not all(spaced(line, at) for at in outside[1:-1])):
         return None
+    if any(spaced(line, at) for at in outside[1:-1]) and any(tight(line, at) for at in outside[1:-1]):
+        return None
     return between(outside)
 
 
 def spaced(line, at):
     return line[at - 1:at].isspace() and line[at + 1:at + 2].isspace()
+
+
+def tight(line, at):
+    return not line[at - 1:at].isspace() and not line[at + 1:at + 2].isspace()
 
 
 class Row:
@@ -163,11 +172,13 @@ def rows_of(lines):
     as one."""
     rows, tables, stray = [], [], []
     columns = None
+    cut = False  # in the lines right after a table that a row without its first "|" ended
     index = 0
     while index < len(lines):
         line = lines[index]
         if not line.lstrip().startswith(b'|'):
-            if columns is not None and b'|' in line:
+            cut = b'|' in line and (cut or columns is not None)
+            if cut:
                 stray.append(index + 1)  # a row to GitHub, without its first "|"
             columns = None
         elif columns is not None:

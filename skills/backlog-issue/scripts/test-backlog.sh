@@ -198,6 +198,7 @@ wrong_cell "a lone backtick before a pipe in a code span" '| d | R1-L1 | Low | w
 wrong_cell "a separator without a space, after a lone backtick" '| d | R1-L1 | Low | w | a ` b| 解消 `c | d` |'
 wrong_cell "a lone backtick next to a pipe in a code span" '| d | R1-L1 | Low | `x|y` | a ` b | 未起票 |'
 wrong_cell "a spaced pipe in a code span" '| d | R1-L1 | Low | w | `c | d` | 未起票 |'
+wrong_cell "a row without its status, with a pipe outside code" '| d | R1-L1 | Low | w | a|b c |'
 wrong_cell "a pipe in a code span of a table without spaces" '|d|R1-L1|Low|w|`c|d`|未起票|'
 
 row '|d|R1-L1|Low|x|y|未起票|' >"$F"
@@ -309,9 +310,11 @@ expect "list --pending names a row with an empty status" err_has 'no 起票状�
 run list --file "$F"
 expect "list names a row cut off from the table" err_has 'not read, no "|" at the start or cut off from the table: line 5'
 expect "list does not read that row" lines_are 3
-{ row '| d | R1-L1 | Low | x | y | 未起票 |'; printf 'd | R1-L2 | Low | x | y | 未起票 |\n'; } >"$F"
+{ row '| d | R1-L1 | Low | x | y | 未起票 |'; printf 'd | R1-L%s | Low | x | y | 未起票 |\n' 2 3; echo '| d | R1-L4 | Low | x | y | 未起票 |'; printf 'd | R1-L5 | Low | x | y | 未起票 |\n\nx | y\n'; } >"$F"
 run list --pending --file "$F"
-expect "list names a row without its first pipe" err_has 'not read, no "|" at the start or cut off from the table: line 4'
+nl=$'\n'
+stray_lines() { [[ "$nl$ERR$nl" == *'cut off from the table: line 4, 5, 6, 7'"$nl"* ]]; }
+expect "list names the rows without their first pipe, and no text after them" stray_lines
 row '| d | R1-L1 | Low | x | y |' >"$F"
 run list --pending --file "$F"
 nothing_read() { status 0 && [ -z "$OUT" ] && err_has 'look at them by hand: line 3'; }
@@ -371,6 +374,10 @@ run list --pending --file "$F"
 expect "list --pending refuses it too" refused 'the table has no "起票状況" column'
 run list --file "$F"
 expect "list still prints its rows" out_has $'3\t\tB-1\tLow\t\tx'
+printf '%s\n' '| 名前 | 起票状況 |' '|---|---|' '| B-1 | 未起票 |' >"$F"
+cp "$F" "$W/want"
+run list --file "$F"
+expect "a file whose table has no ID column is refused" refused "$F has no table with an \"ID\" column"
 printf 'no table\n' >"$F"
 cp "$F" "$W/want"
 run list --file "$F"
