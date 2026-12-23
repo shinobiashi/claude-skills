@@ -66,6 +66,7 @@ bash install.sh --check dev-cycle       # 名前を渡したものだけを比�
 `~/.claude/skills/` 自体はリンクでよいが、このリポジトリの `skills/` を指すときは止まる（各スキルを自分自身に写すことになり、rsync が無いと先に消してしまう）。`skills/` の中のディレクトリを指すときも止まる（各スキルを `skills/` の中へ写し、rsync はほかのスキルと同じ名前のディレクトリを置き換える）。`skills/` のスキル（リンクを解いた実際の場所）と配置先のコピーの、一方がもう一方の中にあるときも止まる（`skills/alpha` が配置先のコピーやその中、配置先そのものへのリンクのとき。スキルを配置先のファイルと一緒に消すか、コピーをスキルの中へ書くことになる）。`--check` は配置先を作らない。
 `install.sh` を変えたら `bash test-install.sh` と `bash test-install-grid.sh` を流す（どちらも一時ディレクトリの中で動き、`~/.claude/skills/` には触れない）。`test-install-grid.sh` は、スキルの置き方（自分のディレクトリ・配置先のコピーやその中・別のスキルのコピーの中・配置先そのもの・外へのリンク）× 配置先の綴り × rsync の有無 × 選ぶスキル × 配置か `--check` の 432 場面で、どのスキルのファイルも配置先の利用者のファイルも壊さないことと、止まるべき場面でだけ止まることを確かめる。
 スキルのシェルスクリプトを変えたら `bash shellcheck-diff.sh <スキル名>...` で、shellcheck の指摘が変更前（`origin/main` との merge-base）より増えていないことを確かめる（増えていれば exit 1。このスクリプトも配置されない）。
+すべてのテストは `bash test-all.sh` で流す（トップの `test-*.sh` と `skills/*/scripts/test-*.sh` を並列に流し、結果の行の件数と `ok`・`FAIL` の行数が合うかも確かめる。合わなければ exit 1）。`bash test-all.sh <スキル名>...` でそのスキルだけ、`--matrix` で普段の bash・python3 と、`/bin/bash`・`/usr/bin/python3` の両方で流す。最後に、測ったコミットと未コミットの変更の有無を出す。
 
 更新後は Claude Code を再起動する。プロジェクト固有のスキル（例: `spw-*`）は各リポジトリの `.claude/skills/` に置き、ここには入れない。
 
