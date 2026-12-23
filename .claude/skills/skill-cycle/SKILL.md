@@ -15,7 +15,8 @@ description: >
 
 ## いつ、どの参照ファイルを読むか
 
-`references/` のファイルは自動では読み込まれない。文脈が圧縮されると読んだ内容も残らないので、その後は読み直す。
+`references/` のファイルは自動では読み込まれない。文脈が圧縮されると読んだ内容も残らないので、その後は読み直す
+（この SKILL.md も、圧縮の後は先頭の一部しか残らないことがある。ゲートの途中なら一緒に読み直す）。
 
 | ステップ | 読むファイル |
 |---|---|
@@ -26,6 +27,14 @@ description: >
 
 独立サブエージェントに参照ファイルは届かない。プロンプトに worktree の中の絶対パスを書いて読ませ、`CLAUDE.md` の決まりと同じ重みの
 レビュー観点にする。
+
+## スクリプトの場所
+
+本文で名前だけを書いたスクリプトは、配置済みのスキルのものを `bash` と絶対パスで呼ぶ（`PATH` にも、このリポジトリの直下にも無い）。
+
+- `gate-round.sh`・`request-gate-review.sh`: `~/.claude/skills/dev-cycle/scripts/`
+- `gate-threads.sh`: `~/.claude/skills/fix-copilot-review/scripts/`
+- `test-all.sh`・`shellcheck-diff.sh`: 作業している worktree の直下（配置されない）
 
 ## 使わないもの
 
@@ -81,7 +90,13 @@ cd <worktree の絶対パス> && bash shellcheck-diff.sh <変えたスキル>...
 
 ## Step 4: PR
 
-review-loop の APPROVE の後、`gate-round.sh push` → `gh pr create`。Copilot は PR を作った時点で依頼済みになる。
+review-loop の APPROVE の後に push して PR を作る。Copilot は PR を作った時点で依頼済みになる。
+
+```bash
+cd <worktree の絶対パス> && bash ~/.claude/skills/dev-cycle/scripts/gate-round.sh push     # 出力の T= を控える
+cd <worktree の絶対パス> && gh pr create --base main --title "<type>(<skill>): <summary>" --body-file <本文ファイル>
+```
+
 本文に入れるもの: 変更概要 / issue の案から変えた点 / テスト内容（測ったコミットと件数） / review-loop の要約 /
 今回は直さない指摘 / マージ後に確認する項目（あれば）。
 
@@ -110,11 +125,17 @@ push に付いた自動のレビューも、Copilot の 1 回に数える（上�
 1. 修正し、コミットの前の品質チェックを通す
 2. 確認ゲートで止まる（`auto-commit` のときだけ、報告を出して進む）
 3. コミットし、最終の HEAD で品質チェックを流し直す。落ちたら 1 へ戻る。長い変異は push の後でもよいが、結果は最終報告の前に本文へ書く
-4. PR 本文の件数と「今回は直さない指摘」を直す（`gate-round.sh body <N> <FILE>`）。自動のレビューは push の数秒後に始まり、
+4. PR 本文の件数と「今回は直さない指摘」を直す（下の `body`）。自動のレビューは push の数秒後に始まり、
    その時の本文を読む。次の push が失敗したら、本文を元に戻す
-5. `gate-round.sh push`。detached の worktree では使わない（ブランチ名を渡すと、何も push せずに exit 0 で `HEAD=`・`T=` を出す）。
+5. push する（下の `push`）。detached の worktree では使わない（ブランチ名を渡すと、何も push せずに exit 0 で `HEAD=`・`T=` を出す）。
    先に `date -u +%Y-%m-%dT%H:%M:%SZ` で `T` を取り、`git push origin HEAD:<ブランチ>` で push する
-6. `gate-round.sh publish`（返信・Resolve・サマリコメント）
+6. 返信・Resolve・サマリコメントを出す（下の `publish`）
+
+```bash
+cd <worktree の絶対パス> && bash ~/.claude/skills/dev-cycle/scripts/gate-round.sh body <N> <本文ファイル>
+cd <worktree の絶対パス> && bash ~/.claude/skills/dev-cycle/scripts/gate-round.sh push
+cd <worktree の絶対パス> && bash ~/.claude/skills/dev-cycle/scripts/gate-round.sh publish <N> --summary <FILE> --done <THREAD_ID>=<返信> --hold <THREAD_ID>=<返信> --since <T>
+```
 
 **最後の push の後**: 自動のレビューは、Copilot が収束した後の push にも、上限の後の push にも付き、届くまで数分かかる。
 まだ待っていない push があれば、最終報告の前に、その `T`（複数あれば、いちばん古い `T`）で
