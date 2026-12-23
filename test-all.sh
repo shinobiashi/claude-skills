@@ -26,14 +26,16 @@
 # suite that passed a different number of checks in the two environments is named too.
 #
 # Suites run at the same time. One that failed runs again, alone: whether it "failed only in parallel"
-# or "failed again alone" is printed, and it counts as failed either way.
+# or "failed again alone" is printed, and it counts as failed either way. (Not with --jobs 1, nor when
+# there is only one run: it was alone.)
 #
 # --bash and --python put a link named bash (python3) first in PATH, and set TEST_BASH (PYTHON), which
 # some suites read. A suite that sets PATH itself, or names an interpreter by its path, does not follow
 # them: the versions printed are the ones that PATH gives, not a record of what ran.
 #
 # The last lines name the commit, and say whether the working tree had uncommitted changes and whether
-# HEAD or the changes moved during the run.
+# HEAD or the changes (untracked files too) moved during the run: write the output to a file outside the
+# working tree, or it is one of them. A suite that git ignores is listed with the changes.
 #
 # Exit status:
 #   0  every suite passed
@@ -46,7 +48,9 @@ set -euo pipefail
 # which would read as "a suite failed". -E: in functions and subshells too.
 set -E
 SELF_NAME="test-all.sh"
-trap 'echo "${SELF_NAME}: a command failed on line ${LINENO}" >&2; exit 2' ERR
+# 141 is a command that wrote to a closed pipe (`| head`), as in the trap for PIPE.
+# In a subshell it says nothing: this shell does, if it does not expect the failure.
+trap 'if [ "$?" -eq 141 ]; then exit 141; fi; [ "$BASH_SUBSHELL" -gt 0 ] || echo "${SELF_NAME}: a command failed on line ${LINENO}" >&2; exit 2' ERR
 unset CDPATH
 
 SELF="${BASH_SOURCE[0]}"
@@ -151,8 +155,8 @@ if [ "${#RAW[@]}" -eq 0 ]; then
 		[ -d "$dir" ] || continue
 		before="${#FOUND[@]}"
 		add_suites "skills/${dir##*/}/scripts/"
-		if [ -L "$dir" ] && [ "${#FOUND[@]}" -gt "$before" ]; then
-			die "skills/${dir##*/} is a symbolic link: its suites may be run twice, or not be of this tree (nothing was run)"
+		if { [ -L "$dir" ] || [ -L "${dir}/scripts" ]; } && [ "${#FOUND[@]}" -gt "$before" ]; then
+			die "skills/${dir##*/} or its scripts/ is a symbolic link: its suites may be run twice, or not be of this tree (nothing was run)"
 		fi
 	done
 	[ "${#FOUND[@]}" -gt 0 ] || die "no test-*.sh at the top or in skills/*/scripts/ of ${TOP}"
@@ -166,8 +170,8 @@ else
 			*)
 				if ! in_skills "$name" || [ ! -d "${TOP}/skills/${name}" ]; then
 					why="no such directory in skills/ (names are case-sensitive)"
-				elif [ -L "${TOP}/skills/${name}" ]; then
-					why="a symbolic link"
+				elif [ -L "${TOP}/skills/${name}" ] || [ -L "${TOP}/skills/${name}/scripts" ]; then
+					why="a symbolic link, or its scripts/ is one"
 				else
 					seen=0
 					for n in ${NAMES[@]+"${NAMES[@]}"}; do
@@ -192,33 +196,45 @@ fi
 
 # Stopping and cleaning up -----------------------------------------------------------------------
 
-# stop_children: stop every process below this one (a suite runs others, and those run more) with TERM,
-# and with KILL what is left after about 5 seconds. A process whose parent has gone is still known from
-# the round before. Zombies count as gone.
+# stop_children: stop the suites that are still running, with TERM, and with KILL what is left after
+# about 5 seconds. A suite is the leader of a process group (see LAUNCH): what it started is found by
+# the group, also after its parent has gone, and by its parent if it made a group of its own. Nothing
+# else is touched: this script may have children that it did not start (`exec` in the shell that called
+# it). Zombies count as gone. A group without a process is dropped, since its number can be used again.
 stop_children() {
-	local known=" " round=0 alive pid ps_pid
-	while :; do
-		LC_ALL=C ps -A -o pid= -o ppid= -o stat= >"${WORK}/ps" 2>/dev/null &
+	local groups known=" " round=0 alive pid ps_pid
+	groups=" $(jobs -p | LC_ALL=C tr '\n' ' ')"
+	while [ -n "${groups// /}${known// /}" ]; do
+		LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o stat= >"${WORK}/ps" 2>/dev/null &
 		ps_pid=$!
-		wait "$ps_pid" 2>/dev/null || return 0
-		alive="$(LC_ALL=C awk -v me="$$" -v skip="$ps_pid" -v known="$known" '
-			$3 !~ /^Z/ && $1 != skip { parent[$1] = $2 }
+		if ! wait "$ps_pid" 2>/dev/null; then
+			for pid in $groups; do kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null; done
+			echo "${SELF_NAME}: ps failed: processes of the suites may be left" >&2
+			return 0
+		fi
+		LC_ALL=C awk -v groups="$groups" -v known="$known" '
+			$4 !~ /^Z/ { parent[$1] = $2; group[$1] = $3 }
 			END {
+				n = split(groups, g, " ")
+				for (i = 1; i <= n; i++) ours[g[i]] = 1
 				n = split(known, k, " ")
 				for (i = 1; i <= n; i++) if (k[i] in parent) hit[k[i]] = 1
-				hit[me] = 1
+				for (p in parent) if ((p in ours) || (group[p] in ours)) hit[p] = 1
 				do {
 					more = 0
 					for (p in parent) if (!(p in hit) && (parent[p] in hit)) { hit[p] = 1; more = 1 }
 				} while (more)
-				for (p in hit) if (p != me) printf "%s ", p
-			}' "${WORK}/ps")" || return 0
-		[ -n "$alive" ] || return 0
+				for (p in hit) { printf "%s ", p; if (p in ours) left[p] = 1; if (group[p] in ours) left[group[p]] = 1 }
+				print ""
+				for (i in left) printf "%s ", i
+				print ""
+			}' "${WORK}/ps" >"${WORK}/alive"
+		{ IFS= read -r alive; IFS= read -r groups; } <"${WORK}/alive"
 		for pid in $alive; do
 			if [ "$round" -ge 50 ]; then
-				kill -KILL "$pid" 2>/dev/null || true
+				kill -KILL "$pid" 2>/dev/null
 			else
-				case "$known" in *" $pid "*) ;; *) kill -TERM "$pid" 2>/dev/null || true ;; esac
+				case "$known" in *" $pid "*) ;; *) kill -TERM "$pid" 2>/dev/null ;; esac
 			fi
 		done
 		[ "$round" -lt 50 ] || return 0
@@ -259,6 +275,8 @@ if ! WORK="$(mktemp -d "${TMP_ROOT%/}/test-all.XXXXXX")" || [ -z "$WORK" ] || [ 
 	WORK=
 	die "could not create a temporary directory"
 fi
+# TMPDIR may be a relative path, and the suites run in another directory.
+WORK="$(cd "$WORK" && pwd)"
 
 # The environments -------------------------------------------------------------------------------
 
@@ -283,7 +301,7 @@ program() {
 
 # add_env BASH PYTHON: an environment with these interpreters (empty: the one that PATH gives).
 add_env() {
-	local n="${#ENV_BIN[@]}" bin="" b="" p="" path="$PATH" bv pv
+	local n="${#ENV_BIN[@]}" bin="" b="" p="" path="$PATH" bv pv quote="'\\''"
 	if [ -n "$1$2" ]; then
 		bin="${WORK}/bin${n}"
 		mkdir "$bin"
@@ -295,7 +313,9 @@ add_env() {
 	fi
 	if [ -n "$2" ]; then
 		p="$(program --python "$2")"
-		ln -s "$p" "${bin}/python3"
+		# Not a link: a python3 of a venv finds its packages by the path it is started with.
+		printf '#!/bin/sh\nexec '\''%s'\'' "$@"\n' "${p//\'/$quote}" >"${bin}/python3"
+		chmod +x "${bin}/python3"
 	fi
 	# shellcheck disable=SC2016  # expanded by the bash that is asked
 	bv="$(PATH="$path" bash -c 'echo "$BASH_VERSION"' 2>/dev/null)" || bv=
@@ -316,17 +336,33 @@ else
 	add_env "$WANT_BASH" "$WANT_PYTHON"
 fi
 
-# state FILE: into FILE, what identifies the version under test: HEAD, the paths with changes, and the
-# changes of tracked files.
+# state FILE: into FILE, what identifies the version under test: HEAD, the paths with changes, the
+# changes of tracked files, and the checksums of the untracked ones.
 state() {
+	local f
+	git -C "$TOP" ls-files -z --others --exclude-standard --full-name >"${WORK}/untracked" ||
+		die "git could not list the untracked files of ${TOP}"
 	{
 		git -C "$TOP" rev-parse HEAD
 		git --no-optional-locks -C "$TOP" status --porcelain --untracked-files=all
 		git --no-optional-locks -C "$TOP" diff HEAD --no-ext-diff --no-textconv --binary
+		while IFS= read -r -d '' f; do
+			if [ -f "${TOP}/${f}" ] && [ ! -L "${TOP}/${f}" ]; then cksum <"${TOP}/${f}"; fi
+		done <"${WORK}/untracked"
 	} >"$1" || die "git could not tell the state of ${TOP}"
 }
 state "${WORK}/before"
 CHANGES="$(git --no-optional-locks -C "$TOP" status --porcelain --untracked-files=all)" || die "git status failed in ${TOP}"
+# A suite that git ignores is in no commit, and `git status` does not list it.
+# (Not in a command substitution: bash 3.2 runs the ERR trap there also when the failure is expected.)
+rc=0
+printf '%s\n' "${FOUND[@]}" >"${WORK}/found"
+git -C "$TOP" check-ignore --stdin <"${WORK}/found" >"${WORK}/ignored" || rc=$?
+if [ "$rc" -gt 1 ]; then die "git check-ignore failed in ${TOP}"; fi
+if [ -s "${WORK}/ignored" ]; then
+	CHANGES="${CHANGES}${CHANGES:+
+}$(LC_ALL=C awk '{ print "!! " $0 " (a suite that git ignores)" }' "${WORK}/ignored")"
+fi
 
 # Running ----------------------------------------------------------------------------------------
 
@@ -350,10 +386,15 @@ for suite in "${FOUND[@]}"; do
 	done
 done
 
-# A child started with & ignores INT and QUIT and passes that on, and a suite that sends itself an INT
-# then fails. bash 3.2 cannot set them back, so python3 does, and becomes the suite's bash (the same
-# process). python3 itself starts with PIPE and XFSZ ignored.
+# What starts a suite: python3, which becomes its bash (the same process).
+# - In a session of its own, so also a process group. Ctrl-C goes to the whole group in front of the
+#   terminal: the suite would end at once, and what it had started with & (which ignores INT) would stay,
+#   with nothing to find it by. Without a terminal, reading /dev/tty fails; it cannot stop the suite.
+# - A child started with & ignores INT and QUIT and passes that on, and a suite that sends itself an INT
+#   then fails. bash 3.2 cannot set them back. python3 itself starts with PIPE and XFSZ ignored.
 LAUNCH='import os, signal, sys
+if os.getpgrp() != os.getpid():
+    os.setsid()
 for name in ("SIGINT", "SIGQUIT", "SIGPIPE", "SIGXFSZ"):
     signal.signal(getattr(signal, name), signal.SIG_DFL)
 os.execvp("bash", ["bash", sys.argv[1]])'
@@ -376,8 +417,7 @@ start() {
 # line) and COUNTS.
 judge() {
 	local rc="${RUN_RC[$1]}" ok fail skip found failed
-	# NUL bytes would end a line for some awks.
-	LC_ALL=C tr -d '\000' <"$2" | LC_ALL=C awk '
+	LC_ALL=C awk '
 		/^  ok +- / { ok++ }
 		/^  FAIL +- / { fail++ }
 		/^ +\(?[Ss][Kk][Ii][Pp]([Pp][Ee][Dd])?[ :]/ { skip++ }
@@ -388,7 +428,7 @@ judge() {
 			split(line, n, " ")
 			found = 1
 		}
-		END { print ok + 0, fail + 0, skip + 0, found + 0, n[1] + 0, n[2] + 0 }' >"${WORK}/counts"
+		END { print ok + 0, fail + 0, skip + 0, found + 0, n[1] + 0, n[2] + 0 }' "$2" >"${WORK}/counts"
 	read -r ok fail skip found PASSED failed <"${WORK}/counts"
 	WHY=
 	if [ "$rc" -eq 77 ]; then
@@ -431,8 +471,8 @@ report() {
 	echo "${verdict}  $(label "$1")  ${COUNTS}  ${RUN_SECS[$1]}s${WHY:+  <- ${WHY}}"
 	if [ "$SKIPS" -gt 0 ]; then
 		SKIP_LINES=$((SKIP_LINES + SKIPS))
-		LC_ALL=C tr -d '\000' <"$log" | LC_ALL=C awk '
-			/^ +\(?[Ss][Kk][Ii][Pp]([Pp][Ee][Dd])?[ :]/ { sub(/^ +/, ""); print "        " $0 }'
+		LC_ALL=C awk '
+			/^ +\(?[Ss][Kk][Ii][Pp]([Pp][Ee][Dd])?[ :]/ { sub(/^ +/, ""); print "        " $0 }' "$log"
 	fi
 }
 

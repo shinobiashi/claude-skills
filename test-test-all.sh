@@ -245,6 +245,7 @@ run alpha/ -- alpha beta
 expect "names: a trailing slash, a name twice, --" ran skills/alpha/scripts/test-a.sh \
 	skills/alpha/scripts/test-b.sh skills/beta/scripts/test-c.sh
 ln -s alpha skills/linked
+mkdir skills/inside && ln -s ../alpha/scripts skills/inside/scripts
 # refused NAME REASON: exit 2 with the reason, and no suite ran, not even those of a good name.
 refused() {
 	run beta "$1"
@@ -253,13 +254,18 @@ refused() {
 expect "name in another case" refused Alpha 'no such directory in skills/ (names are case-sensitive)'
 expect "name that is not there" refused gamma 'no such directory in skills/ (names are case-sensitive)'
 expect "name that is a link" refused linked 'a symbolic link'
+expect "name whose scripts/ is a link" refused inside 'a symbolic link, or its scripts/ is one'
 expect "name with a slash" refused alpha/scripts 'not the name of a directory'
 expect "name .." refused .. 'not the name of a directory'
 expect "empty name" refused '' 'not the name of a directory'
 expect "skill without a suite" refused bare 'no scripts/test-*.sh in it'
 run
+expect "every suite, with a linked scripts/: exit 2" exited 2
+expect "every suite, with a linked scripts/: named" has 'skills/inside or its scripts/ is a symbolic link'
+rm skills/inside/scripts
+run
 expect "every suite, with a linked skill: exit 2" exited 2
-expect "every suite, with a linked skill: named" has 'skills/linked is a symbolic link'
+expect "every suite, with a linked skill: named" has 'skills/linked or its scripts/ is a symbolic link'
 expect "every suite, with a linked skill: nothing ran" nothing_ran
 
 echo "== usage errors"
@@ -394,6 +400,22 @@ expect "--bash: named in the header" has_re "^  bash [0-9.]+ \($W/other/mybash\)
 run --python "$W/other/mypython"
 expect "--python: PYTHON" saw "suite=path TEST_BASH=unset PYTHON=$W/other/mypython"
 expect "--python: python3 in the suite" saw 'python=other'
+# A python3 that finds its files by the path it is started with, as one of a venv does; a quote in it.
+mkdir -p "$W/it's venv/bin"
+cat >"$W/it's venv/bin/python3" <<EOS
+#!/bin/sh
+FAKE_PYTHON="\$(basename "\$(dirname "\$(dirname "\$0")")")" exec "$(command -v python3)" "\$@"
+EOS
+chmod +x "$W/it's venv/bin/python3"
+run --python "$W/it's venv/bin/python3"
+expect "--python: started by its own path, as a venv needs" saw "python=it's venv"
+mkdir relative
+RELATIVE="$TMP_DIR"
+TMP_DIR=relative/test-all.fixed
+run --bash "$W/other/mybash"
+expect "--bash: with a relative TMPDIR" saw 'inner=other'
+TMP_DIR="$RELATIVE"
+rmdir relative
 cd "$W/other" && cp -R "$R/." "$W/other/tree" && cd "$W/other/tree" || exit 2
 run --bash ../mybash
 expect "--bash: a relative path" saw "suite=other TEST_BASH=$W/other/mybash PYTHON=unset"
@@ -407,6 +429,16 @@ expect "--matrix: the lines of a suite are together" before '[2] skills/e/script
 expect "--matrix: a suite with fewer checks in one is named" has_line \
 	'NOTE: skills/e/scripts/test-env.sh passed 2 checks in [1] and 1 in [2]'
 expect "--matrix: a suite with the same number is not" lacks 'NOTE: skills/e/scripts/test-same.sh'
+
+suite skills/e/scripts/test-env.sh <<'EOS'
+echo "  ok   - one"
+if [ -n "${TEST_BASH:-}" ]; then echo "  FAIL - only here"; echo "passed: 1, failed: 1"; exit 1; fi
+echo "passed: 1, failed: 0"
+EOS
+run --matrix
+expect "--matrix: run again in the same environment" has_line \
+	'FAILED: [2] skills/e/scripts/test-env.sh: exit 1; failed is 1 (failed again alone)'
+expect "--matrix: the other environment passed" has_re '^runs: 3 passed, 1 failed; '
 
 echo "== what a suite starts with"
 repo start
@@ -460,6 +492,31 @@ EOS
 run
 expect "a commit during the run" has_line "$MOVED"
 
+suite skills/v/scripts/test-v.sh <<'EOS'
+echo "$$" >>untracked.txt
+echo "  ok   - one"
+echo "passed: 1, failed: 0"
+EOS
+run
+expect "an untracked file that changes" has_line "$MOVED"
+suite skills/v/scripts/test-v.sh <<'EOS'
+mkdir -p new && : >"new/$$"
+echo "  ok   - one"
+echo "passed: 1, failed: 0"
+EOS
+mkdir new && : >new/first
+run
+expect "an untracked file more, in an untracked directory" has_line "$MOVED"
+good skills/v/scripts/test-v.sh 1
+good skills/hidden/scripts/test-h.sh 1
+rm -r new untracked.txt
+echo /skills/hidden >.gitignore
+commit second
+run
+expect "a suite that git ignores: exit 0" exited 0
+expect "a suite that git ignores: not called clean" has_line "commit: $(git rev-parse HEAD) with uncommitted changes:"
+expect "a suite that git ignores: named" has_line '    !! skills/hidden/scripts/test-h.sh (a suite that git ignores)'
+
 echo "== the script itself among the suites"
 repo self
 good test-a.sh 1
@@ -484,9 +541,10 @@ echo $$ >>"$MARKS/pids"
 for n in $(seq 1 100); do sleep 0.2; done
 EOS
 commit first
-# Start with the default dispositions: this test may run where INT is ignored.
+# Start with the default dispositions (this test may run where INT is ignored), and as a process group.
 cat >"$W/start.py" <<'EOS'
 import os, signal, sys
+os.setsid()
 for name in ("SIGINT", "SIGQUIT", "SIGTERM", "SIGHUP", "SIGPIPE"):
     signal.signal(getattr(signal, name), signal.SIG_DFL)
 os.execvp(sys.argv[1], sys.argv[1:])
@@ -500,7 +558,8 @@ gone() {
 		case "$stat" in '' | Z*) ;; *) return 1 ;; esac
 	done <"$MARKS/pids"
 }
-# signalled SIG ARGS...: start the script, send SIG once the suites run, and wait for its end.
+# signalled SIG ARGS...: start the script, send SIG once the suites run, and wait for its end. With
+# GROUP=1 to its process group, as Ctrl-C in a terminal does; with TWICE=1 once more after 0.3 seconds.
 signalled() {
 	local sig="$1" pid tries=0
 	shift
@@ -515,7 +574,11 @@ signalled() {
 		sleep 0.1
 		tries=$((tries + 1))
 	done
-	kill "-$sig" "$pid"
+	kill "-$sig" -- "${GROUP:+-}$pid"
+	if [ -n "${TWICE:-}" ]; then
+		sleep 0.3
+		kill "-$sig" "$pid" 2>/dev/null
+	fi
 	RC=0
 	wait "$pid" 2>/dev/null || RC=$?
 	OUT="$(cat "$W/out")"
@@ -530,12 +593,37 @@ for pair in INT:130 TERM:143 HUP:129; do
 	expect "$sig: work directory removed" cleaned
 	expect "$sig: no verdict" lacks 'runs: '
 done
+GROUP=1 signalled INT
+expect "Ctrl-C (INT to the group): exit 130" exited 130
+expect "Ctrl-C: what a suite started with & is gone" gone
+expect "Ctrl-C: work directory removed" cleaned
+cat >"$FAKEBIN/ps" <<'EOS'
+#!/bin/sh
+exit 1
+EOS
+chmod +x "$FAKEBIN/ps"
+signalled TERM
+rm "$FAKEBIN/ps"
+expect "ps fails: said" has 'ps failed: processes of the suites may be left'
+sleep 0.5
+expect "ps fails: the process groups are stopped" gone
+# Its parent ends at TERM; the child ignores it.
+suite skills/s/scripts/test-long.sh <<'EOS'
+echo $$ >>"$MARKS/pids"
+python3 -c 'import os, sys; os.setsid(); os.execvp("bash", ["bash", "-c", sys.argv[1]])' \
+	'trap "" TERM INT; echo $$ >>"$MARKS/pids"; for n in $(seq 1 100); do sleep 0.2; done' &
+wait
+EOS
+WANT_PIDS=2
+signalled TERM
+expect "a grandchild in a group of its own that ignores TERM: gone" gone
 rm skills/s/scripts/test-long.sh
 mv "$W/stubborn.sh" skills/s/scripts/test-stubborn.sh
 WANT_PIDS=1
-signalled TERM
-expect "a suite that ignores TERM: gone" gone
-expect "a suite that ignores TERM: work directory removed" cleaned
+TWICE=1 signalled INT
+expect "a suite that ignores INT and TERM, and a second INT: gone" gone
+expect "a suite that ignores INT and TERM, and a second INT: exit 130" exited 130
+expect "a suite that ignores INT and TERM, and a second INT: work directory removed" cleaned
 good skills/s/scripts/test-1.sh 1
 rm skills/s/scripts/test-stubborn.sh
 suite skills/s/scripts/test-2.sh <<'EOS'
@@ -547,12 +635,37 @@ EOS
 rm -rf "$TMP_DIR" "$MARKS"
 mkdir -p "$MARKS"
 : >"$MKTEMP_LOG"
-# The reader ends after the first line; the script notices at the first line it writes after that.
-OUT="$({ PATH="$FAKEBIN:$PATH" python3 "$W/start.py" "$BASH" "$SCRIPT" 2>/dev/null; echo "$?" >"$W/rc"; } | head -1)"
+# The reader ends once the suite runs; the script notices at the first line it writes after that.
+reader() {
+	local tries=0
+	head -1
+	while [ ! -s "$MARKS/pids" ] && [ "$tries" -lt 100 ]; do
+		sleep 0.1
+		tries=$((tries + 1))
+	done
+}
+OUT="$({ PATH="$FAKEBIN:$PATH" python3 "$W/start.py" "$BASH" "$SCRIPT" 2>/dev/null; echo "$?" >"$W/rc"; } | reader)"
 RC="$(cat "$W/rc")"
 expect "a closed pipe: exit 141" exited 141
 expect "a closed pipe: the suites are gone" gone
 expect "a closed pipe: work directory removed" cleaned
+
+suite skills/s/scripts/test-2.sh <<'EOS'
+for n in $(seq 1 20000); do echo "a long line of output of the suite, number $n"; done
+exit 1
+EOS
+{ PATH="$FAKEBIN:$PATH" python3 "$W/start.py" "$BASH" "$SCRIPT" 2>/dev/null; echo "$?" >"$W/rc"; } | head -12 >/dev/null
+RC="$(cat "$W/rc")"
+expect "a pipe closed while awk writes: exit 141" exited 141
+
+echo "== processes that the script did not start"
+rm skills/s/scripts/test-2.sh
+rm -rf "$TMP_DIR"
+# exec: the child of this shell becomes a child of the script.
+PATH="$FAKEBIN:$PATH" bash -c 'sleep 20 & echo $! >"$1"; exec "$2" "$3" >/dev/null 2>&1' _ "$W/other.pid" "$BASH" "$SCRIPT"
+alive() { ps -o pid= -p "$(cat "$W/other.pid")" >/dev/null; }
+expect "a child of the shell that became the script is left alone" alive
+kill "$(cat "$W/other.pid")" 2>/dev/null
 
 echo "== a failure of the script is exit 2, not 1"
 FAKE_MKTEMP_FAIL=1 run
@@ -570,6 +683,22 @@ expect "a command that fails: said" has_re '^test-all\.sh: a command failed on l
 no_verdict() { ! has 'runs: '; }
 expect "a command that fails: no verdict" no_verdict
 expect "a command that fails: work directory removed" cleaned
+cat >"$FAKEBIN/wc" <<'EOS'
+#!/bin/sh
+exit 1
+EOS
+chmod +x "$FAKEBIN/wc"
+run
+rm "$FAKEBIN/wc"
+expect "a command that fails in a command substitution: exit 2" exited 2
+cat >"$FAKEBIN/tr" <<'EOS'
+#!/bin/sh
+exit 1
+EOS
+chmod +x "$FAKEBIN/tr"
+run
+rm "$FAKEBIN/tr"
+expect "a command that fails in a function: exit 2" exited 2
 
 echo
 echo "passed: $PASS, failed: $FAIL"
