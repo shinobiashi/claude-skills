@@ -24,12 +24,11 @@ branches (R1-X1), so when several rows have it, --line picks one of them: it
 narrows the match and never replaces it. No row, or more than one, is exit 2
 with the candidates, and the file is not touched.
 
-A "|" separates cells unless a backslash comes right before it. When that gives
-more cells than the header has, a "|" inside a code span is text (`a|b`):
-the separators are then the ones with white space on both sides. GitHub does
-split inside code spans, so it shows such a row with its columns shifted; here
-it is read as it was meant. A row that has the header's number of cells neither
-way is never written.
+A "|" separates cells unless a backslash comes right before it or it is inside
+a code span (`a|b`). GitHub does split inside code spans, so it shows such a row
+with its columns shifted; here it is read as it was meant. A row whose cells
+cannot be told apart for sure is named in a NOTE by list and refused by show and
+mark: see cells_of.
 
 Exit codes: 0 done; 2 usage, no such row, more than one, or a row or a value
 that cannot be written safely.
@@ -64,8 +63,6 @@ def bounds_of(line):
     """The positions of every "|" with no backslash right before it, and the
     end of a row that does not end with one."""
     bounds = [match.start() for match in PIPE_RE.finditer(line)]
-    if not bounds or line[:bounds[0]].strip():
-        return []  # a row starts with a "|"
     if line[bounds[-1] + 1:].strip():
         bounds.append(len(line))
     return bounds
@@ -75,38 +72,51 @@ def between(bounds):
     return [(start + 1, end) for start, end in zip(bounds, bounds[1:])]
 
 
-def in_code(cell):
-    """Whether every "|" of the cell is escaped or inside a code span."""
+def code_spans(line):
+    """The (start, end) of the code spans of a row, its backticks paired from
+    the left whatever cell they are in, and whether one was left alone."""
+    spans, alone = [], False
     at = 0
-    while at < len(cell):
-        char = cell[at:at + 1]
-        if char == b'|' and cell[at - 1:at] != b'\\':
-            return False
-        if char == b'\\' and cell[at + 1:at + 2] in (b'\\', b'`'):
+    while at < len(line):
+        char = line[at:at + 1]
+        if char == b'\\' and line[at + 1:at + 2] in (b'\\', b'`'):
             at += 1  # an escaped backtick opens no code span
         elif char == b'`':
-            run = re.compile(rb'`+').match(cell, at).group()
-            close = re.compile(rb'(?<!`)' + run + rb'(?!`)').search(cell, at + len(run))
+            run = re.compile(rb'`+').match(line, at).group()
+            close = re.compile(rb'(?<!`)' + run + rb'(?!`)').search(line, at + len(run))
+            if close:
+                spans.append((at, close.end()))
+            else:
+                alone = True
             at = (close.end() if close else at + len(run)) - 1
         at += 1
-    return True
+    return spans, alone
 
 
 def cells_of(line, count):
     """The (start, end) of the cells of a row of a table with count columns, or
-    None when the row does not say for sure where they are."""
+    None when the row does not say for sure where they are.
+
+    The right number of cells proves nothing: a row that lacks a cell and has
+    `a|b` in another has it when cut at every "|", and so may a row with a lone
+    backtick in two cells when cut outside the code spans. mark would then
+    write over a part of the cell before. So a row with a "|" in a code span is
+    read only if both signs agree: the "|" outside have white space on both
+    sides, as separators do, those inside do not, and no backtick is alone."""
+    spans, alone = code_spans(line)
     bounds = bounds_of(line)
-    if len(bounds) > count + 1:
-        # Some "|" are text in a code span. Those with white space on both sides
-        # are the separators; each other one has to be in a code span of its own
-        # cell. Pairing the backticks over the whole row instead would join two
-        # cells that have a lone one each, and mark would write into the wrong
-        # cell when the count comes out right by chance.
-        bounds = [at for at in bounds if at in (bounds[0], bounds[-1])
-                  or line[at - 1:at].isspace() and line[at + 1:at + 2].isspace()]
-        if not all(in_code(line[start:end]) for start, end in between(bounds)):
-            return None
-    return between(bounds) if len(bounds) == count + 1 else None
+    inside = [at for at in bounds if any(start < at < end for start, end in spans)]
+    outside = [at for at in bounds if at not in inside]
+    if len(outside) != count + 1:
+        return None
+    if inside and (alone or any(spaced(line, at) for at in inside)
+                   or not all(spaced(line, at) for at in outside[1:-1])):
+        return None
+    return between(outside)
+
+
+def spaced(line, at):
+    return line[at - 1:at].isspace() and line[at + 1:at + 2].isspace()
 
 
 class Row:
@@ -136,7 +146,7 @@ class Row:
 
     def summary(self):
         if not self.readable:
-            return '%d\t%s\t%s\t(cannot be read: %d cells, the header has %d)' % (
+            return '%d\t%s\t%s\t(cut at every "|": %d cells, the header has %d)' % (
                 self.number, text(self.get(DATE)), text(self.get(ID)), len(self.spans), len(self.columns))
         cells = [text(self.get(DATE)), text(self.get(ID)), text(self.get(SEVERITY)),
                  short(text(self.get(STATUS))), short(text(self.get(CONTENT)))]
@@ -148,14 +158,17 @@ def short(value, limit=60):
 
 
 def rows_of(lines):
-    """The rows of every table that has an ID column, and the numbers of the
-    lines that look like a row but are in no table."""
-    rows, stray = [], []
+    """The rows of every table that has an ID column, the columns of those
+    tables, and the numbers of the lines that look like a row but are not read
+    as one."""
+    rows, tables, stray = [], [], []
     columns = None
     index = 0
     while index < len(lines):
         line = lines[index]
         if not line.lstrip().startswith(b'|'):
+            if columns is not None and b'|' in line:
+                stray.append(index + 1)  # a row to GitHub, without its first "|"
             columns = None
         elif columns is not None:
             if columns:
@@ -168,11 +181,13 @@ def rows_of(lines):
                 columns = {name: at for at, name in enumerate(header)} if ID in header else {}
                 if columns and len(columns) != len(header):
                     raise Refused('line %d: two columns have the same header' % (index + 1))
+                if columns:
+                    tables.append(columns)
                 index += 1
             else:
                 stray.append(index + 1)
         index += 1
-    return rows, stray
+    return rows, tables, stray
 
 
 # ---- the file --------------------------------------------------------------
@@ -215,12 +230,12 @@ def write(path, data):
 
 def load(path):
     lines = read(path).split(b'\n')
-    rows, stray = rows_of(lines)
-    if not rows and not stray:
-        raise Refused('%s has no table row under a header with an "ID" column' % path)
+    rows, tables, stray = rows_of(lines)
+    if not tables:
+        raise Refused('%s has no table with an "ID" column' % path)
     if stray:
-        note('in no table (a blank line above?), not read: line %s' % numbers(stray))
-    return lines, rows
+        note('not read, no "|" at the start or cut off from the table: line %s' % numbers(stray))
+    return lines, rows, tables
 
 
 def note(message):
@@ -249,8 +264,8 @@ def find(rows, wanted, line):
     if len(found) > 1:
         raise Refused(listing('%d rows have the ID "%s"' % (len(found), wanted), 'pick one with --line:', found))
     if not found[0].readable:
-        raise Refused(listing('the cells of the row cannot be told apart (a "|" to write as "\\|", '
-                              'or an unmatched backtick?)', 'fix it by hand:', found))
+        raise Refused(listing('the cells of the row cannot be told apart (a missing cell, a "|" to '
+                              'write as "\\|", or an unmatched backtick?)', 'fix it by hand:', found))
     return found[0]
 
 
@@ -263,13 +278,13 @@ def listing(message, title, rows):
 # ---- commands --------------------------------------------------------------
 
 def command_list(options):
-    _, rows = load(options.file)
+    _, rows, tables = load(options.file)
     unreadable = [row.number for row in rows if not row.readable]
     if unreadable:
-        note('the number of cells is not the header\'s, look at them by hand: line %s' % numbers(unreadable))
+        note('the cells cannot be told apart, look at them by hand: line %s' % numbers(unreadable))
     rows = [row for row in rows if row.readable]
     if options.pending:
-        if not any(STATUS in row.columns for row in rows):
+        if not any(STATUS in columns for columns in tables):
             raise Refused('the table has no "%s" column' % STATUS)
         later = [row.number for row in rows
                  if PENDING in row.get(STATUS) and not row.get(STATUS).startswith(PENDING)]
@@ -285,7 +300,7 @@ def command_list(options):
 
 
 def command_show(options):
-    _, rows = load(options.file)
+    _, rows, _ = load(options.file)
     row = find(rows, options.id, options.line)
     print('line: %d' % row.number)
     for name, value in zip(row.columns, row.values()):
@@ -307,7 +322,7 @@ def command_mark(options):
     new = {STATUS: cell_value(STATUS, options.status)}
     if options.severity is not None:
         new[SEVERITY] = cell_value(SEVERITY, options.severity)
-    lines, rows = load(options.file)
+    lines, rows, _ = load(options.file)
     row = find(rows, options.id, options.line)
     for name in new:
         if name not in row.columns:
@@ -322,7 +337,8 @@ def command_mark(options):
         line = line[:start] + lead + new[name] + trail + line[end:]
         expected[row.columns[name]] = new[name]
     # A backtick in the new value can pair with one that was alone in the row.
-    if Row(row.index, line, row.columns).values() != expected:
+    after = Row(row.index, line, row.columns)
+    if not after.readable or after.values() != expected:
         raise Refused('with the new value the cells of line %d would be read differently '
                       '(an unmatched backtick or a final backslash?); nothing changed' % row.number)
 

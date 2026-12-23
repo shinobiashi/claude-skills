@@ -128,20 +128,25 @@ row '| d | R1-L1 | Low | x\\|y | c | #56 |' >"$W/want"
 run mark R1-L1 '#56' --file "$F"
 expect "a pipe after two backslashes does not end a cell either (as on GitHub)" same
 
-row '| d | R1-L1 | Low | `x|y` | ``a|`|b`` と c | 未起票 |' >"$F"
-row '| d | R1-L1 | Low | `x|y` | ``a|`|b`` と c | #56 |' >"$W/want"
+row '| d | R1-L1 | Low | `x|y` p\|q | ``a|`|b`` と `c |d` と `e| f` | 未起票 |' >"$F"
+row '| d | R1-L1 | Low | `x|y` p\|q | ``a|`|b`` と `c |d` と `e| f` | #56 |' >"$W/want"
 run mark R1-L1 '#56' --file "$F"
 expect "a pipe in a code span does not end a cell" same
 
-row '| d | R1-L1 | Low | a ` b | c ` d | 未起票 |' >"$F"
-row '| d | R1-L1 | Low | a ` b | c ` d | #56 |' >"$W/want"
+row '| d | R1-L1 | Low | a ` b | c | 未起票 |' >"$F"
+row '| d | R1-L1 | Low | a ` b | c | #56 |' >"$W/want"
 run mark R1-L1 '#56' --file "$F"
-expect "lone backticks in two cells do not join them" same
+expect "a lone backtick, and no pipe in a code span" same
 
 row '| d | R1-L1 | Low | a \` b | `c|d` | 未起票 |' >"$F"
 row '| d | R1-L1 | Low | a \` b | `c|d` | #56 |' >"$W/want"
 run mark R1-L1 '#56' --file "$F"
 expect "an escaped backtick opens no code span" same
+row '| d | R1-L1 | Low | a \` b | \` `c|d` | 未起票 |' >"$F"
+row '| d | R1-L1 | Low | a \` b | \` `c|d` | #56 |' >"$W/want"
+run mark R1-L1 '#56' --file "$F"
+expect "two escaped backticks do not make a code span" same
+row '| d | R1-L1 | Low | a \` b | `c|d` | 未起票 |' >"$F"
 run show R1-L1 --file "$F"
 shows_cells() { out_has '場所: a \` b' && out_has '内容: `c|d`'; }
 expect "the cells around an escaped backtick are told apart" shows_cells
@@ -172,26 +177,29 @@ for bad_row in '| d | R1-L1 | Low | a | b | c | 未起票 |' '| d | R1-L1 | Low 
 done
 
 row '| d | R1-L1 | Low | a ` b | c | 未起票 |' >"$F"
-row '| d | R1-L1 | Low | a ` b | c | #56 `x |' >"$W/want"
+cp "$F" "$W/want"
 run mark R1-L1 '#56 `x' --file "$F"
-expect "a lone backtick in the row and one in the new value do not join cells" same
+expect "a new value whose backtick would pair with one in the row is refused" \
+	refused 'with the new value the cells of line 3 would be read differently'
 
-# Backticks paired over the whole row gave 6 cells here too, the wrong ones, and
-# mark deleted a part of the cell before the status.
-row '| d | R1-L1 | Low | w | a ` b | `x|y` z ` w |' >"$F"
-row '| d | R1-L1 | Low | w | a ` b | #56 |' >"$W/want"
-run mark R1-L1 '#56' --file "$F"
-expect "a lone backtick before a pipe in a code span of the status" same
-row '| d | R1-L1 | Low | w | a ` b `c|d` | 解消 `x` |' >"$F"
-cp "$F" "$W/want"
-run mark R1-L1 '#56' --file "$F"
-expect "a pipe that a lone backtick leaves outside the code spans is refused" \
-	refused 'the cells of the row cannot be told apart'
-row '| d | R1-L1 | Low | w | `c | d` | 未起票 |' >"$F"
-cp "$F" "$W/want"
-run mark R1-L1 '#56' --file "$F"
-expect "a pipe with spaces around it in a code span is refused" \
-	refused 'the cells of the row cannot be told apart'
+# Each of these rows has 6 cells in one reading, the wrong one: mark would write
+# over the end of the cell before the status, and exit 0.
+wrong_cell() {
+	row "$2" >"$F"
+	cp "$F" "$W/want"
+	run mark R1-L1 '#56' --file "$F"
+	expect "$1 is refused" refused 'the cells of the row cannot be told apart'
+}
+wrong_cell "a row without its status, with a pipe in a code span" '| d | R1-L1 | Low | w | `a|b` c |'
+wrong_cell "a row without its status, with a spaced pipe in a code span" '| d | R1-L1 | Low | w | `a|b` c `d | e` |'
+wrong_cell "a lone backtick in two cells" '| d | R1-L1 | Low | a ` b | c ` d | 未起票 |'
+wrong_cell "a lone backtick in two cells, and a pipe in a code span" '| d | R1-L1 | Low | w | a ` b | `x|y` z ` w |'
+wrong_cell "a lone backtick before a pipe in a code span" '| d | R1-L1 | Low | w | a ` b `c|d` | 解消 `x` |'
+wrong_cell "a separator without a space, after a lone backtick" '| d | R1-L1 | Low | w | a ` b| 解消 `c | d` |'
+wrong_cell "a lone backtick next to a pipe in a code span" '| d | R1-L1 | Low | `x|y` | a ` b | 未起票 |'
+wrong_cell "a spaced pipe in a code span" '| d | R1-L1 | Low | w | `c | d` | 未起票 |'
+wrong_cell "a pipe in a code span of a table without spaces" '|d|R1-L1|Low|w|`c|d`|未起票|'
+
 row '|d|R1-L1|Low|x|y|未起票|' >"$F"
 cp "$F" "$W/want"
 run mark R1-L1 $'#56 \\' --file "$F"
@@ -259,12 +267,27 @@ no_leftover() { [ -f "$F" ] && [ -z "$(find "$W" -name '.review-backlog.*')" ]; 
 expect "no temporary file is left" no_leftover
 
 table >"$F"
+ln "$F" "$W/before.md"
+run mark R1-X1 '#56' --file "$F"
+expect "the file is replaced in one step, not written over" cmp -s "$W/before.md" <(table)
+
+rm -f "$F"
+table >"$F"
 cp "$F" "$W/want"
 chmod 444 "$F"
 run mark R1-X1 '#56' --file "$F"
 if [ "$(id -u)" -eq 0 ]; then
-	echo "  skip - a read-only file (running as root)"
+	echo "  skip - a read-only file and a read-only directory (running as root)"
 else
+	mkdir "$W/closed"
+	table >"$W/closed/b.md"
+	chmod 555 "$W/closed"
+	cp "$W/out" "$W/out1"; cp "$W/err" "$W/err1"; RC1=$RC
+	run mark R1-X1 '#56' --file "$W/closed/b.md"
+	closed() { status 2 && [ -z "$OUT" ] && err_has 'cannot write ' && cmp -s "$W/closed/b.md" <(table); }
+	expect "a directory that cannot be written to is refused" closed
+	chmod 755 "$W/closed"
+	OUT="$(cat "$W/out1")"; ERR="$(cat "$W/err1")"; RC=$RC1
 	expect "a read-only file is refused" refused "$(cd "$W" && pwd -P)/backlog.md is not writable"
 fi
 rm -f "$F"
@@ -284,8 +307,22 @@ run list --pending --file "$F"
 expect "list --pending names a row with an empty status" err_has 'no 起票状況: line 3'
 { row '| d | R1-L1 | Low | x | y | 未起票 |'; printf '\n| d | R1-L2 | Low | x | y | 未起票 |\n'; } >"$F"
 run list --file "$F"
-expect "list names a row cut off from the table" err_has 'in no table (a blank line above?), not read: line 5'
+expect "list names a row cut off from the table" err_has 'not read, no "|" at the start or cut off from the table: line 5'
 expect "list does not read that row" lines_are 3
+{ row '| d | R1-L1 | Low | x | y | 未起票 |'; printf 'd | R1-L2 | Low | x | y | 未起票 |\n'; } >"$F"
+run list --pending --file "$F"
+expect "list names a row without its first pipe" err_has 'not read, no "|" at the start or cut off from the table: line 4'
+row '| d | R1-L1 | Low | x | y |' >"$F"
+run list --pending --file "$F"
+nothing_read() { status 0 && [ -z "$OUT" ] && err_has 'look at them by hand: line 3'; }
+expect "list --pending with no row that can be read" nothing_read
+row '' >"$F"
+run list --pending --file "$F"
+no_rows() { status 0 && [ -z "$OUT" ] && err_has '0 row(s)'; }
+expect "a backlog without rows yet is no error" no_rows
+table >"$F"
+PYTHONIOENCODING=ascii run list --pending --file "$F"
+expect "list prints Japanese whatever the encoding of the output" out_has '対象の行'
 
 echo "show"
 
@@ -317,6 +354,19 @@ printf '%s\n' '| ID | 重大度 | 内容 |' '|---|---|---|' '| B-1 | Low | x |' 
 cp "$F" "$W/want"
 run mark B-1 '#56' --file "$F"
 expect "a table without a status column is refused" refused 'the table has no "起票状況" column'
+sed 's/重大度/起票状況/' "$F" >"$W/x" && cp "$W/x" "$F" && cp "$F" "$W/want"
+run mark B-1 '#56' --severity High --file "$F"
+expect "--severity without a severity column is refused" refused 'the table has no "重大度" column'
+printf '%s\n' '| ID | 起票状況 | 起票状況 |' '|---|---|---|' '| B-1 | 未起票 | x |' >"$F"
+cp "$F" "$W/want"
+run mark B-1 '#56' --file "$F"
+expect "two columns with the same header are refused" refused 'line 1: two columns have the same header'
+printf '%s\n' '| ID | 起票状況 |' '|---|---|---|' '| B-1 | 未起票 |' >"$F"
+cp "$F" "$W/want"
+run mark B-1 '#56' --file "$F"
+expect "a delimiter row with another number of cells makes no table" refused "$F has no table"
+printf '%s\n' '| ID | 重大度 | 内容 |' '|---|---|---|' '| B-1 | Low | x |' >"$F"
+cp "$F" "$W/want"
 run list --pending --file "$F"
 expect "list --pending refuses it too" refused 'the table has no "起票状況" column'
 run list --file "$F"
@@ -324,7 +374,7 @@ expect "list still prints its rows" out_has $'3\t\tB-1\tLow\t\tx'
 printf 'no table\n' >"$F"
 cp "$F" "$W/want"
 run list --file "$F"
-expect "a file without a table is refused" refused "$F has no table row"
+expect "a file without a table is refused" refused "$F has no table with an \"ID\" column"
 
 echo "the default file"
 
