@@ -39,14 +39,32 @@
 #      newlines are ignored on both sides; any other difference is printed
 #      and fails. This shows whether GitHub holds what was sent; it cannot
 #      catch a file that was already garbled when it was written.
+#   7. What `push` sends is HEAD; the branch only says where it goes. `push
+#      <branch>` used to run `git push -u <remote> <branch>`, which sends the
+#      local branch of that name. In a detached worktree (how a PR branch
+#      that is checked out in another worktree is worked on) the new commit
+#      on HEAD stayed behind, and `HEAD=` and `T=` were printed with exit 0
+#      for a push that sent nothing (issue #103). A detached HEAD now goes
+#      out as HEAD:refs/heads/<branch>, to a branch the remote already has
+#      (a mistyped name would create one). On another branch, the push is
+#      refused unless <branch> is the same commit as HEAD.
+#   8. <branch> is a name, never a refspec. The checks of rules 4 and 5 read
+#      it as typed, so `push HEAD:main` reached main and `push +feat/x` was a
+#      force push, both with exit 0. A name with `:`, or one that starts
+#      with `+` or `refs/`, is refused, and the push names full refs.
 #
 # Usage:
 #   gate-round.sh push [<branch>] [--remote <name>] [--allow-closed-pr]
-#       Capture T, `git push -u <remote> <branch>` (default: the current
+#       Capture T, push HEAD to <branch> on <remote> (default: the current
 #       branch, origin), then print `HEAD=<short sha>` and `T=<ISO8601 UTC>`.
-#       Refuses main / master / the remote's default branch, and a branch
-#       whose PRs are all merged or closed. Uncommitted changes are not part
-#       of the push; they are reported on stderr.
+#       On <branch> itself this is `git push -u`. On a detached HEAD, <branch>
+#       is required and must already be on the remote: HEAD goes to it, and
+#       the local branch of that name, if any, is not moved. On another
+#       branch, <branch> must be the same commit as HEAD.
+#       Refuses main / master / the remote's default branch, a name shaped
+#       like a refspec (rule 8), and a branch whose PRs are all merged or
+#       closed. Uncommitted changes are not part of the push; they are
+#       reported on stderr.
 #
 #   gate-round.sh publish <PR> --summary <FILE> [--body <FILE>]
 #                         [--done <THREAD_ID>=<REPLY_FILE>]...
@@ -154,6 +172,32 @@ check_pr_open() {
 	die "refusing to push $branch: none of its PRs is open ($prs). These commits would not reach the base branch; land them another way (a new PR, or a cherry-pick where docs-only commits may go straight to the base branch), or pass --allow-closed-pr"
 }
 
+# Rule 8: the argument of push is the name of a branch. The second test also
+# turns down what git itself would not take as one (a space, `..`, `~`).
+check_branch_name() {
+	local branch="$1"
+	case "$branch" in
+		*:*|+*|refs/*)
+			die "not a branch name: $branch (push takes the name of a branch, such as feat/x; a refspec, a leading + and a leading refs/ are refused)"
+			;;
+	esac
+	git check-ref-format "refs/heads/$branch" >/dev/null 2>&1 || die "not a branch name: $branch"
+}
+
+# Whether the remote has the branch: 0 yes, 1 no. ls-remote matches its
+# pattern against the tail of each ref, so the ref column is compared whole.
+# When the remote cannot be asked, stop: the push would fail on the same thing.
+remote_has_branch() {
+	local remote="$1" branch="$2" out ref
+	if ! out="$(git ls-remote "$remote" "refs/heads/$branch" 2>&1)"; then
+		die "could not ask $remote whether it has the branch $branch: $out"
+	fi
+	while IFS=$'\t' read -r _ ref; do
+		[ "$ref" != "refs/heads/$branch" ] || return 0
+	done <<<"$out"
+	return 1
+}
+
 cmd_push() {
 	local remote="origin" branch="" allow_closed_pr=0
 	while [ $# -gt 0 ]; do
@@ -165,8 +209,11 @@ cmd_push() {
 		esac
 	done
 
-	[ -n "$branch" ] || branch="$(git branch --show-current)"
-	[ -n "$branch" ] || die "detached HEAD: pass a branch name"
+	local cur
+	cur="$(git branch --show-current)"
+	[ -n "$branch" ] || branch="$cur"
+	[ -n "$branch" ] || die "detached HEAD: pass a branch name (HEAD is pushed to that branch on the remote)"
+	check_branch_name "$branch"
 
 	local dflt
 	dflt="$(default_branch)"
@@ -174,8 +221,34 @@ cmd_push() {
 		die "refusing to push the default branch ($branch) from a gate round"
 	fi
 
+	# Rule 7: what goes out is HEAD. On the branch itself that is the branch.
+	# Detached, HEAD is named as the source (and -u is left out: there is no
+	# branch here to track with). On another branch, <branch> has to be the
+	# commit HEAD is, or HEAD= below would name a commit that was not pushed.
+	local head_sha local_sha="" src="refs/heads/$branch" detached=0
+	head_sha="$(git rev-parse --verify --quiet HEAD)" || die "HEAD has no commit to push"
+	if [ -z "$cur" ]; then
+		detached=1
+		src="HEAD"
+		local_sha="$(git rev-parse --verify --quiet "refs/heads/$branch" || true)"
+	elif [ "$cur" != "$branch" ]; then
+		local_sha="$(git rev-parse --verify --quiet "refs/heads/$branch")" \
+			|| die "you are on $cur, and there is no local branch $branch to push. Run push on the branch this round ends on"
+		[ "$local_sha" = "$head_sha" ] \
+			|| die "refusing to push $branch (${local_sha:0:7}): HEAD is ${head_sha:0:7} on $cur, so HEAD= would name a commit that was not pushed. Run push on the branch this round ends on"
+	fi
+
 	if [ "$allow_closed_pr" -eq 0 ]; then
 		check_pr_open "$branch"
+	fi
+
+	if [ "$detached" -eq 1 ]; then
+		remote_has_branch "$remote" "$branch" \
+			|| die "refusing to push a detached HEAD to $branch: $remote has no branch of that name, and a mistyped name would create one. For the first push of a new branch, create it here (git switch -c $branch) and run push again"
+		echo "gate-round: detached HEAD: pushing HEAD ${head_sha:0:7} to $branch on $remote" >&2
+		if [ -n "$local_sha" ] && [ "$local_sha" != "$head_sha" ]; then
+			echo "gate-round: note: the local branch $branch stays at ${local_sha:0:7}; only the branch on $remote moves" >&2
+		fi
 	fi
 
 	if [ -n "$(git status --porcelain)" ]; then
@@ -186,7 +259,11 @@ cmd_push() {
 	# T is taken right before the push; it is printed only if the push worked.
 	local t
 	t="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-	run git push -u "$remote" "$branch"
+	if [ "$detached" -eq 1 ]; then
+		run git push "$remote" "$src:refs/heads/$branch"
+	else
+		run git push -u "$remote" "$src:refs/heads/$branch"
+	fi
 
 	if [ "$DRY_RUN" -eq 1 ]; then
 		echo "HEAD=$(git rev-parse --short HEAD) (not pushed: dry run)"

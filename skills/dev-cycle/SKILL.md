@@ -572,6 +572,12 @@ push は `git push` の代わりに `scripts/gate-round.sh push` で行うと、
 push が成功した時だけ `HEAD=<sha>` と `T=<時刻>` を出力する。この `T` を次の bot の `--since` と
 `gate-threads.sh list` に使う(push の後に取った `T` や前ラウンドの `T` を流用すると、指摘の取りこぼしや
 重複が起きる)。記録用 `docs:` コミットの push も同じスクリプトで行い、その `T` を次の依頼に使う。
+送るのは常に HEAD で、ブランチ名は送り先を決めるだけ。detached の worktree(PR のブランチが別の worktree にあるとき)では
+`gate-round.sh push <ブランチ>` と名前を渡す: HEAD をリモートのそのブランチへ早送りで送り、ローカルの同じ名前のブランチは動かさない。
+リモートに無い名前は断る(打ち間違いで新しいブランチを作らない)。別のブランチにいて、渡したブランチが HEAD と違うコミットなら、
+両方の sha を出して止まる(以前はローカルのそのブランチを送り、detached の HEAD の新しいコミットを送らないまま、exit 0 で
+`HEAD=`・`T=` を出した)。名前に refspec は渡せない(`:` を含む名前、`+`・`refs/` で始まる名前は断る。以前は `push HEAD:main` が
+main へ届き、`push +<ブランチ>` が force push になった)。
 main / master の push は拒否する。PR がマージ済み・クローズ済みのブランチへの push も拒否する(マージの後に
 push したコミットは base に届かない。Japanized-for-WooCommerce PR #222 では、マージの 2 分後に push した記録用
 コミットが取り残され、main へ cherry-pick し直した)。拒否されたら、未マージのコミットを別の PR か(docs だけなら)

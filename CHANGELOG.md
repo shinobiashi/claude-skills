@@ -562,6 +562,14 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `dev-cycle`: `gate-round.sh push` は、必ず HEAD を送る（issue #103）。以前は `git push -u <remote> <ブランチ>` でローカルのその名前のブランチを送り、`HEAD=` にはいまの HEAD を出していた。2 つが同じコミットかは確かめていなかった。
+  - detached の worktree（PR のブランチが別の worktree にあるときの作業の形）で `push <ブランチ>` とすると、HEAD の新しいコミットを送らないまま、exit 0 で `HEAD=`・`T=` を出していた。いまは `HEAD:refs/heads/<ブランチ>` で HEAD を送る（`-u` は付けない）。ローカルの同じ名前のブランチは動かさず、別の sha ならその旨を 1 行出す
+  - detached で、リモートに無い名前は断る（`git ls-remote` で、ref の全体が一致する行を探す）。断らないと、名前の打ち間違いでリモートに新しいブランチができ、`T=` も出る。新しいブランチの最初の push は `git switch -c` してから行う
+  - 別のブランチにいて、渡したブランチが HEAD と違うコミットなら、両方の sha を出して止まる（以前は渡したブランチを送り、`HEAD=` にいまいるブランチのコミットを出した）。同じコミットなら送り、upstream は渡したブランチに付く
+  - ブランチ名に refspec を渡せなくした。`:` を含む名前と、`+`・`refs/` で始まる名前を、push の前に断る。以前の版を使い捨てのリポジトリで測ると、`push HEAD:main` は `main` へ届き、`push +feat/x` は force push になり、どちらも exit 0 だった（既定のブランチと PR の検査が、打たれた文字列のまま比べていた）。push も完全な ref 名（`refs/heads/…`）で渡す。同じ名前のタグがあるブランチも push できる（以前は `src refspec … matches more than one` で止まった）
+  - どの形でも、既定のブランチを断る検査と、PR が開いているかの検査は push の前に効く。`--dry-run` も同じ判定を通る
+  - `test-gate-round.sh` は 148 件から 225 件（bash 3.2 でも通る）。足した 77 件を修正前の版に当てると 41 件が落ちる（detached で exit 0 のままリモートが動かない、別のブランチで exit 0、`+`・`HEAD:main`・`refs/heads/main` が通る、を含む。旧版は場面の途中でリモートを動かすので、後ろの場面の一部はその続きで落ちる）
+  - あわせて、`skill-cycle` の SKILL.md の「detached の worktree では使わない」を、ブランチ名を渡す形に直した
 - `review-loop`: `mutate-check.sh`・`mutate-batch.py` の残り 8 件（issue #40。PR #39 のレビューの Low）と、同じ形の 3 件。
   - `mutate-batch.py`: 起動時に無視されている INT・TERM も、SIGHUP と同じく無視のままにする（スクリプトの中で `&` を付けて起動した場合など。以前はハンドラーを入れて止まっていた）
   - `mutate-batch.py`: 走っている件を早く止める案内を、貼って実行できる 1 行にした。`mutate-check.sh`、その下のすべてのプロセスの順に TERM を送る（`ps -A` と `awk` で、貼った時点の木をたどる）。以前の `pkill -TERM -P` は直下の子だけを止め、複合コマンドの `test_cmd` ではランナーが残って走り続けた
