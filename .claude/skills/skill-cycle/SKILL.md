@@ -130,11 +130,7 @@ push に付いた自動のレビューも、Copilot の 1 回に数える（上�
 5. push する（下の `push`）。detached の worktree では、`push` の後ろにブランチ名を渡す（下の 3 行目）。HEAD をリモートのそのブランチへ送り、
    stderr に `gate-round: detached HEAD: pushing HEAD <sha> to <ブランチ> on origin` と出す（出力は `2>&1` で読む）。
    `gate-round:` で始まる行で断られたとき（exit は 0 でない）は、その行に従い、素の `git push` で回り道をしない
-   （マージ済みの PR・既定のブランチ・リモートに無い名前を断っている）。
-   配置済みの `gate-round.sh` が古い（issue #103 の前の版）と、この行が出ないまま、exit 0 で `HEAD=`・`T=` が出るか、
-   git 自身のエラー（`src refspec <ブランチ> does not match any`、`! [rejected] … (non-fast-forward)` など）で止まる。
-   そのときだけ、その `HEAD=`・`T=` は使わず、
-   `date -u +%Y-%m-%dT%H:%M:%SZ` で `T` を取ってから、`cd <worktree の絶対パス> && git push origin HEAD:<ブランチ>` で push する
+   （マージ済みの PR・既定のブランチ・リモートに無い名前を断っている）
 6. 返信・Resolve・サマリコメントを出す（下の `publish`）
 
 ```bash
