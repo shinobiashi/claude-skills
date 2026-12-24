@@ -299,41 +299,56 @@ def summarize(runs, lang):
     return summary, warnings
 
 
+def shown(key, value):
+    """Return a metric as the number the table shows for it.
+
+    CLS to three decimals, TBT in whole milliseconds, the others in seconds to
+    one decimal. fmt_metric prints this number and fmt_change subtracts two of
+    them, so both go through the one rounding here. Never a negative zero.
+    """
+    if key == "cls":
+        return float(f"{value:.3f}") or 0.0
+    if key == "tbt":
+        return int(round(value))
+    return float(f"{value / 1000:.1f}") or 0.0
+
+
 def fmt_metric(key, value):
     if value is None:
         return "-"
     if key == "cls":
-        return f"{value:.3f}"
+        return f"{shown(key, value):.3f}"
     if key == "tbt":
-        return f"{int(round(value))} ms"
-    return f"{value / 1000:.1f} s"
-
-
-def signed(value, spec):
-    """Format value with a sign spec, never as a negative zero ("-0.0" -> "+0.0")."""
-    text = format(value, spec)
-    if text.startswith("-") and float(text) == 0:
-        text = "+" + text[1:]
-    return text
+        return f"{shown(key, value)} ms"
+    return f"{shown(key, value):.1f} s"
 
 
 def fmt_change(key, before, after):
+    """The change between the two values as the table shows them.
+
+    Taken from the unrounded values it could disagree with them: 850 ms and
+    790 ms are both shown as 0.8 s, and their change is +0.0 s, not -0.1 s.
+    Two shown values are equal or at least one shown unit apart, so the change
+    is never a negative zero.
+    """
     if before is None or after is None:
         return ""
-    diff = after - before
+    diff = shown(key, after) - shown(key, before)
     if key == "cls":
-        return signed(diff, "+.3f")
+        return f"{diff:+.3f}"
     if key == "tbt":
-        return signed(int(round(diff)), "+d") + " ms"
-    return signed(diff / 1000, "+.1f") + " s"
+        return f"{diff:+d} ms"
+    return f"{diff:+.1f} s"
 
 
 def fmt_score_change(before, after):
     """Whole points ("+13"), or one decimal for a score that is not whole."""
     diff = after - before
     if float(diff).is_integer():
-        return signed(int(diff), "+d")
-    return signed(diff, "+.1f")
+        return f"{int(diff):+d}"
+    text = f"{diff:+.1f}"
+    # 84.54 -> 84.5 is -0.04: a change that rounds to zero is "+0.0", not "-0.0".
+    return "+0.0" if text == "-0.0" else text
 
 
 def spread_warnings(summary, labels, spread_limit):
