@@ -31,10 +31,13 @@ far apart, so it only gets the warning too.
 capturedAt is read as "YYYY/M/D H:MM:SS" (the Japanese UI) or "Report from
 Mon D, YYYY, H:MM:SS AM" (the English UI), to the second, and as the same
 without seconds, or Lighthouse's "Captured at Mon D, YYYY, H:MM AM GMT+9" /
-"Captured at YYYY年M月D日 H:MM JST", to the minute. A time read to the minute only shows a distance up to a minute
-shorter than the one displayed, so 12:00 and 12:01 can be 1 second apart and
-are left out, while 12:00 and 12:02 are at least 61 seconds apart. A missing
-or unreadable capturedAt cannot show the distance, so the run is left out too.
+"Captured at YYYY年M月D日 H:MM JST", to the minute. A time read to the minute
+has its seconds cut off, so it stands for that time or up to 59 seconds later:
+12:00 and 12:01 can be 1 second apart and are left out, while 12:00 and 12:02
+are at least 61 seconds apart. Against a time read to the second the direction
+counts: 12:00:00 and 12:01 are at least 60 seconds apart, 12:00 and 12:01:00
+can be 1 second apart. A missing or unreadable capturedAt cannot show the
+distance, so the run is left out too.
 Runs with a value that is not a number (one form factor only, or metrics that
 could not be read) are never matched this way.
 
@@ -55,6 +58,9 @@ PSI_ORIGIN = "https://pagespeed.web.dev"
 # Equal values captured closer than this are a reused result (observed: 42 s
 # for the reuse, at least 80 s between independent runs).
 REUSE_SECONDS = 60
+# A capturedAt read to the minute has its seconds cut off (11:54:42 is shown as
+# 11:54), so it stands for that time or up to this many seconds later.
+MINUTE_WIDTH = 59
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 # "2026/12/15 11:52:16" (Japanese UI), seconds optional, and Lighthouse's
 # "Captured at 2026年12月15日 11:52 JST" there.
@@ -159,10 +165,11 @@ def values_key(run):
 
 
 def captured_time(text):
-    """Return (datetime, precision in seconds) for capturedAt, or None.
+    """Return (datetime, width in seconds) for capturedAt, or None.
 
-    The precision is 0 for a time read to the second and 60 for one read to the
-    minute (the actual time is up to 59 seconds later than the one shown).
+    The width is 0 for a time read to the second and MINUTE_WIDTH for one read
+    to the minute: its seconds are cut off, so the actual time is the one
+    shown or up to 59 seconds later.
     """
     if not isinstance(text, str):
         return None
@@ -172,7 +179,7 @@ def captured_time(text):
         if match:
             year, month, day, hour, minute, second = match.groups()
             when = datetime(int(year), int(month), int(day), int(hour), int(minute), int(second or 0))
-            return when, 0 if second else 60
+            return when, 0 if second else MINUTE_WIDTH
         match = CAPTURED_EN.fullmatch(text)
         if match:
             name, day, year, hour, minute, second, half = match.groups()
@@ -181,7 +188,7 @@ def captured_time(text):
             when = datetime(
                 int(year), MONTHS.index(name.lower()) + 1, int(day), hour, int(minute), int(second or 0)
             )
-            return when, 0 if second else 60
+            return when, 0 if second else MINUTE_WIDTH
     except ValueError:
         return None
     return None
@@ -192,20 +199,26 @@ def captured_apart(before, after):
 
     "apart": both are read and at least REUSE_SECONDS apart at any time they
     can stand for. "close": both are read and less than that apart at any such
-    time. "unsure": one is missing or unreadable, or the precision allows both
-    (12:00 and 12:01 read to the minute are 1 to 119 seconds apart).
+    time. "unsure": one is missing or unreadable, or the times they can stand
+    for allow both (12:00 and 12:01 read to the minute are 1 to 119 seconds
+    apart).
+
+    A time read to the second is taken as shown. One read to the minute is
+    that time or up to 59 seconds later, never earlier: 12:00:00 and 12:01 are
+    60 to 119 seconds apart ("apart"), 12:00 and 12:01:00 are 1 to 60
+    ("unsure"), and 12:00 and 12:00:30 are at most 30 ("close").
     """
     t_before, t_after = captured_time(before), captured_time(after)
     if t_before is None or t_after is None:
         return "unsure"
-    distance = abs((t_after[0] - t_before[0]).total_seconds())
-    precision = max(t_before[1], t_after[1])
-    if distance - precision >= REUSE_SECONDS:
+    # How many seconds "after" is later than "before" (negative when the rows
+    # are not in time order): at least `least`, when "before" is at the end of
+    # its width, and at most `most`, when "after" is at the end of its own.
+    as_shown = (t_after[0] - t_before[0]).total_seconds()
+    least, most = as_shown - t_before[1], as_shown + t_after[1]
+    if least >= REUSE_SECONDS or most <= -REUSE_SECONDS:
         return "apart"
-    # Read to the second, the distance is taken as shown. Read to the minute,
-    # the true distance is shorter than distance + precision.
-    longest = distance + precision
-    if longest < REUSE_SECONDS or (precision and longest == REUSE_SECONDS):
+    if -REUSE_SECONDS < least and most < REUSE_SECONDS:
         return "close"
     return "unsure"
 

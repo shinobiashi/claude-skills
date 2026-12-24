@@ -219,6 +219,12 @@ has "a row captured earlier is warned about as equal values" "2 回目は 1 回�
 } >"$W/reversed-close.jsonl"
 run "$W/reversed-close.jsonl" --format json
 jq_is "equal values captured 30 s earlier than the row before are a reuse" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+{
+	AT='"2026/11/24 12:01:00"' line 1 75 10500 78 290
+	AT='"2026/11/24 12:00:00"' line 2 75 10500 78 290
+} >"$W/reversed60.jsonl"
+run "$W/reversed60.jsonl" --format json
+jq_is "equal values captured 60 s earlier than the row before are counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2]"
 
 # A missing capture time cannot rule reuse out.
 {
@@ -313,6 +319,64 @@ run "$W/at-mixed-rev.jsonl" --format json
 jq_is "a second then a minute 60 s apart as shown are left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
 run "$W/at-mixed.jsonl"
 has "a minute and a second: the times cannot show it" "2 回目は 1 回目と 12 個の値がすべて同じで、計測日時（Captured at Nov 24, 2026, 12:00 PM GMT+9 / Report from Nov 24, 2026, 12:01:00 PM）からは 60 秒以上離れていると確かめられない"
+run "$W/at-mixed-rev.jsonl"
+has "a second then a minute: the times cannot show it" "2 回目は 1 回目と 12 個の値がすべて同じで、計測日時（Report from Nov 24, 2026, 12:01:00 PM / Captured at Nov 24, 2026, 12:00 PM GMT+9）からは 60 秒以上離れていると確かめられない"
+
+# The direction counts: a minute is the time shown or up to 59 s later, never earlier. 12:00:00 PM and
+# 12:01 PM (12:01:00 to 12:01:59) are 60 to 119 s apart, in either row order.
+{
+	AT='"Report from Nov 24, 2026, 12:00:00 PM"' line 1 75 10500 78 290
+	AT='"Captured at Nov 24, 2026, 12:01 PM GMT+9"' line 2 75 10500 78 290
+} >"$W/at-mixed-apart.jsonl"
+run "$W/at-mixed-apart.jsonl" --format json
+jq_is "a second, then a minute that starts 60 s later, are counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2]"
+has "a second, then a minute that starts 60 s later, are called apart" "2 回目は 1 回目と 12 個の値がすべて同じだが、計測日時が離れている（Report from Nov 24, 2026, 12:00:00 PM / Captured at Nov 24, 2026, 12:01 PM GMT+9）"
+{
+	AT='"Captured at Nov 24, 2026, 12:01 PM GMT+9"' line 1 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 12:00:00 PM"' line 2 75 10500 78 290
+} >"$W/at-mixed-apart-rev.jsonl"
+run "$W/at-mixed-apart-rev.jsonl" --format json
+jq_is "a minute, then a second 60 s before it starts, are counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2]"
+# One second less: 12:00:01 PM and 12:01 PM can be 59 s apart.
+{
+	AT='"Report from Nov 24, 2026, 12:00:01 PM"' line 1 75 10500 78 290
+	AT='"Captured at Nov 24, 2026, 12:01 PM GMT+9"' line 2 75 10500 78 290
+} >"$W/at-mixed-59.jsonl"
+run "$W/at-mixed-59.jsonl" --format json
+jq_is "a second, then a minute that starts 59 s later, are left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+has "a second, then a minute that starts 59 s later: the times cannot show it" "からは 60 秒以上離れていると確かめられない"
+
+# The end of the minute: 12:00 PM is 12:00:59 at the latest, so 12:01:59 PM is at least 60 s after it,
+# and 12:01:58 PM can be 59 s after it.
+{
+	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 1 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 12:01:59 PM"' line 2 75 10500 78 290
+} >"$W/at-mixed-end.jsonl"
+run "$W/at-mixed-end.jsonl" --format json
+jq_is "a minute, then a second 60 s after its last second, are counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2]"
+{
+	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 1 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 12:01:58 PM"' line 2 75 10500 78 290
+} >"$W/at-mixed-end59.jsonl"
+run "$W/at-mixed-end59.jsonl" --format json
+jq_is "a minute, then a second 59 s after its last second, are left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+has "a minute, then a second 59 s after its last second: the times cannot show it" "からは 60 秒以上離れていると確かめられない"
+
+# A time to the second inside the other's minute is at most 59 s from it: a reuse, in either row order.
+{
+	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 1 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 12:00:59 PM"' line 2 75 10500 78 290
+} >"$W/at-mixed-inside.jsonl"
+run "$W/at-mixed-inside.jsonl" --format json
+jq_is "a minute, then a second inside it, are a reuse" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+has "a minute, then a second inside it, are called a reuse" "2 回目は 1 回目と 12 個の値がすべて同じなので、PSI が結果を使い回したとみて除外した"
+{
+	AT='"Report from Nov 24, 2026, 12:00:59 PM"' line 1 75 10500 78 290
+	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 2 75 10500 78 290
+} >"$W/at-mixed-inside-rev.jsonl"
+run "$W/at-mixed-inside-rev.jsonl" --format json
+jq_is "a second, then the minute it is in, are a reuse" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+has "a second, then the minute it is in, are called a reuse" "2 回目は 1 回目と 12 個の値がすべて同じなので、PSI が結果を使い回したとみて除外した"
 
 # A month name that is not one cannot be read (and is not taken for another month).
 {
