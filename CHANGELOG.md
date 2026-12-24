@@ -562,6 +562,14 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `release-bump`: `check` が `package-lock.json` の版数も確かめる（issue #87）。lock ファイルは CARRIER ではない（`classify_lines` が外している）ので、lock だけが古くても `check` は何も出さなかった。npm が無いときの `bump` が書く 2 か所（最上位の `version` と `packages[""]` の `version`）を、`bump` と同じ探し方で読む（字下げの段で位置を決める awk を、関数 `lock_version_lines` に切り出して共有した）。
+  - 古ければ `MISSING  package-lock.json version is not <ver> (line 8)` で exit 1。古い行の番号を出し、2 か所とも古ければ `(lines 3 8)`。合っていれば `OK       package-lock.json: lines 3 8 hold <ver>` を出す（何も出さないと、読めなかったときと見分けられない）
+  - 見るのは、git が追跡していて、隣に `package.json` がある lock だけ。`.gitignore` で外した lock はコミットにもタグにも入らないので、古くても何も言わない。`package.json` の無い lock は `bump` も書かない。モノレポではプラグインのディレクトリの lock を見て、リポジトリ直下の lock は見ない。npm workspaces のように、プラグインの版数が直下の lock の `packages["plugins/<slug>"]` にある構成は確かめない（npm が無いときの `bump` もその行を書かない）
+  - `packages[""]` の無い lock（v1 の形）は最上位だけを見る。最上位の `version` が見つからない lock（1 行に詰めたもの、`version` の無いもの、字下げの無いもの）は `WARN     package-lock.json: no top-level version found (not checked)` を出し、exit は変えない。値が文字列でない `version` は古い行として数える
+  - 改行が CRLF の lock でも 2 か所を読む。`{` で終わる行の判定が行末の CR を許しておらず、`packages[""]` を見つけられなかった。npm が無いときの `bump` も同じ探し方なので、`main` の版は CRLF の lock で最上位だけを書き換え、`packages[""]` を古いまま残して `DONE` で終わっていた（この修正で `bump` も 2 か所を書き換え、CRLF を保つ）。npm 11.5.2 の `npm version` は lock の CRLF を保つので、npm が書く形でもある。確かめたのは lock ファイルの読み書きだけで、`package.json` などほかのファイルの CRLF は測っていない
+  - 版数は awk の中ではなくシェルで、文字列として比べる（awk は、`-v` の変数と欄のように数に見える値どうしを数として比べ、`1.10` と `1.1` を等しいと読む。macOS の `/usr/bin/awk`〔20200816〕で測った）
+
+  `test-release-bump.sh` は 170 件 → 202 件（`/bin/bash` 3.2 でも通る）。足した 32 件を `main` の版に当てると 28 件が落ちる。残る 4 件は `main` の版でも通る。3 件は、追跡していない lock・`package.json` の無い lock・作業ツリーから消えた追跡中の lock に何も言わないことの判定で、`main` の版は lock を見ない（前の 2 件は、同じファイルを追跡させると `MISSING` になる場面と組にしてある）。もう 1 件は、`bump` が古い版数の行だけを書き換えて報告することの判定で、探し方を関数に切り出しても振る舞いが変わらないことを見る
 - `dev-cycle`: `gate-round.sh push` は、必ず HEAD を送る（issue #103）。以前は `git push -u <remote> <ブランチ>` でローカルのその名前のブランチを送り、`HEAD=` にはいまの HEAD を出していた。2 つが同じコミットかは確かめていなかった。
   - detached の worktree（PR のブランチが別の worktree にあるときの作業の形）で `push <ブランチ>` とすると、HEAD の新しいコミットを送らないまま、exit 0 で `HEAD=`・`T=` を出していた。いまは `HEAD:refs/heads/<ブランチ>` で HEAD を送る（`-u` は付けない）。ローカルの同じ名前のブランチは動かさず、別の sha ならその旨を 1 行出す
   - detached で、リモートに無い名前は断る（`git ls-remote` で、ref の全体が一致する行を探す）。断らないと、名前の打ち間違いでリモートに新しいブランチができ、`T=` も出る。`--allow-closed-pr` を付けても断る。新しいブランチの最初の push は、そのブランチを checkout した worktree で行う

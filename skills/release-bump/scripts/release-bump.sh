@@ -71,7 +71,8 @@
 #
 #   check [--since <tag>] [--skip <n,n,...>]
 #       What the bump PR needs before it merges, against the current checkout:
-#       every carrier holds the same version, that version has a changelog
+#       every carrier holds the same version (and so do the two version lines
+#       of a package-lock.json that git tracks), that version has a changelog
 #       heading, every code PR since <since> is referenced in it, the branch
 #       is not behind the canonical default branch, and whether translation
 #       calls were changed since <since> without the .pot being regenerated
@@ -320,6 +321,36 @@ regex_escape() { printf '%s' "$1" | sed 's/\./[.]/g'; }
 json_indent_unit() { # $1 = file
 	[ -f "$1" ] || return 0
 	LC_ALL=C awk 'match($0, /^[ \t]+[^ \t]/) { print substr($0, 1, RLENGTH - 1); exit }' "$1"
+}
+
+# The two lines of package-lock.json that hold the package's own version: the
+# root "version" (one indent step) and packages[""] (three steps), the step
+# read from the lock file itself (two spaces, four spaces or a tab). Found by
+# where they sit, not as the first two matches: a v1 lock file has no packages
+# and keeps its dependencies three steps in, and a dependency may come before
+# packages[""]. at(k, s): the line is s at exactly k steps. A line that opens
+# an object may end in a carriage return (a lock file with CRLF line endings).
+# Prints <line> TAB <steps> TAB <version> for each one that is there (the
+# version is empty when the value is not a string); nothing for a file without
+# an indented line. `bump` without npm rewrites these lines and `check` reads
+# them, so the two agree on where the version is. (Neither looks at a
+# workspace's entry in the root lock file, packages["<dir>"], which npm does
+# rewrite.) The callers compare the version in the shell, as a string: in awk
+# two values that both look like numbers, a -v variable and a field, compare
+# as numbers, and 1.10 equals 1.1.
+lock_version_lines() { # $1 = lock file
+	LC_ALL=C awk -v u="$(json_indent_unit "$1")" '
+		function at(k, s,   p, i) { p = ""; for (i = 0; i < k; i++) p = p u; return index($0, p s) == 1 }
+		function version(   v) {
+			if (!match($0, /"version":[ \t]*"[^"]*"/)) return ""
+			v = substr($0, RSTART, RLENGTH); sub(/^"version":[ \t]*"/, "", v); sub(/"$/, "", v)
+			return v
+		}
+		BEGIN { if (u == "") exit }
+		at(1, "\"") || at(1, "}") { pk = at(1, "\"packages\":") && $0 ~ /[{][ \t\r]*$/; root = 0 }
+		pk && (at(2, "\"") || at(2, "}")) { root = at(2, "\"\":") && $0 ~ /[{][ \t\r]*$/ }
+		at(1, "\"version\":") { print NR "\t1\t" version() }
+		root && at(3, "\"version\":") { print NR "\t3\t" version() }' "$1"
 }
 
 # Highest x.y.z tag. Without a tag prefix, with or without a v: prints the tag
@@ -685,21 +716,14 @@ bump_package_json() { # $1 = old, $2 = new
 		return
 	fi
 	[ -f "$lock" ] || return 0
-	# No npm: the root "version" (one indent step) and packages[""] (three steps),
-	# the step read from the lock file itself (two spaces, four spaces or a tab).
-	# Found by where they sit, not as the first two matches: a v1 lock file has
-	# no packages and keeps its dependencies three steps in, and a dependency may
-	# come before packages[""]. at(k, s): the line is s at exactly k steps.
-	local n line u
-	u="$(json_indent_unit "$lock")"
-	n="$(LC_ALL=C awk -v u="$u" -v ve="$(regex_escape "$1")" '
-		function at(k, s,   p, i) { p = ""; for (i = 0; i < k; i++) p = p u; return index($0, p s) == 1 }
-		BEGIN { if (u == "") exit; vre = "\"version\":[ \t]*\"" ve "\"" }
-		at(1, "\"") || at(1, "}") { pk = at(1, "\"packages\":") && $0 ~ /[{][ \t]*$/; root = 0 }
-		pk && (at(2, "\"") || at(2, "}")) { root = at(2, "\"\":") && $0 ~ /[{][ \t]*$/ }
-		$0 ~ vre && (at(1, "\"version\":") || (root && at(3, "\"version\":"))) { print NR }' "$lock")"
+	# No npm: the lines of lock_version_lines() that hold the old version.
+	local n="" spots line val
+	spots="$(lock_version_lines "$lock")"
+	while IFS="$(printf '\t')" read -r line _ val; do
+		if [ "$val" = "$1" ]; then n="$n${n:+ }$line"; fi
+	done <<<"$spots"
 	for line in $n; do rewrite_line "$lock" "$line" "$1" "$2"; done
-	echo "$lock: rewritten without npm (lines $(printf '%s' "${n:-none}" | tr '\n' ' '))"
+	echo "$lock: rewritten without npm (lines ${n:-none})"
 }
 
 cmd_bump() {
@@ -799,6 +823,7 @@ cmd_check() {
 	local since="" skip="" status=0 remote branch version carriers n behind cur
 	local heading missing unref strings pot_changed pot_last number kind sha issues ref title
 	local calls pot_commit late c sizes long sec words limit
+	local lock spots top good stale said line steps val
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--since) since="$2"; shift 2 ;;
@@ -838,6 +863,30 @@ cmd_check() {
 		substr($0, 1, length(u)) == u && substr($0, length(u) + 1) ~ ("^\"version\":[ \t]*\"" ve "\"") { found = 1; exit }
 		END { exit !found }' "${PDIR}package.json"; then
 		echo "MISSING  ${PDIR}package.json version is not $version"; status=1
+	fi
+	# package-lock.json is no carrier (classify_lines skips it): the lines bump
+	# writes, read where bump finds them. Only a lock file git tracks, next to a
+	# package.json (bump leaves a lock file without one alone): an ignored lock
+	# file is in no commit and no tag.
+	lock="${PDIR}package-lock.json"
+	if [ -f "${PDIR}package.json" ] && [ -f "$lock" ] && git ls-files --error-unmatch -- "$lock" >/dev/null 2>&1; then
+		spots="$(lock_version_lines "$lock")"
+		top="" good="" stale=""
+		# (an empty result reads as one empty line: no root version, so the warning)
+		while IFS="$(printf '\t')" read -r line steps val; do
+			[ "$steps" != 1 ] || top=1
+			if [ "$val" = "$version" ]; then good="$good${good:+ }$line"; else stale="$stale${stale:+ }$line"; fi
+		done <<<"$spots"
+		if [ -z "$top" ]; then
+			# a lock file on one line, or one without a version: nothing was compared
+			echo "WARN     $lock: no top-level version found (not checked)"
+		elif [ -n "$stale" ]; then
+			case "$stale" in *' '*) said="lines $stale" ;; *) said="line $stale" ;; esac
+			echo "MISSING  $lock version is not $version ($said)"; status=1
+		else
+			case "$good" in *' '*) said="lines $good hold" ;; *) said="line $good holds" ;; esac
+			echo "OK       $lock: $said $version"
+		fi
 	fi
 
 	# 2. changelog heading: `= x.y.z - YYYY-MM-DD =`, or `= x.y.z =` in a readme
