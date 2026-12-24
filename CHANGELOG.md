@@ -562,6 +562,13 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `release-bump`: `check` が `package-lock.json` の版数も確かめる（issue #87）。lock ファイルは CARRIER ではない（`classify_lines` が外している）ので、lock だけが古くても `check` は何も出さなかった。`bump` が書く 2 か所（最上位の `version` と `packages[""]` の `version`）を、`bump` と同じ探し方で読む（字下げの段で位置を決める awk を、関数 `lock_version_lines` に切り出して共有した）。
+  - 古ければ `MISSING  package-lock.json version is not <ver> (line 8)` で exit 1。古い行の番号を出し、2 か所とも古ければ `(lines 3 8)`。合っていれば `OK       package-lock.json: lines 3 8 hold <ver>` を出す（何も出さないと、読めなかったときと見分けられない）
+  - 見るのは、git が追跡していて、隣に `package.json` がある lock だけ。`.gitignore` で外した lock はコミットにもタグにも入らないので、古くても何も言わない。`package.json` の無い lock は `bump` も書かない。モノレポではプラグインのディレクトリの lock を見て、リポジトリ直下の lock は見ない
+  - `packages[""]` の無い lock（v1 の形）は最上位だけを見る。最上位の `version` が見つからない lock（1 行に詰めたもの、`version` の無いもの）は `WARN     package-lock.json: no top-level version found (not checked)` を出し、exit は変えない
+  - 版数は awk の中ではなくシェルで、文字列として比べる（awk は `1.10` と `1.1` を数として等しいと読む。macOS の `/usr/bin/awk` と PATH の awk で測った）
+
+  `test-release-bump.sh` は 170 件 → 192 件（`/bin/bash` 3.2 でも通る）。足した 22 件を旧版に当てると 20 件が落ちる。残る 2 件は、追跡していない lock と `package.json` の無い lock に何も言わないことの判定で、旧版も lock を見ないので通る（どちらも、同じファイルを追跡させると `MISSING` になる場面と組にしてある）
 - `dev-cycle`: `gate-round.sh push` は、必ず HEAD を送る（issue #103）。以前は `git push -u <remote> <ブランチ>` でローカルのその名前のブランチを送り、`HEAD=` にはいまの HEAD を出していた。2 つが同じコミットかは確かめていなかった。
   - detached の worktree（PR のブランチが別の worktree にあるときの作業の形）で `push <ブランチ>` とすると、HEAD の新しいコミットを送らないまま、exit 0 で `HEAD=`・`T=` を出していた。いまは `HEAD:refs/heads/<ブランチ>` で HEAD を送る（`-u` は付けない）。ローカルの同じ名前のブランチは動かさず、別の sha ならその旨を 1 行出す
   - detached で、リモートに無い名前は断る（`git ls-remote` で、ref の全体が一致する行を探す）。断らないと、名前の打ち間違いでリモートに新しいブランチができ、`T=` も出る。`--allow-closed-pr` を付けても断る。新しいブランチの最初の push は、そのブランチを checkout した worktree で行う

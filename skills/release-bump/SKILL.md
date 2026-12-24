@@ -174,12 +174,18 @@ release ブランチの worktree（または release ブランチ上）で `chec
 | 行 | 意味 | 次の手 |
 |---|---|---|
 | `MISSING carriers / Stable tag / package.json` | 版数の不一致 | `detect` で所在を見て直す |
+| `MISSING package-lock.json version is not x.y.z (line n)` | lock ファイルの版数が古い。見るのは `bump` が書く 2 か所（最上位の `version` と `packages[""]` の `version`）で、古い行の番号を出す。合っていれば `OK package-lock.json: lines 3 8 hold x.y.z` | その行を新しい版数に直す（`npm install --package-lock-only` でも直る）。手で版数を直したときや、`sync` のコンフリクトを main 側で解いたときに残りやすい |
+| `WARN package-lock.json: no top-level version found (not checked)` | lock ファイルに最上位の `version` が見つからず、比べていない（1 行に詰めた lock、`version` の無い lock） | lock ファイルを目で確かめる。exit は変わらない |
 | `MISSING heading` | changelog の見出しが無い | `bump` をやり直すか見出しを手で足す |
 | `MISSING code PRs without a changelog reference` | 載っていない PR | 読んで、本当に無ければ `add`、番号無しで載っていれば `--skip` |
 | `BEHIND n` | main が先に進んでいる | `sync` |
 | `WARN translation calls` | 前タグ以降に翻訳呼び出しが増えたのに、HEAD の `.pot` が変わっていない、または作り直した後に翻訳呼び出しを変えたコミットがある（sha を列挙） | POT 再生成（別コミット）。作り直し済みで全コミットがその前なら `OK` になる。判定は HEAD（release ブランチ）で行うので、main にまだ無い再生成コミットも数える |
 | `WARN heading` | 見出しが `= x.y.z - YYYY-MM-DD =` でも `= x.y.z =` でもない | デプロイ workflow の抽出に合わせて直す |
 | `WARN readme.txt <section>: n words, near / past the WordPress.org limit` | セクションの語数が上限の 90% を超えた（near）、または上限を超えた（past）。上限を超えると wordpress.org がそのセクションを途中で切って表示し、コミッターだけに見える取り込み警告を出す | changelog なら古いバージョンのブロックを readme から外し、移した先（プラグインのサイトの変更履歴ページ、`changelog.txt` など）を `= Earlier versions =` からリンクする。外す前に、移した先にそのブロックがあることを確かめる。readme の変更は配布物の変更なので PR で行う。ほかのセクションは文を短くする |
+
+lock ファイルは CARRIER ではない（`detect` の一覧にも、`OK carriers` の行数にも入らない）ので、上の行で別に確かめる。対象は、
+git が追跡していて、隣に `package.json` がある `package-lock.json` だけ（`.gitignore` で外した lock はコミットにもタグにも
+入らないので、古くても何も言わない）。モノレポではプラグインのディレクトリの lock を見て、リポジトリ直下の lock は見ない。
 
 `DONE` で exit 0 なら「マージできる状態」。マージは人間が行う（`gh pr merge` を代行しない）。
 
