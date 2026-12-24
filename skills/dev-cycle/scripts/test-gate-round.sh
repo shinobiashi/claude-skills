@@ -94,6 +94,8 @@ if [ "$1 $2" = "pr view" ]; then
   exit 0
 fi
 if [ "$1 $2" = "pr list" ]; then
+  # Which branch was asked about: its own log, as for `pr view`.
+  echo "gh $*" >> "$FAKE_LOG.prlist"
   # FAKE_PR_LIST holds what the --jq filter would print: "<number> <state>" lines.
   [ -z "${FAKE_FAIL_PR_LIST:-}" ] || { echo "HTTP 401: Bad credentials" >&2; exit 1; }
   [ -z "${FAKE_PR_LIST:-}" ] || printf '%b\n' "$FAKE_PR_LIST"
@@ -122,7 +124,7 @@ printf 'reply two\n' > "$W/r2.md"
 printf 'summary\n' > "$W/sum.md"
 : > "$W/empty.md"
 
-run() { : > "$LOG"; rm -f "$LOG.sleep" "$LOG.prview" "$LOG.body" "$LOG.view" "$LOG.pwd" "$LOG.ghrepo"; OUT="$("$SCRIPT" "$@" 2>&1)"; RC=$?; }
+run() { : > "$LOG"; rm -f "$LOG.sleep" "$LOG.prview" "$LOG.prlist" "$LOG.body" "$LOG.view" "$LOG.pwd" "$LOG.ghrepo"; OUT="$("$SCRIPT" "$@" 2>&1)"; RC=$?; }
 sleeps() { cat "$LOG.sleep" 2>/dev/null; }
 calls() { cat "$LOG" 2>/dev/null; }
 
@@ -193,8 +195,11 @@ remote_is()    { local got; got="$(remote_sha "$1" "${3:-origin}")" || return 1;
 local_is()     { [ "$(git rev-parse --verify --quiet "refs/heads/$1")" = "$2" ]; }
 no_local()     { local refs; refs="$(git for-each-ref --format='%(refname)' refs/heads)" || return 1; [ -n "$refs" ] && ! LC_ALL=C grep -qxF -- "refs/heads/$1" <<<"$refs"; }
 upstream_is()  { [ "$(git rev-parse --abbrev-ref "$1@{u}" 2>/dev/null)" = "$2" ]; }
-not_upstream() { ! upstream_is "$@"; }
+not_upstream() { git rev-parse --verify --quiet "refs/heads/$1" >/dev/null || return 1; ! upstream_is "$@"; }
 no_result()    { hasnt '^HEAD=' && hasnt '^T='; }
+# Which branch gh was asked about (the bytes of the name, as they were sent).
+asked_pr_for()     { LC_ALL=C grep -qF -- "gh pr list --head $1 --state" "$LOG.prlist" 2>/dev/null; }
+not_asked_pr_for() { [ -s "$LOG.prlist" ] && ! asked_pr_for "$1"; }
 
 run push --dry-run
 expect "on the branch itself, the push names full refs and keeps -u" has_line "+ git push -u origin refs/heads/feat/x:refs/heads/feat/x"
@@ -232,6 +237,12 @@ expect "on another branch, a name with no local branch is refused" rc_not 0
 expect "... by this script, before git is asked to push" has "gate-round: you are on feat/y, and there is no local branch feat/none"
 expect "... and neither HEAD= nor T= is printed (no local branch)" no_result
 
+# A name that other branches only start with is not a branch: for-each-ref
+# answers refs/heads/feat with every branch under it.
+run push feat
+expect "on another branch, a name that other branches only start with is refused" rc_not 0
+expect "... as a name with no local branch (the start of others)" has "gate-round: you are on feat/y, and there is no local branch feat to push"
+
 git checkout -q feat/x
 git checkout -q -b feat/same
 git branch -q --unset-upstream feat/x
@@ -244,7 +255,7 @@ expect "... and not on the branch HEAD is on" not_upstream feat/same origin/feat
 
 # A case variant is another branch to git and to the remote, even where the
 # file system finds the loose ref of feat/x for Feat/X (macOS): it is the same
-# commit as HEAD there, and the push made a branch Feat/X on the remote. The
+# commit as HEAD there, and a push that names Feat/X makes that branch. The
 # remote of this scene is an empty one: origin is on the same file system, has
 # feat/x, and turns Feat/X down for that, which a hosted remote does not.
 git init -q --bare "$W/other.git"
@@ -256,7 +267,8 @@ expect "... and neither HEAD= nor T= is printed (case variant)" no_result
 expect "... and the remote gets no branch of that spelling" remote_is Feat/X "" other
 
 # The same with HEAD itself on the other spelling, which git allows where the
-# file system ignores case: a push with no name took the name from HEAD.
+# file system ignores case and the ref is a loose file: a push with no name
+# takes the name from HEAD.
 if git checkout -q Feat/X 2>/dev/null && [ "$(git branch --show-current)" = "Feat/X" ]; then
 	run push --remote other
 	expect "HEAD on a case variant of a branch: the push is refused" rc_not 0
@@ -267,10 +279,34 @@ if git checkout -q Feat/X 2>/dev/null && [ "$(git branch --show-current)" = "Fea
 	expect "... --dry-run refuses it too (HEAD on a case variant)" rc_not 0
 	expect "... and does not say what it would push (HEAD on a case variant)" hasnt "not pushed: dry run"
 else
-	echo "  skip - HEAD on a case variant of a branch (this file system tells Feat/X from feat/x)"
+	echo "  skip - HEAD on a case variant of a branch (git does not take Feat/X for feat/x here: the file system tells them apart, or the refs are not loose files)"
 fi
 git checkout -q -f feat/same
 git remote remove other
+
+# A name typed in decomposed form (pasted from a file name, say) is the branch
+# git stores in composed form where core.precomposeunicode is set (macOS), and
+# `git push` takes it. A comparison of the typed bytes with the ref refuses
+# it. gh is asked about the name as git stores it.
+NFC=$'feat/\xc3\xa9'
+NFD=$'feat/e\xcc\x81'
+if [ "$(git config --get core.precomposeunicode)" = "true" ]; then
+	git checkout -q -b "$NFC"
+	echo u > u.txt && git add u.txt && git commit -q -m "feat: u"
+	U_SHA="$(git rev-parse HEAD)"
+	run push "$NFD"
+	expect "a name typed in decomposed form is the branch stored composed: the push goes ahead" rc_is 0
+	expect "... to the branch as git stores it" remote_is "$NFC" "$U_SHA"
+	expect "... with the upstream on that branch" upstream_is "$NFC" "origin/$NFC"
+	expect "... gh is asked about the name as git stores it" asked_pr_for "$NFC"
+	expect "... and not about the typed bytes" not_asked_pr_for "$NFD"
+	git checkout -q -b feat/u2
+	run push "$NFD"
+	expect "... and from another branch at the same commit" rc_is 0
+	git checkout -q -f feat/same
+else
+	echo "  skip - a branch name typed in decomposed form (core.precomposeunicode is not set here: the two forms are two branches)"
+fi
 
 # An unborn branch has no commit: the old version pushed the named branch and
 # printed an empty HEAD= with T=.
@@ -359,6 +395,13 @@ FAKE_PR_LIST="5 MERGED" run push feat/typo --allow-closed-pr
 expect "detached, --allow-closed-pr does not let a name the remote lacks through" rc_not 0
 expect "... with the same refusal (--allow-closed-pr)" has "gate-round: refusing to push a detached HEAD to feat/typo: origin has no branch of that name"
 expect "... and the branch is still not created" remote_is feat/typo ""
+
+# The name typed in decomposed form again (not counted as a skip a second time).
+if [ "$(git config --get core.precomposeunicode)" = "true" ]; then
+	run push "$NFD" --dry-run
+	expect "detached: a name typed in decomposed form is looked for on the remote as git stores it" rc_is 0
+	expect "... and HEAD would go to that branch" has_line "+ git push origin HEAD:refs/heads/$NFC"
+fi
 
 run push feat/x --remote nosuch
 expect "detached, a remote that cannot be asked: refused" rc_not 0

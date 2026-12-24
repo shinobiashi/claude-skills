@@ -48,8 +48,9 @@
 #      out as HEAD:refs/heads/<branch>, to a branch the remote already has
 #      (a mistyped name would create one). On another branch, the push is
 #      refused unless <branch> is the same commit as HEAD. A local branch is
-#      found by its exact name: where the file system ignores case, git takes
-#      Feat/X for feat/x, and a remote that tells them apart got a new branch.
+#      looked up in the list of refs, not on disk: where the file system
+#      ignores case, git takes Feat/X for feat/x there, and a remote that
+#      tells the two apart would get a new branch from a push that names it.
 #   8. <branch> is a name, never a refspec. The checks of rules 4 and 5 read
 #      it as typed, so `push HEAD:main` reached main and `push +feat/x` was a
 #      force push, both with exit 0. A name with `:`, or one that starts
@@ -205,19 +206,29 @@ remote_has_branch() {
 	return 1
 }
 
-# The commit of the local branch of exactly this name, or nothing. Not `git
-# rev-parse refs/heads/<name>`: with loose refs on a file system that ignores
-# case (macOS), that finds feat/x for Feat/X, the commit is the one HEAD is,
-# and the push makes a branch Feat/X on a remote that tells the two apart.
-# for-each-ref lists the names as they are.
-local_branch_sha() {
-	local name="$1" sha ref
+# The local branch git finds for <name>, as "<sha> <ref>", or nothing. git
+# does the matching, on the names in its list of refs:
+#   - Not `git rev-parse refs/heads/<name>`, which asks the file system. With
+#     loose refs on one that ignores case (macOS) it finds feat/x for Feat/X,
+#     the commit is the one HEAD is, and a push that names refs/heads/Feat/X
+#     would make that branch on a remote that tells the two apart.
+#   - Not a comparison of the typed bytes with the ref either. Where
+#     core.precomposeunicode is set (macOS), a name typed in decomposed form
+#     is the branch git stores in composed form, and the push used to take
+#     it. The ref printed here is the spelling to go on with.
+# for-each-ref answers refs/heads/feat with every branch under feat/ as
+# well: the branch itself is the ref with as many components as the name
+# (when there is no answer, the one empty line read below has none).
+local_branch() {
+	local want="refs/heads/$1" sha ref a b
+	a="${want//[^\/]/}"
 	while read -r sha ref; do
-		if [ "$ref" = "refs/heads/$name" ]; then
-			echo "$sha"
+		b="${ref//[^\/]/}"
+		if [ "${#a}" -eq "${#b}" ]; then
+			echo "$sha $ref"
 			return 0
 		fi
-	done <<<"$(git for-each-ref --format='%(objectname) %(refname)' "refs/heads/$name")"
+	done <<<"$(git for-each-ref --format='%(objectname) %(refname)' "$want")"
 	return 0
 }
 
@@ -238,6 +249,16 @@ cmd_push() {
 	[ -n "$branch" ] || die "detached HEAD: pass a branch name (HEAD is pushed to that branch on the remote)"
 	check_branch_name "$branch"
 
+	# From here on <branch> is spelled as git spells it, if there is a local
+	# branch of that name (see local_branch): the checks below, gh and the
+	# push all read it.
+	local found local_sha=""
+	found="$(local_branch "$branch")"
+	if [ -n "$found" ]; then
+		local_sha="${found%% *}"
+		branch="${found#* refs/heads/}"
+	fi
+
 	local dflt
 	dflt="$(default_branch)"
 	if [ "$branch" = "main" ] || [ "$branch" = "master" ] || { [ -n "$dflt" ] && [ "$branch" = "$dflt" ]; }; then
@@ -248,12 +269,11 @@ cmd_push() {
 	# Detached, HEAD is named as the source (and -u is left out: there is no
 	# branch here to track with). On another branch, <branch> has to be the
 	# commit HEAD is, or HEAD= below would name a commit that was not pushed.
-	# Not detached, a local branch has to have exactly the name that is pushed,
-	# the branch HEAD is on as well: after `git switch Feat/X`, HEAD names
-	# Feat/X while the branch is feat/x (see local_branch_sha).
-	local head_sha local_sha="" src="refs/heads/$branch" detached=0
+	# Not detached, git has to list a local branch under the name that is
+	# pushed, for the branch HEAD is on as well: after `git switch Feat/X`,
+	# HEAD names Feat/X while the branch is feat/x (see local_branch).
+	local head_sha src="refs/heads/$branch" detached=0
 	head_sha="$(git rev-parse --verify --quiet HEAD)" || die "HEAD has no commit to push"
-	local_sha="$(local_branch_sha "$branch")"
 	if [ -z "$cur" ]; then
 		detached=1
 		src="HEAD"
