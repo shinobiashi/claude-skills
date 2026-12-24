@@ -175,7 +175,7 @@ release ブランチの worktree（または release ブランチ上）で `chec
 |---|---|---|
 | `MISSING carriers / Stable tag / package.json` | 版数の不一致 | `detect` で所在を見て直す |
 | `MISSING package-lock.json version is not x.y.z (line n)` | lock ファイルの版数が古い。見るのは `bump` が書く 2 か所（最上位の `version` と `packages[""]` の `version`）で、古い行の番号を出す。合っていれば `OK package-lock.json: lines 3 8 hold x.y.z` | その行を新しい版数に直す（`npm install --package-lock-only --ignore-scripts` でも直る）。手で版数を直したときや、`sync` のコンフリクトを main 側で解いたときに残りやすい |
-| `WARN package-lock.json: no top-level version found (not checked)` | lock ファイルに最上位の `version` が見つからず、比べていない（1 行に詰めた lock、`version` の無い lock） | lock ファイルを目で確かめる。exit は変わらない |
+| `WARN package-lock.json: no top-level version found (not checked)` | lock ファイルに最上位の `version` が見つからず、比べていない（1 行に詰めた lock、`version` の無い lock、字下げの無い lock） | lock ファイルを目で確かめる。exit は変わらない |
 | `MISSING heading` | changelog の見出しが無い | `bump` をやり直すか見出しを手で足す |
 | `MISSING code PRs without a changelog reference` | 載っていない PR | 読んで、本当に無ければ `add`、番号無しで載っていれば `--skip` |
 | `BEHIND n` | main が先に進んでいる | `sync` |

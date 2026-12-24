@@ -986,13 +986,15 @@ git checkout -q -- readme.txt
 run8 check
 [ "$RC" -eq 0 ] && has '^OK +heading: = 1\.1\.0 - 2026-02-01 =$' && has '^OK +every code PR'; check "bytes: check finds the heading and every code PR" $?
 has '^OK +readme sections within the WordPress\.org word limits: .*changelog [0-9]+/5000'; check "bytes: check counts the readme sections" $?
-# issue #87: the lock file is read under the UTF-8 locale too, with the byte on
-# the line before each version. Staged for this scene only, then taken away.
+# issue #87: the lock file is read under the UTF-8 locale too. The byte sits
+# inside the stale version, where the regex that takes the value has to cross
+# it (on a line no regex reads, awk does not stop, with or without LC_ALL=C).
+# Staged for this scene only, then taken away.
 printf '{\n  "name": "bytes",\n  "version": "1.1.0"\n}\n' > package.json
-printf '{\n  "name": "caf%s",\n  "version": "1.1.0",\n  "packages": {\n    "": {\n      "name": "caf%s",\n      "version": "1.0.0"\n    }\n  }\n}\n' "$B" "$B" > package-lock.json
+printf '{\n  "name": "bytes",\n  "version": "1.1.0",\n  "packages": {\n    "": {\n      "name": "bytes",\n      "version": "1.0.0-caf%s"\n    }\n  }\n}\n' "$B" > package-lock.json
 git add package.json package-lock.json
 run8 check
-expect "bytes: check reads a lock file that holds the byte" lock_says 1 'MISSING  package-lock.json version is not 1.1.0 (line 7)'
+expect "bytes: check reads a lock file whose stale version holds the byte" lock_says 1 'MISSING  package-lock.json version is not 1.1.0 (line 7)'
 git rm -q -f package.json package-lock.json
 
 git checkout -q main
