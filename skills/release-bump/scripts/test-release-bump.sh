@@ -327,6 +327,13 @@ nonpm_bump '{\n  "name": "my-plugin",\n  "version": "1.2.3",\n  "lockfileVersion
 expect "without npm a packages[\"\"] at another version is left alone and not reported" \
 	lock_lines '3' '3:  "version": "1.3.0",' '8:      "version": "9.9.9"'
 git checkout -q -- . && git reset -q --hard HEAD~1
+# CRLF line endings (a Windows checkout): the lines that open "packages" and ""
+# end in a carriage return, and the rewritten lines keep theirs
+CR="$(printf '\r')"
+nonpm_bump '{\r\n  "name": "my-plugin",\r\n  "version": "1.2.3",\r\n  "lockfileVersion": 3,\r\n  "packages": {\r\n    "": {\r\n      "name": "my-plugin",\r\n      "version": "1.2.3"\r\n    },\r\n    "node_modules/dep": {\r\n      "version": "1.2.3"\r\n    }\r\n  }\r\n}\r\n'
+expect "without npm a CRLF lock file: root and packages[\"\"] bumped, dependency untouched, line endings kept" \
+	lock_lines '3 8' "3:  \"version\": \"1.3.0\",$CR" "8:      \"version\": \"1.3.0\"$CR" "11:      \"version\": \"1.2.3\"$CR"
+git checkout -q -- . && git reset -q --hard HEAD~1
 
 # ---- add-entries ---------------------------------------------------------
 echo "== add-entries"
@@ -473,6 +480,12 @@ lock_check "$LOCKT" 1.3.0 1.3.0
 expect "check: a tab-indented lock file at the version is OK" lock_says 0 'OK       package-lock.json: lines 3 6 hold 1.3.0'
 lock_check "$LOCKT" 1.3.0 1.2.3
 expect "check: a tab-indented lock file whose packages[\"\"] version is stale is caught" lock_says 1 'MISSING  package-lock.json version is not 1.3.0 (line 6)'
+# CRLF line endings: the lines that open "packages" and "" end in a carriage return
+LOCKCR='{\r\n  "name": "my-plugin",\r\n  "version": "%s",\r\n  "lockfileVersion": 3,\r\n  "packages": {\r\n    "": {\r\n      "name": "my-plugin",\r\n      "version": "%s"\r\n    },\r\n    "node_modules/dep": {\r\n      "version": "1.2.3"\r\n    }\r\n  }\r\n}\r\n'
+lock_check "$LOCKCR" 1.3.0 1.3.0
+expect "check: a CRLF lock file at the version is OK with both lines" lock_says 0 'OK       package-lock.json: lines 3 8 hold 1.3.0'
+lock_check "$LOCKCR" 1.3.0 1.2.3
+expect "check: a CRLF lock file whose packages[\"\"] version is stale is caught" lock_says 1 'MISSING  package-lock.json version is not 1.3.0 (line 8)'
 # the lines are chosen by where they sit: a v1 lock file has no packages[""] and
 # keeps its dependencies three steps in; a dependency may come before packages[""]
 LOCKV1='{\n  "name": "my-plugin",\n  "version": "%s",\n  "lockfileVersion": 1,\n  "requires": true,\n  "dependencies": {\n    "dep": {\n      "version": "1.2.3",\n      "resolved": "https://registry.npmjs.org/dep/-/dep-1.2.3.tgz"\n    }\n  }\n}\n'
@@ -480,11 +493,20 @@ lock_check "$LOCKV1" 1.3.0
 expect "check: a v1 lock file at the version is OK with its one line, a dependency three steps in is not read" lock_says 0 'OK       package-lock.json: line 3 holds 1.3.0'
 lock_check "$LOCKV1" 1.2.3
 expect "check: a v1 lock file whose root version is stale is caught" lock_says 1 'MISSING  package-lock.json version is not 1.3.0 (line 3)'
+# lockfileVersion 2 keeps both: packages, then the v1 tree as top-level dependencies
+LOCKV2='{\n  "name": "my-plugin",\n  "version": "%s",\n  "lockfileVersion": 2,\n  "requires": true,\n  "packages": {\n    "": {\n      "name": "my-plugin",\n      "version": "%s"\n    },\n    "node_modules/dep": {\n      "version": "1.2.3"\n    }\n  },\n  "dependencies": {\n    "dep": {\n      "version": "1.2.3"\n    }\n  }\n}\n'
+lock_check "$LOCKV2" 1.3.0 1.3.0
+expect "check: a v2 lock file at the version is OK, neither copy of the dependency is read" lock_says 0 'OK       package-lock.json: lines 3 9 hold 1.3.0'
+lock_check "$LOCKV2" 1.3.0 1.2.3
+expect "check: a v2 lock file whose packages[\"\"] version is stale is caught" lock_says 1 'MISSING  package-lock.json version is not 1.3.0 (line 9)'
 LOCKDEP='{\n  "name": "my-plugin",\n  "version": "%s",\n  "lockfileVersion": 3,\n  "packages": {\n    "node_modules/dep": {\n      "version": "1.2.3"\n    },\n    "": {\n      "name": "my-plugin",\n      "version": "%s"\n    }\n  }\n}\n'
 lock_check "$LOCKDEP" 1.3.0 1.3.0
 expect "check: a dependency before packages[\"\"] is not read" lock_says 0 'OK       package-lock.json: lines 3 11 hold 1.3.0'
 lock_check "$LOCKDEP" 1.3.0 1.2.3
 expect "check: packages[\"\"] after a dependency is caught when stale" lock_says 1 'MISSING  package-lock.json version is not 1.3.0 (line 11)'
+# the root "version" is there but its value is no string: not the version
+lock_check '{\n  "name": "my-plugin",\n  "version": 3,\n  "lockfileVersion": 3\n}\n'
+expect "check: a root version that is not a string is caught" lock_says 1 'MISSING  package-lock.json version is not 1.3.0 (line 3)'
 # nothing to compare: a warning, not a failure (the exit code stays 0)
 lock_check '{\n  "name": "my-plugin",\n  "lockfileVersion": 3,\n  "packages": {\n    "": {\n      "name": "my-plugin",\n      "version": "%s"\n    }\n  }\n}\n' 1.2.3
 expect "check: a lock file without a root version is a warning, its packages[\"\"] is not judged" lock_says 0 'WARN     package-lock.json: no top-level version found (not checked)'
@@ -509,6 +531,11 @@ run check
 expect "check: a stale lock file without a package.json is left alone" lock_unread
 mv "$W/package.json.kept" package.json
 git reset -q -- package-lock.json && git checkout -q -- package-lock.json
+# tracked, but gone from the work tree: there is nothing to read, and no line
+rm package-lock.json
+run check
+expect "check: a tracked lock file missing from the work tree gets no line" lock_unread
+git checkout -q -- package-lock.json
 
 # ---- tag -----------------------------------------------------------------
 echo "== tag"
@@ -959,6 +986,14 @@ git checkout -q -- readme.txt
 run8 check
 [ "$RC" -eq 0 ] && has '^OK +heading: = 1\.1\.0 - 2026-02-01 =$' && has '^OK +every code PR'; check "bytes: check finds the heading and every code PR" $?
 has '^OK +readme sections within the WordPress\.org word limits: .*changelog [0-9]+/5000'; check "bytes: check counts the readme sections" $?
+# issue #87: the lock file is read under the UTF-8 locale too, with the byte on
+# the line before each version. Staged for this scene only, then taken away.
+printf '{\n  "name": "bytes",\n  "version": "1.1.0"\n}\n' > package.json
+printf '{\n  "name": "caf%s",\n  "version": "1.1.0",\n  "packages": {\n    "": {\n      "name": "caf%s",\n      "version": "1.0.0"\n    }\n  }\n}\n' "$B" "$B" > package-lock.json
+git add package.json package-lock.json
+run8 check
+expect "bytes: check reads a lock file that holds the byte" lock_says 1 'MISSING  package-lock.json version is not 1.1.0 (line 7)'
+git rm -q -f package.json package-lock.json
 
 git checkout -q main
 git merge -q --no-ff -m "Merge pull request #15 from x/release/1.1.0" release/1.1.0

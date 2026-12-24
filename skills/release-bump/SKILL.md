@@ -111,7 +111,7 @@ R=<Base directory for this skill>/scripts/release-bump.sh
 - `check` は readme.txt の各セクションの語数を、WordPress.org の readme パーサー（`plugin-directory/readme/class-parser.php`）と同じ数え方で数える。
   上限は changelog と FAQ が 5,000 語、それ以外のセクションが 2,500 語（Upgrade Notice は無制限。知らない見出しのセクションは Description に足される）。
   上限の 90%（changelog なら 4,500 語）を超えると WARN を出す。WARN なので `check` の exit は変わらない
-- bash 3.2 / BSD awk で動く（Ubuntu の bash 5・mawk でも確認）。`bash scripts/test-release-bump.sh` でシナリオテスト（170 件）
+- bash 3.2 / BSD awk で動く（Ubuntu の bash 5・mawk でも確認）。`bash scripts/test-release-bump.sh` でシナリオテスト（202 件）
 
 ## モード
 
@@ -174,7 +174,7 @@ release ブランチの worktree（または release ブランチ上）で `chec
 | 行 | 意味 | 次の手 |
 |---|---|---|
 | `MISSING carriers / Stable tag / package.json` | 版数の不一致 | `detect` で所在を見て直す |
-| `MISSING package-lock.json version is not x.y.z (line n)` | lock ファイルの版数が古い。見るのは `bump` が書く 2 か所（最上位の `version` と `packages[""]` の `version`）で、古い行の番号を出す。合っていれば `OK package-lock.json: lines 3 8 hold x.y.z` | その行を新しい版数に直す（`npm install --package-lock-only` でも直る）。手で版数を直したときや、`sync` のコンフリクトを main 側で解いたときに残りやすい |
+| `MISSING package-lock.json version is not x.y.z (line n)` | lock ファイルの版数が古い。見るのは `bump` が書く 2 か所（最上位の `version` と `packages[""]` の `version`）で、古い行の番号を出す。合っていれば `OK package-lock.json: lines 3 8 hold x.y.z` | その行を新しい版数に直す（`npm install --package-lock-only --ignore-scripts` でも直る）。手で版数を直したときや、`sync` のコンフリクトを main 側で解いたときに残りやすい |
 | `WARN package-lock.json: no top-level version found (not checked)` | lock ファイルに最上位の `version` が見つからず、比べていない（1 行に詰めた lock、`version` の無い lock） | lock ファイルを目で確かめる。exit は変わらない |
 | `MISSING heading` | changelog の見出しが無い | `bump` をやり直すか見出しを手で足す |
 | `MISSING code PRs without a changelog reference` | 載っていない PR | 読んで、本当に無ければ `add`、番号無しで載っていれば `--skip` |
@@ -186,6 +186,8 @@ release ブランチの worktree（または release ブランチ上）で `chec
 lock ファイルは CARRIER ではない（`detect` の一覧にも、`OK carriers` の行数にも入らない）ので、上の行で別に確かめる。対象は、
 git が追跡していて、隣に `package.json` がある `package-lock.json` だけ（`.gitignore` で外した lock はコミットにもタグにも
 入らないので、古くても何も言わない）。モノレポではプラグインのディレクトリの lock を見て、リポジトリ直下の lock は見ない。
+npm workspaces のように、プラグインの版数がリポジトリ直下の lock の `packages["plugins/<slug>"]` にある構成は確かめない
+（npm が無いときの `bump` もその行を書かない）。改行が CRLF の lock も読む。
 
 `DONE` で exit 0 なら「マージできる状態」。マージは人間が行う（`gh pr merge` を代行しない）。
 

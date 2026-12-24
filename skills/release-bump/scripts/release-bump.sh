@@ -328,12 +328,16 @@ json_indent_unit() { # $1 = file
 # read from the lock file itself (two spaces, four spaces or a tab). Found by
 # where they sit, not as the first two matches: a v1 lock file has no packages
 # and keeps its dependencies three steps in, and a dependency may come before
-# packages[""]. at(k, s): the line is s at exactly k steps.
+# packages[""]. at(k, s): the line is s at exactly k steps. A line that opens
+# an object may end in a carriage return (a lock file with CRLF line endings).
 # Prints <line> TAB <steps> TAB <version> for each one that is there (the
 # version is empty when the value is not a string); nothing for a file without
-# an indented line. `bump` rewrites these lines and `check` reads them, so the
-# two agree on where the version is. The callers compare the version as a
-# string, in the shell: awk would compare 1.10 and 1.1 as numbers.
+# an indented line. `bump` without npm rewrites these lines and `check` reads
+# them, so the two agree on where the version is. (Neither looks at a
+# workspace's entry in the root lock file, packages["<dir>"], which npm does
+# rewrite.) The callers compare the version in the shell, as a string: in awk
+# two values that both look like numbers, a -v variable and a field, compare
+# as numbers, and 1.10 equals 1.1.
 lock_version_lines() { # $1 = lock file
 	LC_ALL=C awk -v u="$(json_indent_unit "$1")" '
 		function at(k, s,   p, i) { p = ""; for (i = 0; i < k; i++) p = p u; return index($0, p s) == 1 }
@@ -343,8 +347,8 @@ lock_version_lines() { # $1 = lock file
 			return v
 		}
 		BEGIN { if (u == "") exit }
-		at(1, "\"") || at(1, "}") { pk = at(1, "\"packages\":") && $0 ~ /[{][ \t]*$/; root = 0 }
-		pk && (at(2, "\"") || at(2, "}")) { root = at(2, "\"\":") && $0 ~ /[{][ \t]*$/ }
+		at(1, "\"") || at(1, "}") { pk = at(1, "\"packages\":") && $0 ~ /[{][ \t\r]*$/; root = 0 }
+		pk && (at(2, "\"") || at(2, "}")) { root = at(2, "\"\":") && $0 ~ /[{][ \t\r]*$/ }
 		at(1, "\"version\":") { print NR "\t1\t" version() }
 		root && at(3, "\"version\":") { print NR "\t3\t" version() }' "$1"
 }
@@ -716,7 +720,7 @@ bump_package_json() { # $1 = old, $2 = new
 	local n="" spots line val
 	spots="$(lock_version_lines "$lock")"
 	while IFS="$(printf '\t')" read -r line _ val; do
-		if [ -n "$line" ] && [ "$val" = "$1" ]; then n="$n${n:+ }$line"; fi
+		if [ "$val" = "$1" ]; then n="$n${n:+ }$line"; fi
 	done <<<"$spots"
 	for line in $n; do rewrite_line "$lock" "$line" "$1" "$2"; done
 	echo "$lock: rewritten without npm (lines ${n:-none})"
@@ -868,8 +872,8 @@ cmd_check() {
 	if [ -f "${PDIR}package.json" ] && [ -f "$lock" ] && git ls-files --error-unmatch -- "$lock" >/dev/null 2>&1; then
 		spots="$(lock_version_lines "$lock")"
 		top="" good="" stale=""
+		# (an empty result reads as one empty line: no root version, so the warning)
 		while IFS="$(printf '\t')" read -r line steps val; do
-			[ -n "$line" ] || continue
 			[ "$steps" != 1 ] || top=1
 			if [ "$val" = "$version" ]; then good="$good${good:+ }$line"; else stale="$stale${stale:+ }$line"; fi
 		done <<<"$spots"
