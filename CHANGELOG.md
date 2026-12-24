@@ -568,7 +568,7 @@
   - `packages[""]` の無い lock（v1 の形）は最上位だけを見る。最上位の `version` が見つからない lock（1 行に詰めたもの、`version` の無いもの）は `WARN     package-lock.json: no top-level version found (not checked)` を出し、exit は変えない
   - 版数は awk の中ではなくシェルで、文字列として比べる（awk は `1.10` と `1.1` を数として等しいと読む。macOS の `/usr/bin/awk` と PATH の awk で測った）
 
-  `test-release-bump.sh` は 170 件 → 192 件（`/bin/bash` 3.2 でも通る）。足した 22 件を旧版に当てると 20 件が落ちる。残る 2 件は、追跡していない lock と `package.json` の無い lock に何も言わないことの判定で、旧版も lock を見ないので通る（どちらも、同じファイルを追跡させると `MISSING` になる場面と組にしてある）
+  `test-release-bump.sh` は 170 件 → 194 件（`/bin/bash` 3.2 でも通る）。足した 24 件を旧版に当てると 21 件が落ちる。残る 3 件は旧版でも通る。2 件は、追跡していない lock と `package.json` の無い lock に何も言わないことの判定で、旧版は lock を見ない（どちらも、同じファイルを追跡させると `MISSING` になる場面と組にしてある）。もう 1 件は、`bump` が古い版数の行だけを書き換えて報告することの判定で、探し方を関数に切り出しても振る舞いが変わらないことを見る
 - `dev-cycle`: `gate-round.sh push` は、必ず HEAD を送る（issue #103）。以前は `git push -u <remote> <ブランチ>` でローカルのその名前のブランチを送り、`HEAD=` にはいまの HEAD を出していた。2 つが同じコミットかは確かめていなかった。
   - detached の worktree（PR のブランチが別の worktree にあるときの作業の形）で `push <ブランチ>` とすると、HEAD の新しいコミットを送らないまま、exit 0 で `HEAD=`・`T=` を出していた。いまは `HEAD:refs/heads/<ブランチ>` で HEAD を送る（`-u` は付けない）。ローカルの同じ名前のブランチは動かさず、別の sha ならその旨を 1 行出す
   - detached で、リモートに無い名前は断る（`git ls-remote` で、ref の全体が一致する行を探す）。断らないと、名前の打ち間違いでリモートに新しいブランチができ、`T=` も出る。`--allow-closed-pr` を付けても断る。新しいブランチの最初の push は、そのブランチを checkout した worktree で行う

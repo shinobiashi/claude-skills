@@ -321,6 +321,12 @@ nonpm_bump '{\n    "name": "my-plugin",\n    "version": "1.2.3",\n    "lockfileV
 expect "without npm a four-space v1 lock file: root bumped, a dependency of the same version untouched" \
 	lock_lines '3' '3:    "version": "1.3.0",' '8:            "version": "1.2.3",'
 git checkout -q -- . && git reset -q --hard HEAD~1
+# issue #87 moved the search into lock_version_lines(), which prints both lines
+# whatever they hold: bump still rewrites, and reports, only a line at the old version
+nonpm_bump '{\n  "name": "my-plugin",\n  "version": "1.2.3",\n  "lockfileVersion": 3,\n  "packages": {\n    "": {\n      "name": "my-plugin",\n      "version": "9.9.9"\n    }\n  }\n}\n'
+expect "without npm a packages[\"\"] at another version is left alone and not reported" \
+	lock_lines '3' '3:  "version": "1.3.0",' '8:      "version": "9.9.9"'
+git checkout -q -- . && git reset -q --hard HEAD~1
 
 # ---- add-entries ---------------------------------------------------------
 echo "== add-entries"
@@ -484,6 +490,10 @@ lock_check '{\n  "name": "my-plugin",\n  "lockfileVersion": 3,\n  "packages": {\
 expect "check: a lock file without a root version is a warning, its packages[\"\"] is not judged" lock_says 0 'WARN     package-lock.json: no top-level version found (not checked)'
 lock_check '{"name":"my-plugin","version":"%s","lockfileVersion":3}\n' 1.2.3
 expect "check: a lock file on one line is a warning" lock_says 0 'WARN     package-lock.json: no top-level version found (not checked)'
+# without an indent step the lines cannot be told apart by where they sit: every
+# "version" (the dependency's too) would read as the root's
+lock_check '{\n"name": "my-plugin",\n"version": "%s",\n"packages": {\n"": {\n"version": "%s"\n},\n"node_modules/dep": {\n"version": "1.2.3"\n}\n}\n}\n' 1.3.0 1.3.0
+expect "check: a lock file without indentation is a warning, its lines are not guessed" lock_says 0 'WARN     package-lock.json: no top-level version found (not checked)'
 # a lock file git does not track is in no commit and no tag: left alone, and
 # the same file is caught once it is tracked
 lock_check "$LOCK2" 1.2.3 1.2.3
