@@ -25,8 +25,10 @@ result under a new report path and a capture time 42 seconds later, so the
 path alone does not catch it; independent runs in the same data were at least
 80 seconds apart. Equal values captured 60 seconds or more apart are kept with
 a warning: the displayed values are rounded, so a fast, stable site can repeat
-all twelve. A reuse after the documented 40-second pause would also be that
-far apart, so it only gets the warning too.
+all twelve. capturedAt is the time the analysis started, so with the documented
+60-second pause between runs a new analysis is that far from the previous one
+and is not left out; a reuse after the pause would be that far apart as well,
+and only gets the warning too.
 
 capturedAt is read as "YYYY/M/D H:MM:SS" (the Japanese UI) or "Report from
 Mon D, YYYY, H:MM:SS AM" (the English UI), to the second, and as the same
