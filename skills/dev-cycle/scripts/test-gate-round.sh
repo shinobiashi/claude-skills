@@ -186,10 +186,12 @@ FAKE_PR_LIST="7 OPEN" run push
 echo "== push: what goes out is HEAD (issue #103)"
 # ls-remote matches its pattern against the tail of each ref: keep the line of
 # the branch itself (awk reads to the end, so the pipe is not closed early).
-remote_sha()   { git ls-remote origin "refs/heads/$1" | LC_ALL=C awk -F'\t' -v ref="refs/heads/$1" '$2 == ref { print $1 }'; }
-remote_is()    { [ "$(remote_sha "$1")" = "$2" ]; }
+remote_sha()   { git ls-remote "${2:-origin}" "refs/heads/$1" | LC_ALL=C awk -F'\t' -v ref="refs/heads/$1" '$2 == ref { print $1 }'; }
+# An empty answer only counts when the remote (the repository) could be read:
+# `remote_is feat/typo ""` and no_local must not pass on a failed git.
+remote_is()    { local got; got="$(remote_sha "$1" "${3:-origin}")" || return 1; [ "$got" = "$2" ]; }
 local_is()     { [ "$(git rev-parse --verify --quiet "refs/heads/$1")" = "$2" ]; }
-no_local()     { ! git rev-parse --verify --quiet "refs/heads/$1" >/dev/null; }
+no_local()     { local refs; refs="$(git for-each-ref --format='%(refname)' refs/heads)" || return 1; [ -n "$refs" ] && ! LC_ALL=C grep -qxF -- "refs/heads/$1" <<<"$refs"; }
 upstream_is()  { [ "$(git rev-parse --abbrev-ref "$1@{u}" 2>/dev/null)" = "$2" ]; }
 not_upstream() { ! upstream_is "$@"; }
 no_result()    { hasnt '^HEAD=' && hasnt '^T='; }
@@ -239,6 +241,45 @@ expect "... the remote branch is HEAD" remote_is feat/x "$X2_SHA"
 expect "... HEAD= is that commit" has_line "HEAD=${X2_SHA:0:7}"
 expect "... the upstream is set on the branch that was named" upstream_is feat/x origin/feat/x
 expect "... and not on the branch HEAD is on" not_upstream feat/same origin/feat/x
+
+# A case variant is another branch to git and to the remote, even where the
+# file system finds the loose ref of feat/x for Feat/X (macOS): it is the same
+# commit as HEAD there, and the push made a branch Feat/X on the remote. The
+# remote of this scene is an empty one: origin is on the same file system, has
+# feat/x, and turns Feat/X down for that, which a hosted remote does not.
+git init -q --bare "$W/other.git"
+git remote add other "$W/other.git"
+run push Feat/X --remote other
+expect "a case variant of a branch name is not that branch" rc_not 0
+expect "... there is no local branch of that spelling" has "gate-round: you are on feat/same, and there is no local branch Feat/X"
+expect "... and neither HEAD= nor T= is printed (case variant)" no_result
+expect "... and the remote gets no branch of that spelling" remote_is Feat/X "" other
+
+# The same with HEAD itself on the other spelling, which git allows where the
+# file system ignores case: a push with no name took the name from HEAD.
+if git checkout -q Feat/X 2>/dev/null && [ "$(git branch --show-current)" = "Feat/X" ]; then
+	run push --remote other
+	expect "HEAD on a case variant of a branch: the push is refused" rc_not 0
+	expect "... because no local branch is spelled that way" has "gate-round: HEAD is on Feat/X, and no local branch is spelled that way"
+	expect "... and neither HEAD= nor T= is printed (HEAD on a case variant)" no_result
+	expect "... and the remote gets no branch of that spelling (HEAD on a case variant)" remote_is Feat/X "" other
+	run push Feat/X --remote other --dry-run
+	expect "... --dry-run refuses it too (HEAD on a case variant)" rc_not 0
+	expect "... and does not say what it would push (HEAD on a case variant)" hasnt "not pushed: dry run"
+else
+	echo "  skip - HEAD on a case variant of a branch (this file system tells Feat/X from feat/x)"
+fi
+git checkout -q -f feat/same
+git remote remove other
+
+# An unborn branch has no commit: the old version pushed the named branch and
+# printed an empty HEAD= with T=.
+git checkout -q --orphan feat/unborn
+run push feat/x
+expect "on an unborn branch, the push is refused" rc_not 0
+expect "... because HEAD has no commit" has "gate-round: HEAD has no commit to push"
+expect "... and neither HEAD= nor T= is printed (unborn)" no_result
+git checkout -q -f feat/same
 
 # A detached worktree, as made for a PR branch that is checked out in another
 # worktree. The local feat/x stays where the remote is, so the old version
@@ -290,6 +331,7 @@ git checkout -q --detach "$DET_SHA"
 # The remote has the branch and there is no local one (case 3 of the issue,
 # for a worktree made from origin/<branch> alone).
 git push -q origin "$DET_SHA:refs/heads/feat/remote-only" 2>/dev/null
+expect "fixture: the remote has a branch with no local one" remote_is feat/remote-only "$DET_SHA"
 echo e > e.txt && git add e.txt && git commit -q -m "fix: e"
 E_SHA="$(git rev-parse HEAD)"
 run push feat/remote-only
@@ -302,6 +344,7 @@ expect "... and there is no note about one" hasnt "stays at"
 # A name the remote does not have: a typo must not create a branch. The
 # remote does have a ref that ends in that name, which ls-remote answers with.
 git push -q origin "$DET_SHA:refs/heads/zz/refs/heads/feat/typo" 2>/dev/null
+expect "fixture: the remote has a ref that ends in the mistyped name" remote_is zz/refs/heads/feat/typo "$DET_SHA"
 run push feat/typo
 expect "detached, a name the remote does not have: refused" rc_not 0
 expect "... and says the remote has no such branch" has "gate-round: refusing to push a detached HEAD to feat/typo: origin has no branch of that name"
@@ -311,6 +354,11 @@ expect "... and neither HEAD= nor T= is printed (not on the remote)" no_result
 run push feat/typo --dry-run
 expect "... --dry-run refuses it too" rc_not 0
 expect "... and does not say what it would push (not on the remote)" hasnt "not pushed: dry run"
+
+FAKE_PR_LIST="5 MERGED" run push feat/typo --allow-closed-pr
+expect "detached, --allow-closed-pr does not let a name the remote lacks through" rc_not 0
+expect "... with the same refusal (--allow-closed-pr)" has "gate-round: refusing to push a detached HEAD to feat/typo: origin has no branch of that name"
+expect "... and the branch is still not created" remote_is feat/typo ""
 
 run push feat/x --remote nosuch
 expect "detached, a remote that cannot be asked: refused" rc_not 0
@@ -349,7 +397,7 @@ git commit -q --amend -m "feat: g, rewritten"
 
 run push +feat/f
 expect "a leading + (a force push) is refused" rc_not 0
-expect "... as not a branch name (+)" has "gate-round: not a branch name: +feat/f"
+expect "... as not a branch name (+)" has "gate-round: not a branch name: +feat/f (push takes the name of a branch"
 expect "... and the remote keeps its commit (+)" remote_is feat/f "$F_REMOTE"
 
 run push +feat/f --dry-run
@@ -363,20 +411,35 @@ expect "... the remote keeps its commit (not forced)" remote_is feat/f "$F_REMOT
 # HEAD is ahead of main, so `git push -u origin HEAD:main` had something to send.
 run push HEAD:main
 expect "a refspec that ends in main is refused" rc_not 0
-expect "... as not a branch name (refspec)" has "gate-round: not a branch name: HEAD:main"
+expect "... as not a branch name (refspec)" has "gate-round: not a branch name: HEAD:main (push takes the name of a branch"
 expect "... and main is not pushed (refspec)" remote_is main "$MAIN_SHA"
 
 # The local main is moved ahead of the remote's for the same reason.
 git branch -q -f main HEAD
 run push refs/heads/main
 expect "a full ref that names main is refused" rc_not 0
-expect "... as not a branch name (full ref)" has "gate-round: not a branch name: refs/heads/main"
+expect "... as not a branch name (full ref)" has "gate-round: not a branch name: refs/heads/main (push takes the name of a branch"
 expect "... and main is not pushed (full ref)" remote_is main "$MAIN_SHA"
 git branch -q -f main "$MAIN_SHA"
 
 run push "feat f"
 expect "a name git would not take for a branch is refused" rc_not 0
-expect "... as not a branch name (space)" has "gate-round: not a branch name: feat f"
+expect "... as not a branch name (space)" has_line "gate-round: not a branch name: feat f"
+
+# With push.default=upstream, git sent `git push -u origin feat/t` to the
+# upstream of feat/t. A branch made from origin/main without --no-track has
+# main for that, and the check of the default branch read only the name.
+git checkout -q -b feat/t --track origin/main
+git config push.default upstream
+echo t > t.txt && git add t.txt && git commit -q -m "feat: t"
+T_SHA="$(git rev-parse HEAD)"
+expect "fixture: feat/t tracks origin/main" upstream_is feat/t origin/main
+run push
+expect "with push.default=upstream, a branch that tracks origin/main is pushed" rc_is 0
+expect "... to the branch of its own name" remote_is feat/t "$T_SHA"
+expect "... and not to main" remote_is main "$MAIN_SHA"
+git config --unset push.default
+git push -q -f origin "$MAIN_SHA:refs/heads/main" 2>/dev/null
 
 git checkout -q feat/x
 

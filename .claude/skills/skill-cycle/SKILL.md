@@ -127,15 +127,17 @@ push に付いた自動のレビューも、Copilot の 1 回に数える（上�
 3. コミットし、最終の HEAD で品質チェックを流し直す。落ちたら 1 へ戻る。長い変異は push の後でもよいが、結果は最終報告の前に本文へ書く
 4. PR 本文の件数と「今回は直さない指摘」を直す（下の `body`）。自動のレビューは push の数秒後に始まり、
    その時の本文を読む。次の push が失敗したら、本文を元に戻す
-5. push する（下の `push`）。detached の worktree では、`push` の後ろにブランチ名を渡す。HEAD をリモートのそのブランチへ送り、
-   `detached HEAD: pushing HEAD <sha> to <ブランチ> on origin` と出す。この行が出ないときは、配置済みの `gate-round.sh` が
-   古い（何も push せずに exit 0 で `HEAD=`・`T=` を出す版。issue #103）。その `HEAD=`・`T=` は使わず、
-   `date -u +%Y-%m-%dT%H:%M:%SZ` で `T` を取ってから `git push origin HEAD:<ブランチ>` で push する
+5. push する（下の `push`）。detached の worktree では、`push` の後ろにブランチ名を渡す（下の 3 行目）。HEAD をリモートのそのブランチへ送り、
+   `detached HEAD: pushing HEAD <sha> to <ブランチ> on origin` と出す。exit が 0 でないときは push できていない。出たメッセージに従い、
+   素の `git push` で回り道をしない（マージ済みの PR・既定のブランチ・リモートに無い名前を断っている）。
+   exit 0 で `HEAD=`・`T=` が出たのにこの行が無いときだけ、配置済みの `gate-round.sh` が古い（HEAD を送らない版。issue #103）。
+   その `HEAD=`・`T=` は使わず、`date -u +%Y-%m-%dT%H:%M:%SZ` で `T` を取ってから `git push origin HEAD:<ブランチ>` で push する
 6. 返信・Resolve・サマリコメントを出す（下の `publish`）
 
 ```bash
 cd <worktree の絶対パス> && bash ~/.claude/skills/dev-cycle/scripts/gate-round.sh body <N> <本文ファイル>
 cd <worktree の絶対パス> && bash ~/.claude/skills/dev-cycle/scripts/gate-round.sh push
+cd <worktree の絶対パス> && bash ~/.claude/skills/dev-cycle/scripts/gate-round.sh push <ブランチ>     # detached の worktree
 cd <worktree の絶対パス> && bash ~/.claude/skills/dev-cycle/scripts/gate-round.sh publish <N> --summary <FILE> --done <THREAD_ID>=<返信> --hold <THREAD_ID>=<返信> --since <T>
 ```
 

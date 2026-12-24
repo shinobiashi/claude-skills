@@ -47,11 +47,17 @@
 #      for a push that sent nothing (issue #103). A detached HEAD now goes
 #      out as HEAD:refs/heads/<branch>, to a branch the remote already has
 #      (a mistyped name would create one). On another branch, the push is
-#      refused unless <branch> is the same commit as HEAD.
+#      refused unless <branch> is the same commit as HEAD. A local branch is
+#      found by its exact name: where the file system ignores case, git takes
+#      Feat/X for feat/x, and a remote that tells them apart got a new branch.
 #   8. <branch> is a name, never a refspec. The checks of rules 4 and 5 read
 #      it as typed, so `push HEAD:main` reached main and `push +feat/x` was a
 #      force push, both with exit 0. A name with `:`, or one that starts
-#      with `+` or `refs/`, is refused, and the push names full refs.
+#      with `+` or `refs/`, is refused, and the push names full refs: the
+#      branch on the remote has the name of the local one. Before, git chose
+#      the destination of `git push -u <remote> <branch>`, and with
+#      push.default=upstream that was the upstream of the branch: a branch
+#      made from origin/main without --no-track was pushed to main.
 #
 # Usage:
 #   gate-round.sh push [<branch>] [--remote <name>] [--allow-closed-pr]
@@ -60,7 +66,8 @@
 #       On <branch> itself this is `git push -u`. On a detached HEAD, <branch>
 #       is required and must already be on the remote: HEAD goes to it, and
 #       the local branch of that name, if any, is not moved. On another
-#       branch, <branch> must be the same commit as HEAD.
+#       branch, <branch> must be the same commit as HEAD. The destination is
+#       always the branch of that name on <remote>, whatever push.default is.
 #       Refuses main / master / the remote's default branch, a name shaped
 #       like a refspec (rule 8), and a branch whose PRs are all merged or
 #       closed. Uncommitted changes are not part of the push; they are
@@ -198,6 +205,22 @@ remote_has_branch() {
 	return 1
 }
 
+# The commit of the local branch of exactly this name, or nothing. Not `git
+# rev-parse refs/heads/<name>`: with loose refs on a file system that ignores
+# case (macOS), that finds feat/x for Feat/X, the commit is the one HEAD is,
+# and the push makes a branch Feat/X on a remote that tells the two apart.
+# for-each-ref lists the names as they are.
+local_branch_sha() {
+	local name="$1" sha ref
+	while read -r sha ref; do
+		if [ "$ref" = "refs/heads/$name" ]; then
+			echo "$sha"
+			return 0
+		fi
+	done <<<"$(git for-each-ref --format='%(objectname) %(refname)' "refs/heads/$name")"
+	return 0
+}
+
 cmd_push() {
 	local remote="origin" branch="" allow_closed_pr=0
 	while [ $# -gt 0 ]; do
@@ -225,15 +248,21 @@ cmd_push() {
 	# Detached, HEAD is named as the source (and -u is left out: there is no
 	# branch here to track with). On another branch, <branch> has to be the
 	# commit HEAD is, or HEAD= below would name a commit that was not pushed.
+	# Not detached, a local branch has to have exactly the name that is pushed,
+	# the branch HEAD is on as well: after `git switch Feat/X`, HEAD names
+	# Feat/X while the branch is feat/x (see local_branch_sha).
 	local head_sha local_sha="" src="refs/heads/$branch" detached=0
 	head_sha="$(git rev-parse --verify --quiet HEAD)" || die "HEAD has no commit to push"
+	local_sha="$(local_branch_sha "$branch")"
 	if [ -z "$cur" ]; then
 		detached=1
 		src="HEAD"
-		local_sha="$(git rev-parse --verify --quiet "refs/heads/$branch" || true)"
-	elif [ "$cur" != "$branch" ]; then
-		local_sha="$(git rev-parse --verify --quiet "refs/heads/$branch")" \
-			|| die "you are on $cur, and there is no local branch $branch to push. Run push on the branch this round ends on"
+	else
+		if [ -z "$local_sha" ]; then
+			[ "$cur" != "$branch" ] \
+				|| die "HEAD is on $cur, and no local branch is spelled that way (HEAD names another spelling of a branch, on a file system that ignores case). Check the branch out by its own name and run push again"
+			die "you are on $cur, and there is no local branch $branch to push. Run push on the branch this round ends on"
+		fi
 		[ "$local_sha" = "$head_sha" ] \
 			|| die "refusing to push $branch (${local_sha:0:7}): HEAD is ${head_sha:0:7} on $cur, so HEAD= would name a commit that was not pushed. Run push on the branch this round ends on"
 	fi
@@ -244,7 +273,7 @@ cmd_push() {
 
 	if [ "$detached" -eq 1 ]; then
 		remote_has_branch "$remote" "$branch" \
-			|| die "refusing to push a detached HEAD to $branch: $remote has no branch of that name, and a mistyped name would create one. For the first push of a new branch, create it here (git switch -c $branch) and run push again"
+			|| die "refusing to push a detached HEAD to $branch: $remote has no branch of that name, and a mistyped name would create one. The first push of a new branch is made on that branch itself: run push in a worktree that has it checked out"
 		echo "gate-round: detached HEAD: pushing HEAD ${head_sha:0:7} to $branch on $remote" >&2
 		if [ -n "$local_sha" ] && [ "$local_sha" != "$head_sha" ]; then
 			echo "gate-round: note: the local branch $branch stays at ${local_sha:0:7}; only the branch on $remote moves" >&2
