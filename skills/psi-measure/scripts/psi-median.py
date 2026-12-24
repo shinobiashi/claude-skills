@@ -25,7 +25,8 @@ result under a new report path and a capture time 42 seconds later, so the
 path alone does not catch it; independent runs in the same data were at least
 80 seconds apart. Equal values captured 60 seconds or more apart are kept with
 a warning: the displayed values are rounded, so a fast, stable site can repeat
-all twelve. capturedAt is the time the analysis started, so with the documented
+all twelve. capturedAt was the time the analysis started when that was checked
+(2026-12-25: one second after the navigation), so with the documented
 60-second pause between runs a new analysis is that far from the previous one
 and is not left out; a reuse after the pause would be that far apart as well,
 and only gets the warning too.
@@ -34,12 +35,16 @@ capturedAt is read as "YYYY/M/D H:MM:SS" (the Japanese UI) or "Report from
 Mon D, YYYY, H:MM:SS AM" (the English UI), to the second, and as the same
 without seconds, or Lighthouse's "Captured at Mon D, YYYY, H:MM AM GMT+9" /
 "Captured at YYYY年M月D日 H:MM JST", to the minute. A time read to the minute
-has its seconds cut off, so it stands for that time or up to 59 seconds later:
-12:00 and 12:01 can be 1 second apart and are left out, while 12:00 and 12:02
-are at least 61 seconds apart. Against a time read to the second the direction
-counts: 12:00:00 and 12:01 are at least 60 seconds apart, 12:00 and 12:01:00
-can be 1 second apart. A missing or unreadable capturedAt cannot show the
-distance, so the run is left out too.
+is taken to have its seconds cut off, so it stands for that time or up to 59
+seconds later: 12:00 and 12:01 can be 1 second apart and are left out, while
+12:00 and 12:02 are at least 61 seconds apart. Against a time read to the
+second the direction counts: 12:00:00 and 12:01 are at least 60 seconds apart,
+12:00 and 12:01:00 can be 1 second apart. This is an assumption: that
+Lighthouse's line shows the same instant as PSI's own, with the seconds
+dropped. Three reports agreed with it (seconds 06, 13 and 31, each shown as
+its own minute); none near the end of a minute has been seen (SKILL.md).
+A missing or unreadable capturedAt cannot show the distance, so the run is
+left out too.
 Runs with a value that is not a number (one form factor only, or metrics that
 could not be read) are never matched this way.
 
@@ -60,8 +65,9 @@ PSI_ORIGIN = "https://pagespeed.web.dev"
 # Equal values captured closer than this are a reused result (observed: 42 s
 # for the reuse, at least 80 s between independent runs).
 REUSE_SECONDS = 60
-# A capturedAt read to the minute has its seconds cut off (11:54:42 is shown as
-# 11:54), so it stands for that time or up to this many seconds later.
+# A capturedAt read to the minute is taken to have its seconds cut off (11:54:42
+# as 11:54), so it stands for that time or up to this many seconds later. An
+# assumption: see the module docstring.
 MINUTE_WIDTH = 59
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 # "2026/12/15 11:52:16" (Japanese UI), seconds optional, and Lighthouse's
@@ -170,8 +176,9 @@ def captured_time(text):
     """Return (datetime, width in seconds) for capturedAt, or None.
 
     The width is 0 for a time read to the second and MINUTE_WIDTH for one read
-    to the minute: its seconds are cut off, so the actual time is the one
-    shown or up to 59 seconds later.
+    to the minute: its seconds are taken to be cut off (the assumption in the
+    module docstring), so the actual time is the one shown or up to 59 seconds
+    later.
     """
     if not isinstance(text, str):
         return None
@@ -206,9 +213,10 @@ def captured_apart(before, after):
     apart).
 
     A time read to the second is taken as shown. One read to the minute is
-    that time or up to 59 seconds later, never earlier: 12:00:00 and 12:01 are
-    60 to 119 seconds apart ("apart"), 12:00 and 12:01:00 are 1 to 60
-    ("unsure"), and 12:00 and 12:00:30 are at most 30 ("close").
+    taken as that time or up to 59 seconds later, never earlier (the assumption
+    in the module docstring): 12:00:00 and 12:01 are 60 to 119 seconds apart
+    ("apart"), 12:00 and 12:01:00 are 1 to 60 ("unsure"), and 12:00 and
+    12:00:30 are at most 30 ("close").
     """
     t_before, t_after = captured_time(before), captured_time(after)
     if t_before is None or t_after is None:
