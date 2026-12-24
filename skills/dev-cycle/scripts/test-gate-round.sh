@@ -94,6 +94,8 @@ if [ "$1 $2" = "pr view" ]; then
   exit 0
 fi
 if [ "$1 $2" = "pr list" ]; then
+  # Which branch was asked about: its own log, as for `pr view`.
+  echo "gh $*" >> "$FAKE_LOG.prlist"
   # FAKE_PR_LIST holds what the --jq filter would print: "<number> <state>" lines.
   [ -z "${FAKE_FAIL_PR_LIST:-}" ] || { echo "HTTP 401: Bad credentials" >&2; exit 1; }
   [ -z "${FAKE_PR_LIST:-}" ] || printf '%b\n' "$FAKE_PR_LIST"
@@ -122,7 +124,7 @@ printf 'reply two\n' > "$W/r2.md"
 printf 'summary\n' > "$W/sum.md"
 : > "$W/empty.md"
 
-run() { : > "$LOG"; rm -f "$LOG.sleep" "$LOG.prview" "$LOG.body" "$LOG.view" "$LOG.pwd" "$LOG.ghrepo"; OUT="$("$SCRIPT" "$@" 2>&1)"; RC=$?; }
+run() { : > "$LOG"; rm -f "$LOG.sleep" "$LOG.prview" "$LOG.prlist" "$LOG.body" "$LOG.view" "$LOG.pwd" "$LOG.ghrepo"; OUT="$("$SCRIPT" "$@" 2>&1)"; RC=$?; }
 sleeps() { cat "$LOG.sleep" 2>/dev/null; }
 calls() { cat "$LOG" 2>/dev/null; }
 
@@ -182,6 +184,321 @@ HEAD_SHA="$NEW_SHA"
 
 FAKE_PR_LIST="7 OPEN" run push
 [ "$RC" -eq 0 ]; check "push goes ahead while the PR is open" $?
+
+echo "== push: what goes out is HEAD (issue #103)"
+# ls-remote matches its pattern against the tail of each ref: keep the line of
+# the branch itself (awk reads to the end, so the pipe is not closed early).
+remote_sha()   { git ls-remote "${2:-origin}" "refs/heads/$1" | LC_ALL=C awk -F'\t' -v ref="refs/heads/$1" '$2 == ref { print $1 }'; }
+# An empty answer only counts when the remote (the repository) could be read:
+# `remote_is feat/typo ""` and no_local must not pass on a failed git.
+remote_is()    { local got; got="$(remote_sha "$1" "${3:-origin}")" || return 1; [ "$got" = "$2" ]; }
+local_is()     { [ "$(git rev-parse --verify --quiet "refs/heads/$1")" = "$2" ]; }
+no_local()     { local refs; refs="$(git for-each-ref --format='%(refname)' refs/heads)" || return 1; [ -n "$refs" ] && ! LC_ALL=C grep -qxF -- "refs/heads/$1" <<<"$refs"; }
+upstream_is()  { [ "$(git rev-parse --abbrev-ref "$1@{u}" 2>/dev/null)" = "$2" ]; }
+not_upstream() { git rev-parse --verify --quiet "refs/heads/$1" >/dev/null || return 1; ! upstream_is "$@"; }
+no_result()    { hasnt '^HEAD=' && hasnt '^T='; }
+# Which branch gh was asked about (the bytes of the name, as they were sent).
+asked_pr_for()     { LC_ALL=C grep -qF -- "gh pr list --head $1 --state" "$LOG.prlist" 2>/dev/null; }
+not_asked_pr_for() { [ -s "$LOG.prlist" ] && ! asked_pr_for "$1"; }
+
+run push --dry-run
+expect "on the branch itself, the push names full refs and keeps -u" has_line "+ git push -u origin refs/heads/feat/x:refs/heads/feat/x"
+
+# A tag of the same name makes the short name ambiguous for git ("src refspec
+# feat/x matches more than one"); the full refs are not.
+git tag feat/x
+run push
+expect "a tag named like the branch does not stop the push" rc_is 0
+expect "... and HEAD= is printed (tag of the same name)" has_line "HEAD=${HEAD_SHA:0:7}"
+git tag -d feat/x >/dev/null
+
+# On another branch, <branch> has to be the commit HEAD is. feat/x gets a
+# commit that is not pushed yet, so the old `git push -u origin feat/x` had
+# something to send: it sent it and printed the HEAD= of the branch it was on.
+echo x2 > x2.txt && git add x2.txt && git commit -q -m "fix: x2"
+X2_SHA="$(git rev-parse HEAD)"
+git checkout -q -b feat/y
+echo y > y.txt && git add y.txt && git commit -q -m "feat: y"
+Y_SHA="$(git rev-parse HEAD)"
+
+run push feat/x
+expect "on another branch, a branch that is not HEAD is refused" rc_not 0
+expect "... and the refusal names both commits" has "gate-round: refusing to push feat/x (${X2_SHA:0:7}): HEAD is ${Y_SHA:0:7} on feat/y"
+expect "... nothing is pushed for it" remote_is feat/x "$HEAD_SHA"
+expect "... and neither HEAD= nor T= is printed (not HEAD)" no_result
+
+run push feat/x --dry-run
+expect "--dry-run refuses a branch that is not HEAD too" rc_not 0
+expect "... with the same refusal" has "gate-round: refusing to push feat/x (${X2_SHA:0:7})"
+expect "... and does not say what it would push" hasnt "not pushed: dry run"
+
+run push feat/none
+expect "on another branch, a name with no local branch is refused" rc_not 0
+expect "... by this script, before git is asked to push" has "gate-round: you are on feat/y, and there is no local branch feat/none"
+expect "... and neither HEAD= nor T= is printed (no local branch)" no_result
+
+# A name that other branches only start with is not a branch: for-each-ref
+# answers refs/heads/feat with every branch under it.
+run push feat
+expect "on another branch, a name that other branches only start with is refused" rc_not 0
+expect "... as a name with no local branch (the start of others)" has "gate-round: you are on feat/y, and there is no local branch feat to push"
+
+git checkout -q feat/x
+git checkout -q -b feat/same
+git branch -q --unset-upstream feat/x
+run push feat/x
+expect "on another branch at the same commit, the push goes ahead" rc_is 0
+expect "... the remote branch is HEAD" remote_is feat/x "$X2_SHA"
+expect "... HEAD= is that commit" has_line "HEAD=${X2_SHA:0:7}"
+expect "... the upstream is set on the branch that was named" upstream_is feat/x origin/feat/x
+expect "... and not on the branch HEAD is on" not_upstream feat/same origin/feat/x
+
+# A case variant is another branch to git and to the remote, even where the
+# file system finds the loose ref of feat/x for Feat/X (macOS): it is the same
+# commit as HEAD there, and a push that names Feat/X makes that branch. The
+# remote of this scene is an empty one: origin is on the same file system, has
+# feat/x, and turns Feat/X down for that, which a hosted remote does not.
+git init -q --bare "$W/other.git"
+git remote add other "$W/other.git"
+run push Feat/X --remote other
+expect "a case variant of a branch name is not that branch" rc_not 0
+expect "... there is no local branch of that spelling" has "gate-round: you are on feat/same, and there is no local branch Feat/X"
+expect "... and neither HEAD= nor T= is printed (case variant)" no_result
+expect "... and the remote gets no branch of that spelling" remote_is Feat/X "" other
+
+# The same with HEAD itself on the other spelling, which git allows where the
+# file system ignores case and the ref is a loose file: a push with no name
+# takes the name from HEAD.
+if git checkout -q Feat/X 2>/dev/null && [ "$(git branch --show-current)" = "Feat/X" ]; then
+	run push --remote other
+	expect "HEAD on a case variant of a branch: the push is refused" rc_not 0
+	expect "... because no local branch is spelled that way" has "gate-round: HEAD is on Feat/X, and no local branch is spelled that way"
+	expect "... and neither HEAD= nor T= is printed (HEAD on a case variant)" no_result
+	expect "... and the remote gets no branch of that spelling (HEAD on a case variant)" remote_is Feat/X "" other
+	run push Feat/X --remote other --dry-run
+	expect "... --dry-run refuses it too (HEAD on a case variant)" rc_not 0
+	expect "... and does not say what it would push (HEAD on a case variant)" hasnt "not pushed: dry run"
+else
+	echo "  skip - HEAD on a case variant of a branch (git does not take Feat/X for feat/x here: the file system tells them apart, or the refs are not loose files)"
+fi
+git checkout -q -f feat/same
+git remote remove other
+
+# A name typed in decomposed form (pasted from a file name, say) is the branch
+# git stores in composed form where core.precomposeunicode is set (macOS), and
+# `git push` takes it. A comparison of the typed bytes with the ref refuses
+# it. gh is asked about the name as git stores it.
+NFC=$'feat/\xc3\xa9'
+NFD=$'feat/e\xcc\x81'
+# Whether git takes the one form for the other is asked of git, not read from
+# the setting: `yes` sets it as well, and git on Linux does not use it.
+git branch -q "$NFC"
+PRECOMPOSED=0
+[ -z "$(git for-each-ref "refs/heads/$NFD")" ] || PRECOMPOSED=1
+if [ "$PRECOMPOSED" -eq 1 ]; then
+	git checkout -q "$NFC"
+	echo u > u.txt && git add u.txt && git commit -q -m "feat: u"
+	U_SHA="$(git rev-parse HEAD)"
+	run push "$NFD"
+	expect "a name typed in decomposed form is the branch stored composed: the push goes ahead" rc_is 0
+	expect "... to the branch as git stores it" remote_is "$NFC" "$U_SHA"
+	expect "... with the upstream on that branch" upstream_is "$NFC" "origin/$NFC"
+	expect "... gh is asked about the name as git stores it" asked_pr_for "$NFC"
+	expect "... and not about the typed bytes" not_asked_pr_for "$NFD"
+	git checkout -q -b feat/u2
+	run push "$NFD"
+	expect "... and from another branch at the same commit" rc_is 0
+	# The check of the default branch reads the name as git stores it as well.
+	git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$NFC"
+	run push "$NFD" --dry-run
+	expect "a default branch typed in decomposed form is refused" rc_not 0
+	expect "... as the default branch, under the name git stores" has "gate-round: refusing to push the default branch ($NFC)"
+	git symbolic-ref -d refs/remotes/origin/HEAD
+	git checkout -q -f feat/same
+else
+	git branch -q -D "$NFC"
+	echo "  skip - a branch name typed in decomposed form (git does not take the one form for the other here: the two are two branches)"
+fi
+
+# An unborn branch has no commit: the old version pushed the named branch and
+# printed an empty HEAD= with T=.
+git checkout -q --orphan feat/unborn
+run push feat/x
+expect "on an unborn branch, the push is refused" rc_not 0
+expect "... because HEAD has no commit" has "gate-round: HEAD has no commit to push"
+expect "... and neither HEAD= nor T= is printed (unborn)" no_result
+git checkout -q -f feat/same
+
+# A detached worktree, as made for a PR branch that is checked out in another
+# worktree. The local feat/x stays where the remote is, so the old version
+# found "Everything up-to-date" and exited 0 with HEAD= and T= (case 1 of the
+# issue).
+git checkout -q feat/x
+git worktree add -q --detach "$W/wt" feat/x
+cd "$W/wt" || exit 1
+
+run push feat/x
+expect "detached at the branch's own commit: the push succeeds" rc_is 0
+expect "... with T= (nothing new to send)" has '^T=20'
+expect "... and no note about the local branch, which is the same commit" hasnt "stays at"
+
+echo d > d.txt && git add d.txt && git commit -q -m "fix: d"
+DET_SHA="$(git rev-parse HEAD)"
+
+run push
+expect "detached, without a branch name: refused" rc_not 0
+expect "... and says to pass one" has "gate-round: detached HEAD: pass a branch name"
+expect "... and neither HEAD= nor T= is printed (no name)" no_result
+
+run push feat/x --dry-run
+expect "detached --dry-run succeeds" rc_is 0
+expect "... names HEAD as what goes out, without -u" has_line "+ git push origin HEAD:refs/heads/feat/x"
+expect "... prints HEAD as not pushed" has_line "HEAD=${DET_SHA:0:7} (not pushed: dry run)"
+expect "... and pushes nothing" remote_is feat/x "$X2_SHA"
+
+run push feat/x
+expect "detached: push <branch> succeeds" rc_is 0
+expect "... the remote branch is now the detached HEAD" remote_is feat/x "$DET_SHA"
+expect "... HEAD= is the commit that was pushed" has_line "HEAD=${DET_SHA:0:7}"
+expect "... T= is printed" has '^T=20'
+expect "... says that HEAD is what goes out" has "gate-round: detached HEAD: pushing HEAD ${DET_SHA:0:7} to feat/x on origin"
+expect "... the local branch of that name is not moved" local_is feat/x "$X2_SHA"
+expect "... and says where it stays" has "gate-round: note: the local branch feat/x stays at ${X2_SHA:0:7}"
+
+run push feat/x
+expect "detached: the same HEAD pushed again still succeeds" rc_is 0
+expect "... with T=" has '^T=20'
+
+git checkout -q --detach "$X2_SHA"
+run push feat/x
+expect "detached at a commit the remote is ahead of: the push fails (no force)" rc_not 0
+expect "... the remote keeps its commit" remote_is feat/x "$DET_SHA"
+expect "... and neither HEAD= nor T= is printed (not a fast-forward)" no_result
+git checkout -q --detach "$DET_SHA"
+
+# The remote has the branch and there is no local one (case 3 of the issue,
+# for a worktree made from origin/<branch> alone).
+git push -q origin "$DET_SHA:refs/heads/feat/remote-only" 2>/dev/null
+expect "fixture: the remote has a branch with no local one" remote_is feat/remote-only "$DET_SHA"
+echo e > e.txt && git add e.txt && git commit -q -m "fix: e"
+E_SHA="$(git rev-parse HEAD)"
+run push feat/remote-only
+expect "detached, no local branch of that name: HEAD goes to the remote branch" rc_is 0
+expect "... the remote branch is HEAD (no local branch)" remote_is feat/remote-only "$E_SHA"
+expect "... HEAD= is that commit (no local branch)" has_line "HEAD=${E_SHA:0:7}"
+expect "... no local branch is made" no_local feat/remote-only
+expect "... and there is no note about one" hasnt "stays at"
+
+# A name the remote does not have: a typo must not create a branch. The
+# remote does have a ref that ends in that name, which ls-remote answers with.
+git push -q origin "$DET_SHA:refs/heads/zz/refs/heads/feat/typo" 2>/dev/null
+expect "fixture: the remote has a ref that ends in the mistyped name" remote_is zz/refs/heads/feat/typo "$DET_SHA"
+run push feat/typo
+expect "detached, a name the remote does not have: refused" rc_not 0
+expect "... and says the remote has no such branch" has "gate-round: refusing to push a detached HEAD to feat/typo: origin has no branch of that name"
+expect "... the branch is not created" remote_is feat/typo ""
+expect "... and neither HEAD= nor T= is printed (not on the remote)" no_result
+
+run push feat/typo --dry-run
+expect "... --dry-run refuses it too" rc_not 0
+expect "... and does not say what it would push (not on the remote)" hasnt "not pushed: dry run"
+
+FAKE_PR_LIST="5 MERGED" run push feat/typo --allow-closed-pr
+expect "detached, --allow-closed-pr does not let a name the remote lacks through" rc_not 0
+expect "... with the same refusal (--allow-closed-pr)" has "gate-round: refusing to push a detached HEAD to feat/typo: origin has no branch of that name"
+expect "... and the branch is still not created" remote_is feat/typo ""
+
+# The name typed in decomposed form again (not counted as a skip a second time).
+# The line read is the one this script writes as it is: under the C locale the
+# `+ git push` line of a dry run quotes the name ($'...').
+if [ "$PRECOMPOSED" -eq 1 ]; then
+	run push "$NFD" --dry-run
+	expect "detached: a name typed in decomposed form is looked for on the remote as git stores it" rc_is 0
+	expect "... and HEAD would go to that branch" has "gate-round: detached HEAD: pushing HEAD [0-9a-f]* to $NFC on origin"
+fi
+
+run push feat/x --remote nosuch
+expect "detached, a remote that cannot be asked: refused" rc_not 0
+expect "... and says which remote" has "gate-round: could not ask nosuch whether it has the branch feat/x"
+
+# The refusals by name hold for a detached HEAD as well.
+MAIN_SHA="$(remote_sha main)"
+run push main
+expect "detached: the default branch is still refused" rc_not 0
+expect "... as the default branch" has "gate-round: refusing to push the default branch (main)"
+expect "... and main is not pushed" remote_is main "$MAIN_SHA"
+
+FAKE_PR_LIST="5 MERGED" run push feat/x
+expect "detached: a merged PR still refuses the push" rc_not 0
+expect "... and names the PR" has "none of its PRs is open (#5 MERGED)"
+expect "... nothing is pushed for the merged PR" remote_is feat/x "$DET_SHA"
+
+FAKE_PR_LIST="5 MERGED" run push feat/x --allow-closed-pr
+expect "detached: --allow-closed-pr pushes HEAD anyway" rc_is 0
+expect "... to the remote branch" remote_is feat/x "$E_SHA"
+
+cd "$W/repo" || exit 1
+git worktree remove --force "$W/wt"
+git fetch -q origin
+git merge -q --ff-only origin/feat/x
+HEAD_SHA="$(git rev-parse HEAD)"
+expect "fixture: feat/x is the remote's commit again" remote_is feat/x "$HEAD_SHA"
+
+echo "== push: the branch is a name, never a refspec"
+# feat/f is pushed and then rewritten, so a force push would show.
+git checkout -q -b feat/f
+echo g > g.txt && git add g.txt && git commit -q -m "feat: g"
+git push -q origin feat/f 2>/dev/null
+F_REMOTE="$(remote_sha feat/f)"
+git commit -q --amend -m "feat: g, rewritten"
+
+run push +feat/f
+expect "a leading + (a force push) is refused" rc_not 0
+expect "... as not a branch name (+)" has "gate-round: not a branch name: +feat/f (push takes the name of a branch"
+expect "... and the remote keeps its commit (+)" remote_is feat/f "$F_REMOTE"
+
+run push +feat/f --dry-run
+expect "--dry-run refuses a leading + too" rc_not 0
+expect "... and does not say what it would push (+)" hasnt "not pushed: dry run"
+
+run push
+expect "the rewritten branch itself is not forced either" rc_not 0
+expect "... the remote keeps its commit (not forced)" remote_is feat/f "$F_REMOTE"
+
+# HEAD is ahead of main, so `git push -u origin HEAD:main` had something to send.
+run push HEAD:main
+expect "a refspec that ends in main is refused" rc_not 0
+expect "... as not a branch name (refspec)" has "gate-round: not a branch name: HEAD:main (push takes the name of a branch"
+expect "... and main is not pushed (refspec)" remote_is main "$MAIN_SHA"
+
+# The local main is moved ahead of the remote's for the same reason.
+git branch -q -f main HEAD
+run push refs/heads/main
+expect "a full ref that names main is refused" rc_not 0
+expect "... as not a branch name (full ref)" has "gate-round: not a branch name: refs/heads/main (push takes the name of a branch"
+expect "... and main is not pushed (full ref)" remote_is main "$MAIN_SHA"
+git branch -q -f main "$MAIN_SHA"
+
+run push "feat f"
+expect "a name git would not take for a branch is refused" rc_not 0
+expect "... as not a branch name (space)" has_line "gate-round: not a branch name: feat f"
+
+# With push.default=upstream, git sent `git push -u origin feat/t` to the
+# upstream of feat/t. A branch made from origin/main without --no-track has
+# main for that, and the check of the default branch read only the name.
+git checkout -q -b feat/t --track origin/main
+git config push.default upstream
+echo t > t.txt && git add t.txt && git commit -q -m "feat: t"
+T_SHA="$(git rev-parse HEAD)"
+expect "fixture: feat/t tracks origin/main" upstream_is feat/t origin/main
+run push
+expect "with push.default=upstream, a branch that tracks origin/main is pushed" rc_is 0
+expect "... to the branch of its own name" remote_is feat/t "$T_SHA"
+expect "... and not to main" remote_is main "$MAIN_SHA"
+git config --unset push.default
+git push -q -f origin "$MAIN_SHA:refs/heads/main" 2>/dev/null
+
+git checkout -q feat/x
 
 run push --bogus
 [ "$RC" -ne 0 ] && grep -q "unknown option for push" <<<"$OUT"; check "unknown push option rejected" $?

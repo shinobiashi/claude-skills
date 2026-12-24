@@ -562,6 +562,17 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `dev-cycle`: `gate-round.sh push` は、必ず HEAD を送る（issue #103）。以前は `git push -u <remote> <ブランチ>` でローカルのその名前のブランチを送り、`HEAD=` にはいまの HEAD を出していた。2 つが同じコミットかは確かめていなかった。
+  - detached の worktree（PR のブランチが別の worktree にあるときの作業の形）で `push <ブランチ>` とすると、HEAD の新しいコミットを送らないまま、exit 0 で `HEAD=`・`T=` を出していた。いまは `HEAD:refs/heads/<ブランチ>` で HEAD を送る（`-u` は付けない）。ローカルの同じ名前のブランチは動かさず、別の sha ならその旨を 1 行出す
+  - detached で、リモートに無い名前は断る（`git ls-remote` で、ref の全体が一致する行を探す）。断らないと、名前の打ち間違いでリモートに新しいブランチができ、`T=` も出る。`--allow-closed-pr` を付けても断る。新しいブランチの最初の push は、そのブランチを checkout した worktree で行う
+  - 別のブランチにいて、渡したブランチが HEAD と違うコミットなら、両方の sha を出して止まる（以前は渡したブランチを送り、`HEAD=` にいまいるブランチのコミットを出した）。同じコミットなら送り、upstream は渡したブランチに付く
+  - ローカルのブランチは、ディスクではなく git の ref の一覧から探す（`git for-each-ref`）。大文字小文字を区別しないファイルシステム（macOS）では、ref がルーズなファイルのとき、git が `Feat/X` で `feat/x` を見つける。`push Feat/X` と、`git switch Feat/X` の後の名前なしの `push` は、その綴りのブランチが無いと出して断る（綴りを区別するリモートに `Feat/X` を作らない）。ほかのブランチの頭だけの名前（`feat/x` があるときの `feat`）も断る。分解した形（NFD）で打った名前は、`core.precomposeunicode` が有効な所（macOS）で、ローカルにそのブランチがあれば、git が持つ合成済みの名前として扱う（以前から push できた）。以後の検査（既定のブランチの検査を含む）・`gh pr list --head`・push には、git の綴りを使う
+  - コミットの無いブランチ（`git checkout --orphan` の直後）では断る。以前は渡した名前のブランチを送り、exit 0 で空の `HEAD=` と `T=` を出した
+  - ブランチ名に refspec を渡せなくした。`:` を含む名前と、`+`・`refs/` で始まる名前を、push の前に断る。以前の版を使い捨てのリポジトリで測ると、`push HEAD:main` は `main` へ届き、`push +feat/x` は force push になり、どちらも exit 0 だった（既定のブランチと PR の検査が、打たれた文字列のまま比べていた）。push も完全な ref 名（`refs/heads/…`）で渡す。同じ名前のタグがあるブランチも push できる（以前は `src refspec … matches more than one` で止まった）
+  - **動きが変わる設定**: 送り先は、いつもリモートの同じ名前のブランチになる。以前は git が決めていて、`push.default=upstream` では upstream が送り先だった。`origin/main` から `--no-track` なしで作ったブランチは `main` へ push されていた（既定のブランチの検査は名前しか見ない）。これは止まる。一方、upstream が別の名前のブランチ（`feat/x` が `origin/feature-x` を追う）のときは、以前は `feature-x` へ送っていたが、いまは `origin/feat/x` を作って送り、upstream も `origin/feat/x` に付け替える。`push.default` が既定（`simple`）のときは、以前からこの動きで、変わらない
+  - どの形でも、既定のブランチを断る検査と、PR が開いているかの検査は push の前に効く。`--dry-run` も同じ判定を通る
+  - `test-gate-round.sh` は 148 件から 259 件（bash 3.2 でも、`LC_ALL=C` でも通る）。足した 111 件を修正前の版に当てると 57 件が落ちる（detached で exit 0 のままリモートが動かない、別のブランチで exit 0、`+`・`HEAD:main`・`refs/heads/main` が通る、`push.default=upstream` で `main` へ届く、を含む。旧版は場面の途中でリモートを動かすので、後ろの場面の一部はその続きで落ちる）。HEAD が別の綴りにいる場面（6 件）は、git が `Feat/X` で `feat/x` を見つけない所（大文字小文字を区別するファイルシステム、ルーズなファイルでない ref）では作れないので飛ばす。分解した形の名前の場面（10 件）は、git がその形を合成済みの名前として扱わない所（`core.precomposeunicode` が効いていない所）では飛ばす
+  - あわせて、`skill-cycle` の SKILL.md の「detached の worktree では使わない」を、ブランチ名を渡す形に直した。`gate-round:` の行で断られたときはその行に従う（素の `git push` で回り道をしない）と書いた。回り道は、配置済みの版が古いと分かったとき（detached の行が出ないまま、exit 0 で終わるか、git 自身のエラーで止まる）だけ
 - `review-loop`: `mutate-check.sh`・`mutate-batch.py` の残り 8 件（issue #40。PR #39 のレビューの Low）と、同じ形の 3 件。
   - `mutate-batch.py`: 起動時に無視されている INT・TERM も、SIGHUP と同じく無視のままにする（スクリプトの中で `&` を付けて起動した場合など。以前はハンドラーを入れて止まっていた）
   - `mutate-batch.py`: 走っている件を早く止める案内を、貼って実行できる 1 行にした。`mutate-check.sh`、その下のすべてのプロセスの順に TERM を送る（`ps -A` と `awk` で、貼った時点の木をたどる）。以前の `pkill -TERM -P` は直下の子だけを止め、複合コマンドの `test_cmd` ではランナーが残って走り続けた
