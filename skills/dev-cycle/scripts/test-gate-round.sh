@@ -290,8 +290,13 @@ git remote remove other
 # it. gh is asked about the name as git stores it.
 NFC=$'feat/\xc3\xa9'
 NFD=$'feat/e\xcc\x81'
-if [ "$(git config --get core.precomposeunicode)" = "true" ]; then
-	git checkout -q -b "$NFC"
+# Whether git takes the one form for the other is asked of git, not read from
+# the setting: `yes` sets it as well, and git on Linux does not use it.
+git branch -q "$NFC"
+PRECOMPOSED=0
+[ -z "$(git for-each-ref "refs/heads/$NFD")" ] || PRECOMPOSED=1
+if [ "$PRECOMPOSED" -eq 1 ]; then
+	git checkout -q "$NFC"
 	echo u > u.txt && git add u.txt && git commit -q -m "feat: u"
 	U_SHA="$(git rev-parse HEAD)"
 	run push "$NFD"
@@ -303,9 +308,16 @@ if [ "$(git config --get core.precomposeunicode)" = "true" ]; then
 	git checkout -q -b feat/u2
 	run push "$NFD"
 	expect "... and from another branch at the same commit" rc_is 0
+	# The check of the default branch reads the name as git stores it as well.
+	git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$NFC"
+	run push "$NFD" --dry-run
+	expect "a default branch typed in decomposed form is refused" rc_not 0
+	expect "... as the default branch, under the name git stores" has "gate-round: refusing to push the default branch ($NFC)"
+	git symbolic-ref -d refs/remotes/origin/HEAD
 	git checkout -q -f feat/same
 else
-	echo "  skip - a branch name typed in decomposed form (core.precomposeunicode is not set here: the two forms are two branches)"
+	git branch -q -D "$NFC"
+	echo "  skip - a branch name typed in decomposed form (git does not take the one form for the other here: the two are two branches)"
 fi
 
 # An unborn branch has no commit: the old version pushed the named branch and
@@ -397,10 +409,12 @@ expect "... with the same refusal (--allow-closed-pr)" has "gate-round: refusing
 expect "... and the branch is still not created" remote_is feat/typo ""
 
 # The name typed in decomposed form again (not counted as a skip a second time).
-if [ "$(git config --get core.precomposeunicode)" = "true" ]; then
+# The line read is the one this script writes as it is: under the C locale the
+# `+ git push` line of a dry run quotes the name ($'...').
+if [ "$PRECOMPOSED" -eq 1 ]; then
 	run push "$NFD" --dry-run
 	expect "detached: a name typed in decomposed form is looked for on the remote as git stores it" rc_is 0
-	expect "... and HEAD would go to that branch" has_line "+ git push origin HEAD:refs/heads/$NFC"
+	expect "... and HEAD would go to that branch" has "gate-round: detached HEAD: pushing HEAD [0-9a-f]* to $NFC on origin"
 fi
 
 run push feat/x --remote nosuch
