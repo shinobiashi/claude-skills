@@ -25,16 +25,26 @@ result under a new report path and a capture time 42 seconds later, so the
 path alone does not catch it; independent runs in the same data were at least
 80 seconds apart. Equal values captured 60 seconds or more apart are kept with
 a warning: the displayed values are rounded, so a fast, stable site can repeat
-all twelve. A reuse after the documented 40-second pause would also be that
-far apart, so it only gets the warning too.
+all twelve. capturedAt was the time the analysis started when that was checked
+(2026-12-25: one second after the navigation), so with the documented
+60-second pause between runs a new analysis is that far from the previous one
+and is not left out; a reuse after the pause would be that far apart as well,
+and only gets the warning too.
 
 capturedAt is read as "YYYY/M/D H:MM:SS" (the Japanese UI) or "Report from
 Mon D, YYYY, H:MM:SS AM" (the English UI), to the second, and as the same
 without seconds, or Lighthouse's "Captured at Mon D, YYYY, H:MM AM GMT+9" /
-"Captured at YYYY年M月D日 H:MM JST", to the minute. A time read to the minute only shows a distance up to a minute
-shorter than the one displayed, so 12:00 and 12:01 can be 1 second apart and
-are left out, while 12:00 and 12:02 are at least 61 seconds apart. A missing
-or unreadable capturedAt cannot show the distance, so the run is left out too.
+"Captured at YYYY年M月D日 H:MM JST", to the minute. A time read to the minute
+is taken to have its seconds cut off, so it stands for that time or up to 59
+seconds later: 12:00 and 12:01 can be 1 second apart and are left out, while
+12:00 and 12:02 are at least 61 seconds apart. Against a time read to the
+second the direction counts: 12:00:00 and 12:01 are at least 60 seconds apart,
+12:00 and 12:01:00 can be 1 second apart. This is an assumption: that
+Lighthouse's line shows the same instant as PSI's own, with the seconds
+dropped. Three reports agreed with it (seconds 06, 13 and 31, each shown as
+its own minute); none near the end of a minute has been seen (SKILL.md).
+A missing or unreadable capturedAt cannot show the distance, so the run is
+left out too.
 Runs with a value that is not a number (one form factor only, or metrics that
 could not be read) are never matched this way.
 
@@ -55,6 +65,10 @@ PSI_ORIGIN = "https://pagespeed.web.dev"
 # Equal values captured closer than this are a reused result (observed: 42 s
 # for the reuse, at least 80 s between independent runs).
 REUSE_SECONDS = 60
+# A capturedAt read to the minute is taken to have its seconds cut off (11:54:42
+# as 11:54), so it stands for that time or up to this many seconds later. An
+# assumption: see the module docstring.
+MINUTE_WIDTH = 59
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 # "2026/12/15 11:52:16" (Japanese UI), seconds optional, and Lighthouse's
 # "Captured at 2026年12月15日 11:52 JST" there.
@@ -159,10 +173,12 @@ def values_key(run):
 
 
 def captured_time(text):
-    """Return (datetime, precision in seconds) for capturedAt, or None.
+    """Return (datetime, width in seconds) for capturedAt, or None.
 
-    The precision is 0 for a time read to the second and 60 for one read to the
-    minute (the actual time is up to 59 seconds later than the one shown).
+    The width is 0 for a time read to the second and MINUTE_WIDTH for one read
+    to the minute: its seconds are taken to be cut off (the assumption in the
+    module docstring), so the actual time is the one shown or up to 59 seconds
+    later.
     """
     if not isinstance(text, str):
         return None
@@ -172,7 +188,7 @@ def captured_time(text):
         if match:
             year, month, day, hour, minute, second = match.groups()
             when = datetime(int(year), int(month), int(day), int(hour), int(minute), int(second or 0))
-            return when, 0 if second else 60
+            return when, 0 if second else MINUTE_WIDTH
         match = CAPTURED_EN.fullmatch(text)
         if match:
             name, day, year, hour, minute, second, half = match.groups()
@@ -181,7 +197,7 @@ def captured_time(text):
             when = datetime(
                 int(year), MONTHS.index(name.lower()) + 1, int(day), hour, int(minute), int(second or 0)
             )
-            return when, 0 if second else 60
+            return when, 0 if second else MINUTE_WIDTH
     except ValueError:
         return None
     return None
@@ -192,20 +208,27 @@ def captured_apart(before, after):
 
     "apart": both are read and at least REUSE_SECONDS apart at any time they
     can stand for. "close": both are read and less than that apart at any such
-    time. "unsure": one is missing or unreadable, or the precision allows both
-    (12:00 and 12:01 read to the minute are 1 to 119 seconds apart).
+    time. "unsure": one is missing or unreadable, or the times they can stand
+    for allow both (12:00 and 12:01 read to the minute are 1 to 119 seconds
+    apart).
+
+    A time read to the second is taken as shown. One read to the minute is
+    taken as that time or up to 59 seconds later, never earlier (the assumption
+    in the module docstring): 12:00:00 and 12:01 are 60 to 119 seconds apart
+    ("apart"), 12:00 and 12:01:00 are 1 to 60 ("unsure"), and 12:00 and
+    12:00:30 are at most 30 ("close").
     """
     t_before, t_after = captured_time(before), captured_time(after)
     if t_before is None or t_after is None:
         return "unsure"
-    distance = abs((t_after[0] - t_before[0]).total_seconds())
-    precision = max(t_before[1], t_after[1])
-    if distance - precision >= REUSE_SECONDS:
+    # How many seconds "after" is later than "before" (negative when the rows
+    # are not in time order): at least `least`, when "before" is at the end of
+    # its width, and at most `most`, when "after" is at the end of its own.
+    as_shown = (t_after[0] - t_before[0]).total_seconds()
+    least, most = as_shown - t_before[1], as_shown + t_after[1]
+    if least >= REUSE_SECONDS or most <= -REUSE_SECONDS:
         return "apart"
-    # Read to the second, the distance is taken as shown. Read to the minute,
-    # the true distance is shorter than distance + precision.
-    longest = distance + precision
-    if longest < REUSE_SECONDS or (precision and longest == REUSE_SECONDS):
+    if -REUSE_SECONDS < least and most < REUSE_SECONDS:
         return "close"
     return "unsure"
 
@@ -299,41 +322,56 @@ def summarize(runs, lang):
     return summary, warnings
 
 
+def shown(key, value):
+    """Return a metric as the number the table shows for it.
+
+    CLS to three decimals, TBT in whole milliseconds, the others in seconds to
+    one decimal. fmt_metric prints this number and fmt_change subtracts two of
+    them, so both go through the one rounding here. Never a negative zero.
+    """
+    if key == "cls":
+        return float(f"{value:.3f}") or 0.0
+    if key == "tbt":
+        return int(round(value))
+    return float(f"{value / 1000:.1f}") or 0.0
+
+
 def fmt_metric(key, value):
     if value is None:
         return "-"
     if key == "cls":
-        return f"{value:.3f}"
+        return f"{shown(key, value):.3f}"
     if key == "tbt":
-        return f"{int(round(value))} ms"
-    return f"{value / 1000:.1f} s"
-
-
-def signed(value, spec):
-    """Format value with a sign spec, never as a negative zero ("-0.0" -> "+0.0")."""
-    text = format(value, spec)
-    if text.startswith("-") and float(text) == 0:
-        text = "+" + text[1:]
-    return text
+        return f"{shown(key, value)} ms"
+    return f"{shown(key, value):.1f} s"
 
 
 def fmt_change(key, before, after):
+    """The change between the two values as the table shows them.
+
+    Taken from the unrounded values it could disagree with them: 850 ms and
+    790 ms are both shown as 0.8 s, and their change is +0.0 s, not -0.1 s.
+    Two shown values are equal or at least one shown unit apart, so the change
+    is never a negative zero.
+    """
     if before is None or after is None:
         return ""
-    diff = after - before
+    diff = shown(key, after) - shown(key, before)
     if key == "cls":
-        return signed(diff, "+.3f")
+        return f"{diff:+.3f}"
     if key == "tbt":
-        return signed(int(round(diff)), "+d") + " ms"
-    return signed(diff / 1000, "+.1f") + " s"
+        return f"{diff:+d} ms"
+    return f"{diff:+.1f} s"
 
 
 def fmt_score_change(before, after):
     """Whole points ("+13"), or one decimal for a score that is not whole."""
     diff = after - before
     if float(diff).is_integer():
-        return signed(int(diff), "+d")
-    return signed(diff, "+.1f")
+        return f"{int(diff):+d}"
+    text = f"{diff:+.1f}"
+    # 84.54 -> 84.5 is -0.04: a change that rounds to zero is "+0.0", not "-0.0".
+    return "+0.0" if text == "-0.0" else text
 
 
 def spread_warnings(summary, labels, spread_limit):

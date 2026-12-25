@@ -219,6 +219,12 @@ has "a row captured earlier is warned about as equal values" "2 回目は 1 回�
 } >"$W/reversed-close.jsonl"
 run "$W/reversed-close.jsonl" --format json
 jq_is "equal values captured 30 s earlier than the row before are a reuse" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+{
+	AT='"2026/11/24 12:01:00"' line 1 75 10500 78 290
+	AT='"2026/11/24 12:00:00"' line 2 75 10500 78 290
+} >"$W/reversed60.jsonl"
+run "$W/reversed60.jsonl" --format json
+jq_is "equal values captured 60 s earlier than the row before are counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2]"
 
 # A missing capture time cannot rule reuse out.
 {
@@ -313,6 +319,64 @@ run "$W/at-mixed-rev.jsonl" --format json
 jq_is "a second then a minute 60 s apart as shown are left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
 run "$W/at-mixed.jsonl"
 has "a minute and a second: the times cannot show it" "2 回目は 1 回目と 12 個の値がすべて同じで、計測日時（Captured at Nov 24, 2026, 12:00 PM GMT+9 / Report from Nov 24, 2026, 12:01:00 PM）からは 60 秒以上離れていると確かめられない"
+run "$W/at-mixed-rev.jsonl"
+has "a second then a minute: the times cannot show it" "2 回目は 1 回目と 12 個の値がすべて同じで、計測日時（Report from Nov 24, 2026, 12:01:00 PM / Captured at Nov 24, 2026, 12:00 PM GMT+9）からは 60 秒以上離れていると確かめられない"
+
+# The direction counts: a minute is the time shown or up to 59 s later, never earlier. 12:00:00 PM and
+# 12:01 PM (12:01:00 to 12:01:59) are 60 to 119 s apart, in either row order.
+{
+	AT='"Report from Nov 24, 2026, 12:00:00 PM"' line 1 75 10500 78 290
+	AT='"Captured at Nov 24, 2026, 12:01 PM GMT+9"' line 2 75 10500 78 290
+} >"$W/at-mixed-apart.jsonl"
+run "$W/at-mixed-apart.jsonl" --format json
+jq_is "a second, then a minute that starts 60 s later, are counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2]"
+has "a second, then a minute that starts 60 s later, are called apart" "2 回目は 1 回目と 12 個の値がすべて同じだが、計測日時が離れている（Report from Nov 24, 2026, 12:00:00 PM / Captured at Nov 24, 2026, 12:01 PM GMT+9）"
+{
+	AT='"Captured at Nov 24, 2026, 12:01 PM GMT+9"' line 1 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 12:00:00 PM"' line 2 75 10500 78 290
+} >"$W/at-mixed-apart-rev.jsonl"
+run "$W/at-mixed-apart-rev.jsonl" --format json
+jq_is "a minute, then a second 60 s before it starts, are counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2]"
+# One second less: 12:00:01 PM and 12:01 PM can be 59 s apart.
+{
+	AT='"Report from Nov 24, 2026, 12:00:01 PM"' line 1 75 10500 78 290
+	AT='"Captured at Nov 24, 2026, 12:01 PM GMT+9"' line 2 75 10500 78 290
+} >"$W/at-mixed-59.jsonl"
+run "$W/at-mixed-59.jsonl" --format json
+jq_is "a second, then a minute that starts 59 s later, are left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+has "a second, then a minute that starts 59 s later: the times cannot show it" "からは 60 秒以上離れていると確かめられない"
+
+# The end of the minute: 12:00 PM is 12:00:59 at the latest, so 12:01:59 PM is at least 60 s after it,
+# and 12:01:58 PM can be 59 s after it.
+{
+	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 1 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 12:01:59 PM"' line 2 75 10500 78 290
+} >"$W/at-mixed-end.jsonl"
+run "$W/at-mixed-end.jsonl" --format json
+jq_is "a minute, then a second 60 s after its last second, are counted" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1, 2]"
+{
+	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 1 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 12:01:58 PM"' line 2 75 10500 78 290
+} >"$W/at-mixed-end59.jsonl"
+run "$W/at-mixed-end59.jsonl" --format json
+jq_is "a minute, then a second 59 s after its last second, are left out" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+has "a minute, then a second 59 s after its last second: the times cannot show it" "からは 60 秒以上離れていると確かめられない"
+
+# A time to the second inside the other's minute is at most 59 s from it: a reuse, in either row order.
+{
+	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 1 75 10500 78 290
+	AT='"Report from Nov 24, 2026, 12:00:59 PM"' line 2 75 10500 78 290
+} >"$W/at-mixed-inside.jsonl"
+run "$W/at-mixed-inside.jsonl" --format json
+jq_is "a minute, then a second inside it, are a reuse" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+has "a minute, then a second inside it, are called a reuse" "2 回目は 1 回目と 12 個の値がすべて同じなので、PSI が結果を使い回したとみて除外した"
+{
+	AT='"Report from Nov 24, 2026, 12:00:59 PM"' line 1 75 10500 78 290
+	AT='"Captured at Nov 24, 2026, 12:00 PM GMT+9"' line 2 75 10500 78 290
+} >"$W/at-mixed-inside-rev.jsonl"
+run "$W/at-mixed-inside-rev.jsonl" --format json
+jq_is "a second, then the minute it is in, are a reuse" "[n for n, _ in d['summary']['formFactors']['mobile']['scores']]" "[1]"
+has "a second, then the minute it is in, are called a reuse" "2 回目は 1 回目と 12 個の値がすべて同じなので、PSI が結果を使い回したとみて除外した"
 
 # A month name that is not one cannot be read (and is not taken for another month).
 {
@@ -432,7 +496,47 @@ has "baseline warnings are prefixed" "psi-median: warning: baseline: 3 回目は
 has "CLS improvement is negative" "| CLS | 0.001（0.120 → -0.119） | 0.001（0.050 → -0.049） |"
 has "TBT change in ms" "| TBT | 60 ms（90 ms → -30 ms） | 210 ms（300 ms → -90 ms） |"
 
-# Changes that round to zero from below are shown as +0.0 s / +0.000, never -0.0 / -0.000.
+# The change is taken between the two values as the table shows them, so the three numbers of a cell
+# agree. 850 ms and 790 ms are both shown as 0.8 s: the change is +0.0 s, not the -0.1 s of the
+# unrounded values. Mobile has pairs that are shown the same; desktop has ties (950 ms is shown as
+# 0.9 s, 60.5 ms as 60 ms and 61.5 ms as 62 ms), where rounding another way would disagree again.
+{
+	printf '{"reportPath":"/analysis/https-example-com/s1","capturedAt":"2026/11/24 12:00:00","error":null,"mobile":{"score":75,"fcp":790,"lcp":790,"tbt":59.6,"cls":0.0006,"si":790},"desktop":{"score":84,"fcp":1051,"lcp":1900,"tbt":61.5,"cls":0.0026,"si":1051}}\n'
+} >"$W/shown-after.jsonl"
+{
+	printf '{"reportPath":"/analysis/https-example-com/s0","capturedAt":"2026/11/20 12:00:00","error":null,"mobile":{"score":75,"fcp":850,"lcp":850,"tbt":60.4,"cls":0.0014,"si":850},"desktop":{"score":84,"fcp":950,"lcp":1900,"tbt":60.5,"cls":0.0015,"si":950}}\n'
+} >"$W/shown-before.jsonl"
+run "$W/shown-after.jsonl" --baseline "$W/shown-before.jsonl"
+status "changes between shown values exit 0" 0
+has "an LCP shown the same before and after changes by +0.0 s" "| LCP | 0.8 s（0.8 s → +0.0 s） | 1.9 s（1.9 s → +0.0 s） |"
+has "FCP: shown the same, and 0.9 s to 1.1 s is +0.2 s" "| FCP | 0.8 s（0.8 s → +0.0 s） | 1.1 s（0.9 s → +0.2 s） |"
+has "Speed Index likewise" "| Speed Index | 0.8 s（0.8 s → +0.0 s） | 1.1 s（0.9 s → +0.2 s） |"
+has "TBT: shown the same, and 60 ms to 62 ms is +2 ms" "| TBT | 60 ms（60 ms → +0 ms） | 62 ms（60 ms → +2 ms） |"
+has "CLS: shown the same, and 0.002 to 0.003 is +0.001" "| CLS | 0.001（0.001 → +0.000） | 0.003（0.002 → +0.001） |"
+run "$W/shown-after.jsonl" --baseline "$W/shown-before.jsonl" --lang en
+has "--lang en change between shown values" "| LCP | 0.8 s (0.8 s, +0.0 s) | 1.9 s (1.9 s, +0.0 s) |"
+# The other way round the changes are negative, and still those of the shown values.
+run "$W/shown-before.jsonl" --baseline "$W/shown-after.jsonl"
+has "0.9 s after 1.1 s is -0.2 s" "| FCP | 0.8 s（0.8 s → +0.0 s） | 0.9 s（1.1 s → -0.2 s） |"
+has "60 ms after 62 ms is -2 ms" "| TBT | 60 ms（60 ms → +0 ms） | 60 ms（62 ms → -2 ms） |"
+has "0.002 after 0.003 is -0.001" "| CLS | 0.001（0.001 → +0.000） | 0.002（0.003 → -0.001） |"
+
+# A value below zero cannot come from PSI. A hand-written one that rounds to zero is shown as zero,
+# and its change as +0.0 s / +0.000, not as -0.0 s / -0.000.
+{
+	printf '{"reportPath":"/analysis/https-example-com/n1","capturedAt":"2026/11/24 12:00:00","error":null,"mobile":{"score":75,"fcp":1100,"lcp":-40,"tbt":-0.4,"cls":-0.0004,"si":2500},"desktop":{"score":84,"fcp":400,"lcp":1900,"tbt":210,"cls":0.001,"si":1200}}\n'
+} >"$W/below-after.jsonl"
+{
+	printf '{"reportPath":"/analysis/https-example-com/n0","capturedAt":"2026/11/20 12:00:00","error":null,"mobile":{"score":75,"fcp":1100,"lcp":40,"tbt":0.4,"cls":0.0004,"si":2500},"desktop":{"score":84,"fcp":400,"lcp":1900,"tbt":210,"cls":0.001,"si":1200}}\n'
+} >"$W/below-before.jsonl"
+run "$W/below-after.jsonl" --baseline "$W/below-before.jsonl"
+has "an LCP of -40 ms is shown as 0.0 s, changed by +0.0 s" "| LCP | 0.0 s（0.0 s → +0.0 s） |"
+has "a CLS of -0.0004 is shown as 0.000, changed by +0.000" "| CLS | 0.000（0.000 → +0.000） |"
+has "a TBT of -0.4 ms is shown as 0 ms, changed by +0 ms" "| TBT | 0 ms（0 ms → +0 ms） |"
+hasnt "no negative zero for a value below zero" "-0."
+
+# An LCP 40 ms faster and a CLS 0.0004 lower are shown the same before and after, so they change by
+# +0.0 s / +0.000, never -0.0 / -0.000.
 {
 	printf '{"reportPath":"/analysis/https-example-com/z1","capturedAt":"2026/11/24 12:00:00","error":null,"mobile":{"score":75,"fcp":1100,"lcp":10500,"tbt":60,"cls":0.001,"si":2500},"desktop":{"score":84,"fcp":400,"lcp":1900,"tbt":210,"cls":0.001,"si":1200}}\n'
 } >"$W/zero-after.jsonl"
@@ -443,8 +547,10 @@ run "$W/zero-after.jsonl" --baseline "$W/zero-before.jsonl"
 status "changes rounding to zero exit 0" 0
 has "an LCP 40 ms faster shows +0.0 s" "| LCP | 10.5 s（10.5 s → +0.0 s） |"
 has "a CLS 0.0004 lower shows +0.000" "| CLS | 0.001（0.001 → +0.000） |"
-has "a TBT 0.4 ms lower shows +0 ms" "| TBT | 60 ms（60 ms → +0 ms） |"
 hasnt "no negative zero anywhere" "→ -0"
+# These two never had a negative zero to lose (a whole number is not printed as "-0") and passed
+# before PR #64 as well: they pin the plus sign of a zero change.
+has "a TBT 0.4 ms lower shows +0 ms" "| TBT | 60 ms（60 ms → +0 ms） |"
 has "an equal score shows +0" "| モバイル | 75 | **75** | 75 | +0 |"
 
 # Scores that are not integers (hand-written rows) are compared without a Traceback.
@@ -456,6 +562,21 @@ status "float scores with a baseline exit 0" 0
 hasnt "float scores with a baseline do not raise" "Traceback"
 has "a whole float score change is shown as points" "| モバイル | 75.0 | **75.0** | 62 | +13 |"
 has "a fractional score change keeps one decimal" "| デスクトップ | 84.5 | **84.5** | 57 | +27.5 |"
+
+# A fractional score change that rounds to zero is +0.0 from either side: 84.54 -> 84.5 is -0.04,
+# which Python prints as -0.0. A real fractional drop keeps its minus.
+{
+	printf '{"reportPath":"/analysis/https-example-com/f0","capturedAt":"2026/11/20 12:00:00","error":null,"mobile":{"score":74.96,"fcp":1100,"lcp":10500,"tbt":60,"cls":0.001,"si":2500},"desktop":{"score":84.54,"fcp":400,"lcp":1900,"tbt":210,"cls":0.001,"si":1200}}\n'
+} >"$W/float-before.jsonl"
+run "$W/float.jsonl" --baseline "$W/float-before.jsonl"
+has "a score 0.04 lower shows +0.0, not -0.0" "| デスクトップ | 84.5 | **84.5** | 84.54 | +0.0 |"
+has "a score 0.04 higher shows +0.0" "| モバイル | 75.0 | **75.0** | 74.96 | +0.0 |"
+{
+	printf '{"reportPath":"/analysis/https-example-com/f2","capturedAt":"2026/11/20 12:00:00","error":null,"mobile":{"score":76.5,"fcp":1100,"lcp":10500,"tbt":60,"cls":0.001,"si":2500},"desktop":{"score":85.0,"fcp":400,"lcp":1900,"tbt":210,"cls":0.001,"si":1200}}\n'
+} >"$W/float-higher.jsonl"
+run "$W/float.jsonl" --baseline "$W/float-higher.jsonl"
+has "a fractional score drop keeps its minus" "| デスクトップ | 84.5 | **84.5** | 85.0 | -0.5 |"
+has "a larger fractional score drop keeps its minus" "| モバイル | 75.0 | **75.0** | 76.5 | -1.5 |"
 
 # A baseline with no usable run is an input error, like the measured runs.
 printf '# nothing yet\n' >"$W/base-empty.jsonl"
