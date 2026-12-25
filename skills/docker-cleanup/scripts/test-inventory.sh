@@ -1,0 +1,499 @@
+#!/usr/bin/env bash
+# Scenario tests for inventory.py against a stand-in for docker (no Docker, no network).
+# Usage: bash test-inventory.sh [path/to/inventory.py]
+# PYTHON=/usr/bin/python3 runs the script with another python3.
+# The helper functions are called through expect.
+# shellcheck disable=SC2329
+set -uo pipefail
+
+SCRIPT="${1:-$(cd "$(dirname "$0")" && pwd)/inventory.py}"
+PYTHON="${PYTHON:-python3}"
+W="$(mktemp -d)"
+trap 'rm -rf "$W"' EXIT
+cd "$W" || exit 2
+REAL="$(pwd -P)"
+PASS=0
+FAIL=0
+export HOME="$W/home"
+export STUB="$W/stub"
+export DOCKER_CLEANUP_DOCKER="$W/stub-docker"
+unset WP_ENV_HOME DOCKER_CLEANUP_KNOWN
+mkdir -p "$HOME" "$STUB"
+
+ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
+# expect NAME CMD...: CMD must succeed.
+expect() {
+	local name="$1"
+	shift
+	if "$@"; then ok "$name"; else
+		bad "$name"
+		printf '%s\n' "exit $RC" "$OUT" "$ERR" | LC_ALL=C sed 's/^/         | /'
+	fi
+}
+# run ARGS...: stdout in $OUT, stderr in $ERR, the exit status in $RC.
+run() {
+	"$PYTHON" -B "$SCRIPT" "$@" >"$W/out" 2>"$W/err"
+	RC=$?
+	OUT="$(cat "$W/out")"
+	ERR="$(cat "$W/err")"
+}
+status() { [ "$RC" -eq "$1" ]; }
+out_has() { LC_ALL=C grep -qF -- "$1" <<<"$OUT"; }
+out_line() { LC_ALL=C grep -qxF -- "$1" <<<"$OUT"; }
+err_has() { LC_ALL=C grep -qF -- "$1" <<<"$ERR"; }
+# row TIER KIND NAME [TEXT]: a row with these three cells first (and TEXT in its last cell).
+row() {
+	LC_ALL=C awk -F'\t' -v t="$1" -v k="$2" -v n="$3" -v w="${4-}" \
+		'$1 == t && $2 == k && $3 == n && (w == "" || index($6, w)) { found = 1 } END { exit !found }' <<<"$OUT"
+}
+# named NAME: some row is about NAME, in any tier.
+named() { LC_ALL=C awk -F'\t' -v n="$1" '$3 == n { found = 1 } END { exit !found }' <<<"$OUT"; }
+# failed TEXT: exit 2, the script's own message, nothing on stdout.
+failed() { status 2 && err_has "inventory.py: $1" && [ -z "$OUT" ]; }
+# called KEY: the stand-in was called with KEY as its first argument since the log was emptied.
+called() { LC_ALL=C awk -v k="$1" 'prev == "--call" && $0 == k { found = 1 } { prev = $0 } END { exit !found }' "$STUB/log"; }
+md5_of() { "$PYTHON" -c 'import hashlib, sys; print(hashlib.md5(sys.argv[1].encode()).hexdigest())' "$1"; }
+
+# ---- the stand-in for docker ---------------------------------------------------
+cat >"$W/stub-docker" <<'STUBDOCKER'
+#!/usr/bin/env bash
+# Answers from the files in $STUB, and logs every argument on a line of its own.
+printf '%s\n' '--call' "$@" >>"$STUB/log"
+case "$1" in volume | image | system) key="$1 $2" ;; *) key="$1" ;; esac
+if [ -f "$STUB/fail" ] && LC_ALL=C grep -qxF -- "$key" "$STUB/fail"; then
+	echo "Cannot connect to the Docker daemon" >&2
+	exit 1
+fi
+case "$key" in
+ps) cat "$STUB/ps" ;;
+inspect) cat "$STUB/inspect.json" ;;
+'volume ls') cat "$STUB/volumes" ;;
+'volume inspect') cat "$STUB/volume-inspect.json" ;;
+'system df') cat "$STUB/df.json" ;;
+'image inspect') LC_ALL=C grep -qxF -- "$3" "$STUB/local-images" ;;
+'image ls') cat "$STUB/images.jsonl" ;;
+run) cat "$STUB/run.out" ;;
+*)
+	echo "stub docker: unexpected $*" >&2
+	exit 64
+	;;
+esac
+STUBDOCKER
+chmod +x "$W/stub-docker"
+
+# ---- the machine ---------------------------------------------------------------
+# alpha: a running wp-env environment (md5 name) and a second, container-less one
+#   (descriptive name) for the same config file.
+# beta: a stopped wp-env environment. gamma: a stopped compose project, and a
+#   stopped test database that bin/test-db.sh starts with docker run.
+# gone/wt.Tmp: a removed worktree whose environment is left (Compose spells the
+#   project without the dot and in lower case).
+mkdir -p dev/alpha dev/beta/sub dev/gamma/bin dev/empty
+echo '{}' >dev/alpha/.wp-env.json
+echo '{}' >dev/beta/.wp-env.json
+printf '%s\n' '#!/bin/sh' 'docker run -d --name gamma-phpunit-db mysql:8.0' >dev/gamma/bin/test-db.sh
+A="$(md5_of "$REAL/dev/alpha/.wp-env.json")"
+A2="wp-env-alpha-${A:0:8}"
+B="$(md5_of "$REAL/dev/beta/.wp-env.json")"
+GH="$(md5_of "$REAL/gone/wt.Tmp/.wp-env.json")"
+G="wp-env-wttmp-${GH:0:8}"
+GDIR="wp-env-wt.Tmp-${GH:0:8}"
+# An environment named from /tmp/..., where the directory is asked for as /private/tmp/... .
+H="$(md5_of /tmp/docker-cleanup-test-gone/wt/.wp-env.json)"
+U=0123456789abcdef0123456789abcdef
+ANON1=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+ANON2=b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+ANON3=c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
+DANGLING=sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+mkdir -p "$HOME/.wp-env/$A" "$HOME/.wp-env/$A2" "$HOME/.wp-env/$GDIR" "$HOME/.wp-env/not-an-environment"
+cat >"$HOME/.wp-env/$GDIR/docker-compose.yml" <<COMPOSE
+services:
+  wordpress:
+    volumes: &ref_1
+      - >-
+        $HOME/.wp-env/$GDIR/WordPress:/var/www/html
+      - 'user-home:/home/someone'
+      - >-
+        $REAL/gone/wt.Tmp/plugin:/var/www/html/wp-content/plugins/plugin
+COMPOSE
+
+"$PYTHON" -B - "$REAL" "$STUB" "$HOME" "$A" "$B" "$G" "$H" <<'FIXTURE' || exit 2
+import hashlib
+import json
+import sys
+
+real, stub, home, A, B, G, H = sys.argv[1:8]
+A2 = 'wp-env-alpha-' + A[:8]
+U = '0123456789abcdef0123456789abcdef'
+ANON1, ANON2, ANON3 = 'a1' * 32, 'b2' * 32, 'c3' * 32
+containers, volumes, images = [], [], []
+
+
+def container(name, status, image, project=None, workdir=None, holds=(), binds=()):
+    labels = {}
+    if project:
+        labels = {'com.docker.compose.project': project, 'com.docker.compose.service': name,
+                  'com.docker.compose.project.working_dir': workdir or '%s/.wp-env/%s' % (home, project)}
+    live = status == 'running'
+    containers.append({
+        'Id': hashlib.sha256(name.encode()).hexdigest(), 'Name': '/' + name, 'Created': '2026-11-01T00:00:00Z',
+        'Image': 'sha256:' + hashlib.sha256(image.encode()).hexdigest(),
+        'State': {'Status': status, 'Running': live, 'StartedAt': '2026-11-20T00:00:00Z',
+                  'FinishedAt': '0001-01-01T00:00:00Z' if live else '2026-11-27T01:02:03Z'},
+        'Config': {'Image': image, 'Labels': labels},
+        'Mounts': [{'Type': 'volume', 'Name': v, 'Source': '/var/lib/docker/volumes/%s/_data' % v,
+                    'Destination': '/var/lib/mysql'} for v in holds]
+        + [{'Type': 'bind', 'Source': b, 'Destination': '/mnt'} for b in binds]})
+
+
+def volume(name, size, project=None, key=None):
+    labels = None
+    if project:
+        labels = {'com.docker.compose.project': project, 'com.docker.compose.volume': key}
+    elif len(name) == 64:
+        labels = {'com.docker.volume.anonymous': ''}
+    volumes.append(({'Name': name, 'CreatedAt': '2026-10-09T00:00:00Z', 'Labels': labels, 'Driver': 'local'},
+                    {'Name': name, 'Size': size, 'Links': '0'}))
+
+
+def image(repository, tag, unique, counted='0', ident=None):
+    images.append({'Repository': repository, 'Tag': tag, 'UniqueSize': unique, 'Size': '1GB', 'Containers': counted,
+                   'ID': ident or 'sha256:' + hashlib.sha256(('%s:%s' % (repository, tag)).encode()).hexdigest(),
+                   'CreatedAt': '2026-12-15 10:00:00 +0900 JST'})
+
+
+# alpha, running, under its md5 name
+container(A + '-wordpress-1', 'running', A + '-wordpress', A)
+container(A + '-mysql-1', 'running', 'mariadb:lts', A, holds=[A + '_mysql'])
+container(A + '-tests-mysql-1', 'running', 'mariadb:lts', A, holds=[A + '_mysql-test'])
+container(A + '-cli-1', 'exited', A + '-cli', A)
+volume(A + '_mysql', '200MB', A, 'mysql')
+volume(A + '_mysql-test', '210MB', A, 'mysql-test')
+image(A + '-wordpress', 'latest', '80kB', '1')
+image(A + '-cli', 'latest', '27kB', '1')
+image(A + '-tests-wordpress', 'latest', '81kB')
+# alpha again, no containers, under its descriptive name
+volume(A2 + '_mysql', '170MB', A2, 'mysql')
+volume(A2 + '_user-home', '9MB', A2, 'user-home')
+volume(A2 + '_mysql-test', '100MB', A2, 'mysql-test')
+volume(A2 + '_tests-user-home', '10MB', A2, 'tests-user-home')
+image(A2 + '-tests-wordpress', 'latest', '2MB')
+image(A2 + '-cli', 'latest', '1MB')
+# beta, stopped
+container(B + '-wordpress-1', 'exited', B + '-wordpress', B)
+container(B + '-mysql-1', 'exited', 'mariadb:lts', B, holds=[B + '_mysql'])
+container(B + '-tests-mysql-1', 'exited', 'mariadb:lts', B, holds=[B + '_mysql-test'])
+volume(B + '_mysql', '180MB', B, 'mysql')
+volume(B + '_mysql-test', '185MB', B, 'mysql-test')
+image(B + '-wordpress', 'latest', '80kB', '1')
+# gamma: a compose project, and a test database outside it
+container('gamma-db-1', 'exited', 'mysql:8.0', 'gamma', workdir=real + '/dev/gamma', holds=['gamma_data'])
+volume('gamma_data', '250MB', 'gamma', 'data')
+container('gamma-phpunit-db', 'exited', 'mysql:8.0', holds=[ANON1, 'phpunit-named'])
+volume(ANON1, '700MB')
+volume('phpunit-named', '0B')
+image('mysql', '8.0', '1GB', '2')
+# the environment of a removed worktree
+volume(G + '_mysql', '160MB', G, 'mysql')
+volume(G + '_mysql-test', '50MB', G, 'mysql-test')
+volume(H + '_mysql-test', '5MB', H, 'mysql-test')
+# nothing says what these are
+volume(U + '_mysql', '150MB', U, 'mysql')
+volume(ANON2, '206MB')
+volume('scratch-data', '0B')
+volume('shop_database', '21GB', 'shop', 'database')
+image('mysql', '8.4', '100MB')
+image('busybox', 'latest', '6MB')
+image('mirror', '1', '6MB', ident='sha256:' + hashlib.sha256(b'busybox:latest').hexdigest())
+image('<none>', '<none>', '30MB', ident='sha256:' + 'd' * 64)
+image('counted', '1', '5MB', '1')
+# running, outside compose
+container('live-db', 'running', 'mariadb:lts', holds=[ANON3])
+volume(ANON3, '300MB')
+image('mariadb', 'lts', '400MB', '4')
+
+with open(stub + '/ps', 'w') as out:
+    out.write(''.join(c['Id'] + '\n' for c in containers))
+with open(stub + '/inspect.json', 'w') as out:
+    json.dump(containers, out)
+with open(stub + '/volumes', 'w') as out:
+    out.write(''.join(v[0]['Name'] + '\n' for v in volumes))
+with open(stub + '/volume-inspect.json', 'w') as out:
+    json.dump([v[0] for v in volumes], out)
+with open(stub + '/df.json', 'w') as out:
+    # system df has one row per image: a second tag of an image is not in it
+    json.dump({'Images': list({i['ID']: i for i in images}.values()), 'Containers': [],
+               'Volumes': [v[1] for v in volumes], 'BuildCache': []}, out)
+with open(stub + '/images.jsonl', 'w') as out:
+    out.write(''.join(json.dumps(dict(i, UniqueSize='N/A')) + '\n' for i in images))
+with open(stub + '/local-images', 'w') as out:
+    out.write('busybox:latest\n')
+FIXTURE
+: >"$STUB/run.out"
+: >"$STUB/log"
+NOLEDGER="$W/no-ledger.json"
+
+# ---- all -------------------------------------------------------------------------
+run all --known "$NOLEDGER" --root "$W/dev"
+t() { status 0 && row disposable volume "${A2}_mysql-test" 'wp-env tests data (mysql-test)' && row disposable volume "${A2}_tests-user-home"; }
+expect "all: the tests volumes of an environment without containers are disposable" t
+t() { row disposable image "${A2}-tests-wordpress:latest" 'built by wp-env' && row disposable image "${A2}-cli:latest"; }
+expect "all: its images that no container uses are disposable" t
+expect "all: an untagged image that no container uses is disposable" row disposable image "$DANGLING" 'untagged'
+t() { row ask volume "${A2}_mysql" 'data of the project (mysql)' && row ask volume "${A2}_user-home"; }
+expect "all: the development volumes of a known project are asked about" t
+t() { row ask container "${B}-mysql-1" "exited since 2026-11-27; holds ${B}_mysql" && row ask volume "${B}_mysql" "attached to stopped container ${B}-mysql-1"; }
+expect "all: a stopped environment is asked about, container and volume" t
+expect "all: a tests volume that a stopped container holds is not disposable" row ask volume "${B}_mysql-test" 'free only once that is removed'
+t() { row ask container gamma-db-1 && row ask volume gamma_data; }
+expect "all: a compose project is known by its working_dir" t
+t() { row unknown container gamma-phpunit-db 'holds a1a1a1a1a1a1' && row unknown volume "$ANON1" 'docker rm -v takes it along'; }
+expect "all: a stopped container outside compose is unknown, with its anonymous volume" t
+t() { row unknown volume "${G}_mysql" && row disposable volume "${G}_mysql-test"; }
+expect "all: an environment whose source is gone: development data unknown, tests data disposable" t
+expect "all: a project that matches no config file is unknown" row unknown volume "${U}_mysql"
+t() { row unknown volume "$ANON2" 'anonymous, unattached, created 2026-10-09: look inside with peek' && row unknown volume scratch-data 'no compose label'; }
+expect "all: unattached volumes of no project are unknown" t
+t() { row unknown image mysql:8.4 'no container uses it' && row unknown image busybox:latest; }
+expect "all: a pulled image that no container uses is unknown" t
+t() { row unknown image mirror:1 'the same image is also tagged busybox:latest' && row unknown image busybox:latest 'the same image is also tagged mirror:1'; }
+expect "all: a second tag of one image is listed, though docker system df leaves it out" t
+expect "all: an image with two tags is counted once" out_line '# unknown: 1 container, 7 volume, 3 image, 1 wpenv-dir; volumes 22.2GB, images 106.0MB (their own layers only)'
+t() { row ask wpenv-dir "$A2" 'no containers' && row unknown wpenv-dir "$GDIR"; }
+expect "all: the directories in the wp-env home are listed under the directory's own name" t
+t() { status 0 && ! named not-an-environment; }
+expect "all: another directory in the wp-env home is not listed" t
+t() { status 0 && ! named "${A}_mysql" && ! named live-db && out_line '# rows of the tier keep are counted above, not listed (--show-keep)'; }
+expect "all: rows of the tier keep are not listed" t
+expect "all: the second name of one config file is noted" out_line "$(printf 'project\t%s\tno-containers\t%s/dev/alpha/.wp-env.json (config path)\t2 environments for one config file: %s' "$A2" "$W" "$A")"
+expect "all: a source that is gone is noted, from the compose file wp-env wrote" out_line "$(printf 'project\t%s\tno-containers\t%s/gone/wt.Tmp/plugin (docker-compose.yml in the wp-env home)\tthe source is no longer on disk' "$G" "$REAL")"
+expect "all: the totals count each tier" out_line '# disposable: 4 volume, 3 image; volumes 165.0MB, images 33.0MB (their own layers only)'
+
+run all --known "$NOLEDGER" --root "$W/dev" --show-keep
+t() { status 0 && row keep container "${A}-mysql-1" running && row keep volume "${A}_mysql" "attached to running container ${A}-mysql-1"; }
+expect "all --show-keep: what runs, and what it holds, is kept" t
+t() { row keep container "${A}-cli-1" 'its project has running containers' && row keep image "${A}-tests-wordpress:latest" 'its project has running containers'; }
+expect "all --show-keep: everything of a running project is kept" t
+expect "all --show-keep: an image is kept for a stopped container that names it without a tag" row keep image "${B}-wordpress:latest" "used by 1 container(s), such as ${B}-wordpress-1"
+expect "all --show-keep: an image is kept when only docker's count says it is used" row keep image counted:1 'docker counts 1 container(s) that use it'
+t() { row keep container live-db running && row keep volume "$ANON3" 'attached to running container live-db'; }
+expect "all --show-keep: a running container outside compose keeps its anonymous volume" t
+
+# ---- repo ------------------------------------------------------------------------
+run repo --known "$NOLEDGER" "$W/dev/alpha"
+t() { status 0 && out_has "$(printf 'project\t%s\trunning\t' "$A")" && out_has "$(printf 'project\t%s\tno-containers\t' "$A2")"; }
+expect "repo: both environments of the config file are found, by the resolved path too" t
+t() { row keep volume "${A}_mysql-test" && row disposable volume "${A2}_mysql-test" && row ask volume "${A2}_mysql"; }
+expect "repo: the running environment is kept, the left-over one is sorted" t
+t() { status 0 && ! named "${B}_mysql" && ! named "$ANON2" && ! named mysql:8.4; }
+expect "repo: nothing of another repository is listed" t
+expect "repo: the rest of the machine is counted" out_line '# not shown: 28 other objects on this machine (inventory.py all)'
+expect "repo: unattached volumes of no project are pointed out" out_has '# 2 unattached volumes on this machine belong to no project'
+
+run repo --known "$NOLEDGER" "$W/dev/gamma"
+t() { status 0 && out_line "$(printf 'container\tgamma-phpunit-db\tnamed in %s/dev/gamma/bin/test-db.sh:2' "$W")"; }
+expect "repo: a container that a script of the repository names belongs to it" t
+t() { row ask container gamma-phpunit-db && row ask volume "$ANON1" 'docker rm -v takes it along' && row ask volume gamma_data; }
+expect "repo: that container and its anonymous volume are asked about, not unknown" t
+
+run repo --known "$NOLEDGER" "$W/gone/wt.Tmp"
+t() { status 0 && out_has "$(printf 'project\t%s\tno-containers\t%s/gone/wt.Tmp/.wp-env.json (config path)\tthe source is no longer on disk' "$G" "$W")"; }
+expect "repo: a directory that is gone still names its environment" t
+t() { row ask volume "${G}_mysql" && row disposable volume "${G}_mysql-test" && row ask wpenv-dir "$GDIR"; }
+expect "repo: that environment is sorted as a known one" t
+
+run repo --known "$NOLEDGER" "$W/dev/empty"
+t() { status 0 && out_line '# nothing in Docker belongs to these directories'; }
+expect "repo: a directory with nothing in Docker says so" t
+
+ln -s "$W/dev/alpha" "$W/link-alpha"
+run repo --known "$NOLEDGER" "$W/link-alpha"
+t() { status 0 && row disposable volume "${A2}_mysql-test" && row keep volume "${A}_mysql"; }
+expect "repo: a symbolic link to the repository finds its environments" t
+run repo --known "$NOLEDGER" /private/tmp/docker-cleanup-test-gone/wt
+t() { status 0 && row disposable volume "${H}_mysql-test"; }
+expect "repo: a path under /private finds the environment named from the path without it" t
+
+if git init -q "$W/dev/beta" >/dev/null 2>&1; then
+	cd "$W/dev/beta/sub" || exit 2
+	run repo --known "$NOLEDGER"
+	cd "$W" || exit 2
+	t() { status 0 && row ask container "${B}-mysql-1" && row keep image "${B}-wordpress:latest"; }
+	expect "repo: without a directory, the git work tree around the current directory" t
+else
+	echo "  skip - repo without a directory (git init failed)"
+fi
+
+# ---- the ledger ------------------------------------------------------------------
+ledger() { printf '{"entries": [%s]}\n' "$1" >"$W/known.json"; }
+entry() { printf '{"kind": "%s", "name": "%s", "verdict": "%s", "note": "%s"}' "$1" "$2" "$3" "${4-a note}"; }
+
+run all --known "$NOLEDGER" --root "$W/dev"
+expect "ledger: without an entry, a volume of an unknown project is unknown" row unknown volume shop_database
+ledger "$(entry project shop keep 'the client site')"
+run all --known "$W/known.json" --root "$W/dev" --show-keep
+expect "ledger: a project recorded keep keeps its volumes" row keep volume shop_database 'recorded keep: the client site'
+ledger "$(entry container gamma-phpunit-db disposable 'PHPUnit database')"
+run all --known "$W/known.json" --root "$W/dev"
+t() { row disposable container gamma-phpunit-db 'recorded disposable: PHPUnit database; exited since 2026-11-27' && row disposable volume "$ANON1"; }
+expect "ledger: a container recorded disposable takes its anonymous volume along" t
+expect "ledger: a named volume of that container is still asked about" row ask volume phpunit-named 'the record of the container does not cover it'
+ledger "$(entry container gamma-phpunit-db disposable), $(entry volume phpunit-named disposable 'a cache')"
+run all --known "$W/known.json" --root "$W/dev"
+expect "ledger: a named volume goes with its container when it is recorded disposable itself" row disposable volume phpunit-named 'free only once that is removed'
+ledger "$(entry project "$B" disposable), $(entry volume "${B}_mysql" keep 'real orders')"
+run all --known "$W/known.json" --root "$W/dev" --show-keep
+t() { row disposable container "${B}-tests-mysql-1" && row disposable volume "${B}_mysql-test" && row keep volume "${B}_mysql" 'recorded keep: real orders'; }
+expect "ledger: a keep wins over a disposable" t
+ledger "$(entry volume "${A}_mysql" disposable), $(entry project "$A" disposable)"
+run all --known "$W/known.json" --root "$W/dev" --show-keep
+t() { row keep volume "${A}_mysql" 'attached to running container' && row keep container "${A}-cli-1" 'its project has running containers'; }
+expect "ledger: a disposable does not release what runs" t
+
+printf '{"entries": [' >"$W/known.json"
+: >"$STUB/log"
+run all --known "$W/known.json" --root "$W/dev"
+t() { failed "$W/known.json: cannot be read as JSON" && [ ! -s "$STUB/log" ]; }
+expect "ledger: one that cannot be read stops the run before docker is asked" t
+ledger "$(entry network shop keep)"
+run repo --known "$W/known.json" "$W/dev/alpha"
+expect "ledger: an entry of another kind stops the run" failed "$W/known.json: entry 1: kind must be one of project, container, volume, image, database"
+ledger "$(entry volume "$ANON2" disposable)"
+run recheck --known "$W/known.json" "volume:$ANON2"
+expect "ledger: an anonymous volume's id is not accepted as a name" failed "$W/known.json: entry 1: an id is not a stable name"
+ledger "$(entry project shop keep), $(entry project shop disposable)"
+run all --known "$W/known.json"
+expect "ledger: an entry recorded twice stops the run" failed "$W/known.json: entry 2: project shop is recorded twice"
+
+# ---- recheck ---------------------------------------------------------------------
+run recheck --known "$NOLEDGER" "volume:${A2}_mysql-test" "image:${A2}-cli" "wpenv-dir:$GDIR" container:gamma-phpunit-db
+t() { status 0 && out_has "$(printf 'ok\tvolume\t%s_mysql-test\t' "$A2")" && out_has "$(printf 'ok\timage\t%s-cli\t' "$A2")" && out_has "$(printf 'ok\twpenv-dir\t%s\t' "$GDIR")" && out_has "$(printf 'ok\tcontainer\tgamma-phpunit-db\t')"; }
+expect "recheck: names that may still go are ok, an image without its :latest too" t
+run recheck --known "$NOLEDGER" "volume:${A2}_mysql" "volume:${A}_mysql" "wpenv-dir:$A"
+t() { status 1 && out_has "$(printf 'ok\tvolume\t%s_mysql\t' "$A2")" && out_line "$(printf 'REFUSED\tvolume\t%s_mysql\tattached to running container %s-mysql-1' "$A" "$A")" && out_line "$(printf 'REFUSED\twpenv-dir\t%s\tits project has running containers' "$A")"; }
+expect "recheck: what is kept is refused, the others stay ok" t
+run recheck --known "$NOLEDGER" volume:removed_meanwhile
+t() { status 1 && out_line "$(printf 'REFUSED\tvolume\tremoved_meanwhile\tnot there (already removed, or another name)')"; }
+expect "recheck: a name that is not there is refused" t
+ledger "$(entry project "$A2" keep 'still needed')"
+run recheck --known "$W/known.json" "volume:${A2}_mysql-test"
+t() { status 1 && out_line "$(printf 'REFUSED\tvolume\t%s_mysql-test\trecorded keep: still needed' "$A2")"; }
+expect "recheck: a keep recorded since the listing refuses" t
+run recheck --known "$NOLEDGER" image:mirror:1
+t() { status 0 && out_has "$(printf 'ok\timage\tmirror:1\t')"; }
+expect "recheck: a second tag of an image is found" t
+run recheck --known "$NOLEDGER" "${A2}_mysql-test"
+expect "recheck: a name without its kind is a usage error" failed "${A2}_mysql-test: write <kind>:<name>"
+
+# ---- docker fails ----------------------------------------------------------------
+echo 'system df' >"$STUB/fail"
+run all --known "$NOLEDGER" --root "$W/dev"
+expect "docker fails: all prints no partial list" failed 'docker system df failed (exit 1): Cannot connect to the Docker daemon'
+echo 'ps' >"$STUB/fail"
+run repo --known "$NOLEDGER" "$W/dev/alpha"
+expect "docker fails: repo does not say that nothing belongs to the directory" failed 'docker ps -aq failed (exit 1): Cannot connect to the Docker daemon'
+echo 'image ls' >"$STUB/fail"
+run all --known "$NOLEDGER" --root "$W/dev"
+expect "docker fails: a failed image ls does not read as no images" failed 'docker image ls failed (exit 1)'
+echo 'volume inspect' >"$STUB/fail"
+run recheck --known "$NOLEDGER" "volume:${A2}_mysql-test"
+expect "docker fails: recheck is exit 2, with no ok line" failed 'docker volume inspect failed (exit 1)'
+rm "$STUB/fail"
+cp "$STUB/inspect.json" "$W/inspect.keep"
+echo 'not json' >"$STUB/inspect.json"
+run all --known "$NOLEDGER" --root "$W/dev"
+expect "docker fails: an answer that is not JSON stops the run" failed 'docker inspect did not print JSON'
+echo '{}' >"$STUB/inspect.json"
+run all --known "$NOLEDGER" --root "$W/dev"
+expect "docker fails: JSON of another shape stops the run" failed 'docker inspect printed JSON of another shape than expected'
+cp "$W/inspect.keep" "$STUB/inspect.json"
+cp "$STUB/df.json" "$W/df.keep"
+echo '{"Images": [], "Volumes": ["text"]}' >"$STUB/df.json"
+run recheck --known "$NOLEDGER" "volume:${A2}_mysql-test"
+expect "an error nobody foresaw is exit 2 in recheck, never its verdict 1" failed 'unexpected AttributeError'
+cp "$W/df.keep" "$STUB/df.json"
+DOCKER_CLEANUP_DOCKER="$W/no-such-docker" run all --known "$NOLEDGER" --root "$W/dev"
+expect "docker fails: a docker that is not installed stops the run" failed "cannot run $W/no-such-docker"
+
+# ---- peek ------------------------------------------------------------------------
+printf '0\td\t1760000000\tmysql\n0\tf\t1760000000\tibdata1\n0\td\t1763000000\twordpress_test\n0\td\t1763000000\ttests@002dwordpress\n0\td\t1760000000\t#innodb_temp\n0\tend\n1\tend\n2\td\t1763000000\twp-content\n2\tf\t1750000000\tindex.php\n2\tend\n' >"$STUB/run.out"
+: >"$STUB/log"
+run peek --known "$NOLEDGER" "$ANON2" scratch-data gamma_data
+t() { status 0 && out_line "$(printf 'peek\t%s\tmysql\tdatabases=tests-wordpress,wordpress_test\tnewest=2025-11-13\tnot recorded: tests-wordpress, wordpress_test' "$ANON2")"; }
+expect "peek: a MySQL data directory is shown as its databases, with their real names" t
+expect "peek: an empty volume says so" out_line "$(printf 'peek\tscratch-data\tempty\t-\tnewest=-\tnothing in it')"
+expect "peek: other volumes show their top level" out_line "$(printf 'peek\tgamma_data\tfiles\tentries=2\tnewest=2025-11-13\twp-content/, index.php')"
+mounts() { LC_ALL=C awk 'prev == "-v" { print } { prev = $0 }' "$STUB/log"; }
+t() { [ "$(mounts | LC_ALL=C grep -c ':ro$')" -eq 3 ] && [ "$(mounts | LC_ALL=C grep -c '')" -eq 3 ] && mounts | LC_ALL=C grep -qxF -- "$ANON2:/v/0:ro"; }
+expect "peek: every volume is mounted read-only" t
+flags() { LC_ALL=C awk -v a="$1" -v b="${2-}" '$0 == a && b == "" { found = 1 } prev == a && $0 == b { found = 1 } { prev = $0 } END { exit !found }' "$STUB/log"; }
+t() { called run && flags --rm && flags --network none && flags --pull never && flags --read-only; }
+expect "peek: the container is removed afterwards, has no network, and pulls nothing" t
+
+ledger "$(entry database wordpress_test disposable), $(entry database tests-wordpress disposable)"
+run peek --known "$W/known.json" "$ANON2"
+t() { status 0 && out_has 'every database is recorded disposable'; }
+expect "peek: databases that are all recorded disposable say so" t
+ledger "$(entry database wordpress_test disposable), $(entry database tests-wordpress keep)"
+run peek --known "$W/known.json" "$ANON2"
+t() { status 0 && out_has 'holds a database recorded keep: tests-wordpress'; }
+expect "peek: one database recorded keep is named" t
+
+: >"$STUB/log"
+run peek --known "$NOLEDGER" "$ANON2" no-such-volume
+t() { failed 'no-such-volume: no such volume (docker would create it)' && ! called run; }
+expect "peek: a volume that does not exist is refused before docker run" t
+: >"$STUB/log"
+run peek --known "$NOLEDGER" "$W/dev"
+t() { failed "$W/dev: not a volume name (a path would be mounted from this computer)" && [ ! -s "$STUB/log" ]; }
+expect "peek: a path is refused before docker is asked" t
+: >"$STUB/local-images"
+: >"$STUB/log"
+run peek --known "$NOLEDGER" "$ANON2"
+t() { failed 'neither busybox:latest nor alpine:latest is here to look with, and nothing is pulled' && ! called run; }
+expect "peek: without a local image, nothing is pulled" t
+run peek --known "$NOLEDGER" --image mine:1 "$ANON2"
+expect "peek: an image that is not here is refused" failed 'mine:1: no such local image, and nothing is pulled'
+echo 'busybox:latest' >"$STUB/local-images"
+printf '0\tunreadable\n' >"$STUB/run.out"
+run peek --known "$NOLEDGER" "$ANON2"
+expect "peek: a volume that cannot be read is not called empty" failed "$ANON2: cannot be read"
+: >"$STUB/run.out"
+run peek --known "$NOLEDGER" "$ANON2"
+expect "peek: no answer for a volume is not called empty" failed "$ANON2: the container gave no answer for it"
+
+# ---- record ----------------------------------------------------------------------
+DEFAULT="$HOME/.config/docker-cleanup/known.json"
+run record project shop keep --note 'the client site'
+t() { status 0 && out_line "$(printf 'recorded\tproject\tshop\tkeep\t%s' "$DEFAULT")" && [ -f "$DEFAULT" ]; }
+expect "record: the ledger is made in its default place" t
+run all --root "$W/dev" --show-keep
+expect "record: the default ledger is read without --known" row keep volume shop_database 'recorded keep: the client site'
+cp "$DEFAULT" "$W/known.before"
+run record project shop disposable --note 'a mistake'
+t() { failed 'project shop is recorded keep (the client site). Pass --replace to change the verdict' && cmp -s "$DEFAULT" "$W/known.before"; }
+expect "record: a verdict is not changed without --replace, and the file stays as it was" t
+run record project shop keep --note 'the client site, live orders'
+run all --root "$W/dev" --show-keep
+expect "record: the same verdict again renews the note" row keep volume shop_database 'recorded keep: the client site, live orders'
+run record project shop disposable --note 'the site moved away' --replace
+run all --root "$W/dev"
+t() { status 0 && row disposable volume shop_database 'recorded disposable: the site moved away' && [ "$(LC_ALL=C grep -c '"name": "shop"' "$DEFAULT")" -eq 1 ]; }
+expect "record: --replace changes the verdict, in one entry" t
+run record --known "$W/known-env.json" volume "$ANON2" disposable --note 'an id'
+t() { failed "volume $ANON2: an id is not a stable name" && [ ! -e "$W/known-env.json" ]; }
+expect "record: an anonymous volume's id is refused, and no file is made" t
+run record database wordpress_test disposable --note ' '
+expect "record: an empty note is refused" failed 'database wordpress_test: note is required: say what it is'
+DOCKER_CLEANUP_KNOWN="$W/known-env.json" run record database wordpress_test disposable --note 'the PHPUnit database'
+t() { status 0 && [ -f "$W/known-env.json" ] && LC_ALL=C grep -qF '"name": "wordpress_test"' "$W/known-env.json"; }
+expect "record: DOCKER_CLEANUP_KNOWN names the ledger" t
+
+run nonsense
+t() { status 2 && [ -z "$OUT" ]; }
+expect "an unknown command is a usage error" t
+
+echo
+echo "passed: $PASS, failed: $FAIL"
+[ "$FAIL" -eq 0 ]

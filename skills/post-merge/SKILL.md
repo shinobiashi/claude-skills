@@ -94,6 +94,11 @@ PR の本文に残った未チェックの項目（`- [ ]`）は、「マージ�
   3. **未 push のコミットが無い**: `git log origin/<branch>..<branch>` が空（リモートを既に消していると失敗するので、その場合は
      `git log <default>..<branch>` で本流に無いコミットが無いことを確認）
 - `git worktree list` を確認し、対象ブランチに紐づく worktree があれば削除を提案 → 承認後に `git worktree remove <path>`。（`claude -w` を使っていた場合に該当）
+  - **worktree を消す前に**、その中に `.wp-env.json`（`.wp-env.*.json`）があるかを Glob で見る。あれば、その worktree から起動した
+    wp-env の環境が Docker に残っていることがある（環境の名前は設定ファイルのパスから決まるので、worktree ごとに別の環境になり、
+    worktree を消すと持ち主が分からなくなる）。`/docker-cleanup` に worktree のパスを渡して先に片付けることを提案する
+    （このスキルは docker を実行しない）。後回しにするなら、worktree のパスを最終報告に残す（消した後でも、パスがあれば
+    `/docker-cleanup` は環境を引ける）。
 - `dev-cycle` が記録をリポジトリの外に置いていた場合（`docs/` の無いリポジトリ）、その記録ディレクトリが残る。場所は、CLAUDE.md が記録の置き場所を指定していればそこ、無ければ既定の `$(git rev-parse --path-format=absolute --git-common-dir)/dev-cycle/<branch>/`（状態ファイル `dev-cycle.md` の「記録:」の行にも書いてある）。あれば中身（`dev-cycle.md`・`R*.md`・`G*.md` など）を示して削除を提案 → 承認後に、パスを変数に入れて引用符で囲んで消す（`D="$(git rev-parse --path-format=absolute --git-common-dir)/dev-cycle/<branch>"` のあと `rm -r -- "$D"`。リポジトリのパスに空白があると、引用符なしの `rm -r` は別の場所を消す）。`$(git rev-parse --path-format=absolute --git-common-dir)/dev-cycle/review-baseline.md` はブランチをまたいで使うので消さない。残すと、同じ名前のブランチを作り直したときに review-loop が古い `R*.md` を読む。
 - 追跡ブランチの掃除として `git fetch --prune` を提案。
 - **リモートブランチは GitHub の「マージ時にブランチを自動削除」で既に消えていることが多い**。`git push origin --delete` の前に
@@ -121,6 +126,8 @@ PR の本文に残った未チェックの項目（`- [ ]`）は、「マージ�
 
 ### 7. 締め（ユーザーへの案内）
 - 実施した後始末を1〜3行で簡潔に報告する。手順 3 の確認結果（確認済み / 失敗 / 未確認）もここに含める。
+- 大きな作業の区切りなら、このリポジトリの Docker の残り（テスト用の DB、古い環境、worktree から起動した環境）を
+  `/docker-cleanup` で片付けることを提案する（棚卸しを見せ、承認したものだけを消すスキル。ここでは実行しない）。
 - 「次のタスクに移る前に `/clear` を手動で実行してください」と促す（`/compact` ではなく `/clear`。タスク完了時は履歴を引き継がない）。
   手順 3 でバックグラウンドの確認がまだ走っているなら、結果を報告してから `/clear` するよう伝える。
 - 厄介な問題を解いたセッションなら、`/clear` の前に `/rename` で命名、または `/export` で保存を提案する。
