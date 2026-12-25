@@ -52,7 +52,8 @@ gh issue list --state all --search '<関数名や症状の語>' --json number,st
 
 ### 4. 事実を今のコードで確かめ直す
 
-backlog の文をそのまま写さない。行番号・関数名・起きる条件・結果を、既定ブランチの最新のコードで確かめる。
+backlog の文をそのまま写さない。行番号・関数名・起きる条件・結果を、既定ブランチの最新のコードで確かめる。出どころの PR がまだ
+マージされていなければ、PR の head でも確かめる（この手順の最後）。
 
 - もう直っていれば起票せず、起票状況を「解消（…）」に直す案を出す
 - 影響は、行に書かれた経路のほかでも起きないかを見る（payjp-for-wc #56 では、影響が大きいのは行に無い経路だった）
@@ -64,7 +65,7 @@ backlog の文をそのまま写さない。行番号・関数名・起きる条
 
 ```bash
 SHA=$(git log -S'| <ID の列の全体> |' --reverse --format=%H -- docs/review-backlog.md | head -n 1)
-gh api "repos/{owner}/{repo}/commits/$SHA/pulls" --jq '.[] | "#\(.number) \(.title)"'
+gh api "repos/{owner}/{repo}/commits/$SHA/pulls" --jq '.[] | "#\(.number) \(.state) merged_at=\(.merged_at // "-") \(.title)"'
 ```
 
   `.git/dev-cycle/<ブランチ>/` の backlog は git の履歴に無いので、パスのブランチ名から引く（同じ名前のブランチを使い回していれば
@@ -74,13 +75,39 @@ gh api "repos/{owner}/{repo}/commits/$SHA/pulls" --jq '.[] | "#\(.number) \(.tit
 gh pr list --state all --head '<ブランチ>' --json number,title,createdAt,mergedAt
 ```
 
+**出どころの PR がまだマージされていないとき**（上の出力で `merged_at=-`、または `mergedAt` が `null`。dev-cycle の最終報告の後など）は、
+既定ブランチにその PR の変更が入っていない。既定ブランチだけで確かめると、PR が持ち込むもの（マージの後にだけ起きる）を「起きない」と読み、
+PR が直すもの（マージで消える）を起票する。事実が依るパス（読んだファイル・実行したファイル）ごとに、2 つの版で同じかを先に見る:
+
+```bash
+git fetch origin "pull/<N>/head" && H=$(git rev-parse FETCH_HEAD) && echo "head=$H" && git fetch origin &&
+  git rev-parse "origin/<既定ブランチ>:<path>" "${H}:<path>"
+```
+
+- 同じ ID が 2 行出れば、そのパス（ディレクトリなら配下のすべて）は 2 つの版で同じ。事実が依るパスがどれも同じなら、確かめるのは 1 度でよい
+- ID が違うか、`fatal: path '<path>' does not exist in …`・`… exists on disk, but not in …` で止まれば（その版に無い。パスの打ち間違いでも出る）、
+  両方の版で確かめる。読むなら `git show "origin/<既定ブランチ>:<path>"` と `git show "<head の sha>:<path>"`。実行するなら、版ごとに
+  `git archive <版> <ディレクトリ> | tar -x -C <新しい空のディレクトリ>`（`<版>` は head の sha か `origin/<既定ブランチ>`）で取り出して流す
+  （作業ツリーは切り替えない。`fatal: pathspec …` と出たら何も取り出されていない。macOS の `tar` は、そのときも exit 0 で終わる）
+- 結果を版ごとに分けて、起票するかを決める:
+  - PR の head でだけ起きる → 起票し、本文に「PR #N のマージ後に生じる」と書く。既定ブランチで起きないことを「もう直っている」と読まない
+    （claude-skills #112: コードのコメントと SKILL.md の説明の食い違いは、PR #110 が SKILL.md を直して生じるもので、マージ前の `main` には無かった）
+  - 既定ブランチでだけ起きる（PR が直している）→ 起票せず、起票状況を「解消（PR #N）」に直す案を出す
+  - どちらでも起きる → 起票する。本文で「どちらの版でも同じ」と書くのは、両方の版で確かめた行だけ（同じ #112 で、PR の head でだけ流した 1 行を
+    「両方で流し、結果は同じ」の表に入れ、作成後に `main` でも流して直した）
+- `"${H}:<path>"` の波かっこは外さない。zsh は `$H:` の後ろの文字を修飾子として読むことがある（`$H:tool/same.txt` と書くと、git に
+  `<sha>ool/same.txt` が渡って止まった）
+- PR が `origin` でないリモートにあるとき（fork 運用の `upstream` など）は、`origin` をそのリモートの名前にする。PR の無いリモートや、違う番号では
+  `fatal: couldn't find remote ref pull/<N>/head` で止まる
+
 ### 5. 本文を書き、確認を取る
 
 本文はファイルに書く。必ず入れるもの:
 
 - **出どころ** — PR の番号と backlog の ID（`docs/review-backlog.md` の `<ID>`。`.git/` の下の backlog はほかの人には見えないので、
   パスは書かず「PR #N の review backlog の `<ID>`」とする）
-- **事実** — 起きる条件と結果。手順 4 で確かめたことだけを書き、実行して確かめたことと、読んで確かめたことを分ける
+- **事実** — 起きる条件と結果。手順 4 で確かめたことだけを書き、実行して確かめたことと、読んで確かめたことを分ける。出どころの PR が
+  未マージなら、どの版（既定ブランチの sha・PR の head の sha）で確かめたかも書く
 - **重大度** と理由
 - **提案** — 直し方の案、足すテスト
 
