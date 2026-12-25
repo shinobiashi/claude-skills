@@ -82,22 +82,35 @@ gh pr list --state all --head '<ブランチ>' --json number,title,state,created
 
 ```bash
 git fetch origin "pull/<N>/head" && H=$(git rev-parse FETCH_HEAD) && git fetch origin &&
-  M=$(git merge-tree --write-tree "origin/<既定ブランチ>" "$H") &&
-  echo "default=$(git rev-parse "origin/<既定ブランチ>") head=$H merged=$M" &&
+  echo "default=$(git rev-parse "origin/<既定ブランチ>") head=$H" &&
+  M=$(git merge-tree --write-tree "origin/<既定ブランチ>" "$H") && echo "merged=$M" &&
   git rev-parse "origin/<既定ブランチ>:<path>" "${M:?}:<path>"; echo "exit=$?"
 ```
 
-`merged` は、既定ブランチに PR の head をマージした結果の tree（head が既定ブランチを含んでいれば、head と同じ中身）。head そのものとは比べない:
-head が既定ブランチより遅れていると、既定ブランチが後から変えたパスまで、PR の変更に見える。
+`merged` は、既定ブランチに PR の head をマージした結果の tree（head が既定ブランチを含んでいれば、head と同じ中身）。`git merge-tree` のこの形は
+git 2.38 以降にある。head そのものとは比べない: head が既定ブランチより遅れていると、既定ブランチが後から変えたパスまで、PR の変更に見える。
 
 - `merged=` の行の後に同じ ID が 2 行出れば、そのパス（ディレクトリなら配下のすべて）はマージの前後で同じ。事実が依るパスがどれも同じなら、
   既定ブランチの版で 1 度確かめればよい。実行するファイルは、親のディレクトリで比べる（ファイルの ID は中身だけで、実行ビットの違いは出ない）
 - ID が違うか、`fatal: path '<path>' does not exist in …`・`… exists on disk, but not in …` で止まれば（その版に無い。パスの打ち間違いでも出る）、
-  両方の版で確かめる。読むなら `git show "origin/<既定ブランチ>:<path>"` と `git show "<merged の ID>:<path>"`。実行するなら、版ごとに
-  `git archive <版> <ディレクトリ> | tar -x -C <新しい空のディレクトリ>`（`<版>` は `origin/<既定ブランチ>` か merged の ID）で取り出して流す
-  （作業ツリーは切り替えない）。取り出したファイルの数は `git ls-tree -r --name-only <版> -- <ディレクトリ> | wc -l` と比べる。`.gitattributes` の
-  `export-ignore` に当たるファイルは何も言わずに取り出されず、無いディレクトリは `fatal: pathspec …` を出すだけで、どちらも macOS の `tar` は exit 0 で終わる
-- `merged=` の行が出ずに `exit=1` なら、PR が既定ブランチと衝突していて、マージした結果が決まらない。PR が既定ブランチを取り込んでから流し直す
+  両方の版で確かめる。読むなら `git show "origin/<既定ブランチ>:<path>"` と `git show "<merged の ID>:<path>"`。実行するなら、版ごとに、その版の
+  全体を新しいディレクトリへ取り出して流す（`<版>` は `origin/<既定ブランチ>` か merged の ID。2 つのパスは、作業ツリーの外の絶対パス）:
+
+```bash
+IDX="<まだ無いファイルのパス>"; GIT_INDEX_FILE="$IDX" git read-tree <版> &&
+  GIT_INDEX_FILE="$IDX" git checkout-index -a --prefix="<新しい空のディレクトリ>/"; echo "exit=$?"
+```
+
+  作業ツリーと、リポジトリの index は変わらない（index は `IDX` のファイルに作る）。`git archive` では取り出さない: `.gitattributes` の
+  `export-ignore` に当たるファイル（テストのディレクトリなど）を、何も言わずに落とす
+- `merged=` の行が出ないときは、どこで止まったかを見る:
+  - `default=` の行も無い → その前の `git fetch` が失敗している
+  - `default=` の行の後が `exit=1` だけ → PR が既定ブランチと衝突している（並行する PR どうしの `CHANGELOG.md` など）。
+    `git merge-tree --write-tree --name-only "origin/<既定ブランチ>" "<head の sha>"` の 1 行目が tree の ID、2 行目から空行までが衝突したパス。
+    事実が依るパス（ディレクトリなら、その配下も）がそこに無ければ、1 行目の ID で比べる:
+    `M=<1 行目の ID>; git rev-parse "origin/<既定ブランチ>:<path>" "${M:?}:<path>"`。
+    あれば、そのパスのマージした結果は、PR が既定ブランチを取り込むまで決まらない（tree の中のそのファイルには、衝突の印が入っている）
+  - `fatal: refusing to merge unrelated histories` → 履歴の浅いクローンで、共通の祖先が手元に無い。`git fetch --unshallow origin` の後に流し直す
 - 結果を版ごとに分けて、起票するかを決める:
   - マージした結果でだけ起きる → 起票し、本文に「PR #N のマージ後に生じる」と書く。既定ブランチで起きないことを「もう直っている」と読まない
     （claude-skills #112: コードのコメントと SKILL.md の説明の食い違いは、PR #110 が SKILL.md を直して生じるもので、マージ前の `main` には無かった）
@@ -105,8 +118,9 @@ head が既定ブランチより遅れていると、既定ブランチが後か
     （「解消（PR #N）」と書くと `list --pending` に出なくなり、PR がマージされなかったときに拾えない）
   - どちらでも起きる → 起票する。本文で「どちらの版でも同じ」と書くのは、両方の版の結果を見た行だけ（同じ #112 で、出力の中身を PR の head の分でしか
     見ていなかった 1 行を「両方で流し、結果は同じ」の表に入れ、作成後に `main` の出力も見て直した）
-- `"${M:?}:<path>"` は書いたとおりに使う。`:?` が無いと、`M` が空の呼び出しでは index の版を読み、PR が変えたパスにも同じ ID を 2 行出す。波かっこが
-  無いと、zsh は `$M:` の後ろの文字を修飾子として読むことがある（`$H:tool/same.txt` と書くと、git に `<sha>ool/same.txt` が渡って止まった）
+- `"${M:?}:<path>"` は書いたとおりに使う。`:?` が無いと、`M` が空の呼び出しでは `:<path>` が index（今チェックアウトしている版）を指し、マージした
+  結果と比べたことにならない（既定ブランチをチェックアウトしていると、PR が変えたパスにも同じ ID が 2 行出る）。波かっこが無いと、zsh は `$M:` の
+  後ろの文字を修飾子として読むことがある（`$H:tool/same.txt` と書くと、git に `<sha>ool/same.txt` が渡って止まった）
 - PR が `origin` でないリモートにあるとき（fork 運用の `upstream` など）は、`origin` をそのリモートの名前にする。PR の無いリモートや、違う番号では
   `fatal: couldn't find remote ref pull/<N>/head` で止まる
 - 閉じられてマージされなかった PR（`"state":"CLOSED"`。`commits/$SHA/pulls` には出ない）の変更は既定ブランチに入らない。既定ブランチの版だけで確かめる
