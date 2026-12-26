@@ -56,6 +56,12 @@ called() { LC_ALL=C awk -v k="$1" 'prev == "--call" && $0 == k { found = 1 } { p
 md5_of() { "$PYTHON" -c 'import hashlib, sys; print(hashlib.md5(sys.argv[1].encode()).hexdigest())' "$1"; }
 # run2 ARGS...: run against the second machine, whose wp-env home is another one.
 run2() { STUB="$W/stub2" WP_ENV_HOME="$W/home2/.wp-env" run "$@"; }
+# run3 STUB ARGS...: run against one of the two stand-ins of the third machine.
+run3() {
+	local stub="$1"
+	shift
+	STUB="$W/$stub" WP_ENV_HOME="$W/home3/.wp-env" run "$@"
+}
 
 # ---- the stand-in for docker ---------------------------------------------------
 cat >"$W/stub-docker" <<'STUBDOCKER'
@@ -306,6 +312,36 @@ write(stub)
 FIXTURE
 : >"$W/stub2/run.out"
 
+# ---- the third machine, twice ------------------------------------------------------
+# north and south: two stopped compose projects whose containers share a volume without a label
+#   and an anonymous one. south's container also mounts a volume labelled as north's.
+# The two stand-ins hold the same machine: stub3 lists north's container first, stub4 south's.
+ANON5=e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5
+mkdir -p dev3/north dev3/south "$W/home3/.wp-env"
+# third STUB FIRST SECOND: the machine, with the container of FIRST listed before that of SECOND.
+third() {
+	mkdir -p "$W/$1"
+	"$PYTHON" -B - "$W/machine.py" "$REAL" "$W/$1" "$W/home3" "$2" "$3" <<'FIXTURE' || exit 2
+import sys
+
+exec(open(sys.argv[1]).read())
+real, stub, home = sys.argv[2:5]
+ANON5 = 'e5' * 32
+
+for name in sys.argv[5:7]:
+    container(name + '-app-1', 'exited', 'mysql:8.0', name, workdir='%s/dev3/%s' % (real, name),
+              holds=['pool', ANON5] + (['north_data'] if name == 'south' else []))
+volume('pool', '10MB')
+volume(ANON5, '5MB')
+volume('north_data', '1MB', 'north', 'data')
+image('mysql', '8.0', '1GB', '2')
+write(stub)
+FIXTURE
+	: >"$W/$1/run.out"
+}
+third stub3 north south
+third stub4 south north
+
 # ---- all -------------------------------------------------------------------------
 run all --known "$NOLEDGER" --root "$W/dev"
 t() { status 0 && row disposable volume "${A2}_mysql-test" 'wp-env tests data (mysql-test)' && row disposable volume "${A2}_tests-user-home"; }
@@ -387,6 +423,23 @@ t() { status 0 && out_line "$(printf 'container\ttool-db\tmounts %s/dev2/tool/da
 expect "repo: a container that mounts a directory of the repository belongs to it, without /host_mnt" t
 t() { out_has "$(printf 'project\tstack\tstopped\t')" && row ask container stack-app-1; }
 expect "repo: a project whose container mounts a directory of the repository belongs to it" t
+
+# A volume without a label belongs with every repository that has a container mounting it,
+# whichever of those containers docker lists first.
+run2 repo --known "$NOLEDGER" "$W/dev2/shop"
+t() { status 0 && row keep container shop-worker-1 && row keep volume handover 'attached to stopped container shop-worker-1, which is kept'; }
+expect "repo: a volume without a label is listed for the project that mounts it, though a container outside compose is listed first" t
+for stub in stub3 stub4; do
+	case "$stub" in stub3) first=north ;; *) first=south ;; esac
+	run3 "$stub" repo --known "$NOLEDGER" "$W/dev3/south"
+	t() { status 0 && row unknown volume pool 'attached to stopped container north-app-1: free only once that is removed' && row unknown volume "$ANON5" 'docker rm -v takes it along'; }
+	expect "repo: the volumes two projects share are listed for south ($first's container is listed first)" t
+	t() { status 0 && ! named north_data && row ask container south-app-1 'holds pool, e5e5e5e5e5e5, north_data'; }
+	expect "repo: a volume labelled as north's is not listed for south, whose container names it ($first's container is listed first)" t
+	run3 "$stub" repo --known "$NOLEDGER" "$W/dev3/north"
+	t() { status 0 && row unknown volume pool 'attached to stopped container south-app-1: free only once that is removed' && row unknown volume "$ANON5" 'docker rm -v takes it along' && row unknown volume north_data; }
+	expect "repo: the same volumes are listed for north, with its labelled one ($first's container is listed first)" t
+done
 
 # ---- repo ------------------------------------------------------------------------
 run repo --known "$NOLEDGER" "$W/dev/alpha"

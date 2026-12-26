@@ -658,7 +658,7 @@ def classify(state, ledger, known_projects, known_containers):
                 why += '; holds %s' % ', '.join(held)
         tier_of_container[container.id] = tier
         rows.append(Thing(tier=tier, kind='container', name=container.name, size=None,
-                          owner=container.project or '', why=why, scope_project=container.project,
+                          owner=container.project or '', why=why, scope_projects=[container.project],
                           scope_containers=[container.name]))
 
     for volume in state.volumes:
@@ -704,8 +704,12 @@ def classify(state, ledger, known_projects, known_containers):
             why = 'anonymous, unattached, created %s: look inside with peek' % (day(volume.created) or '?')
         else:
             tier, why = UNKNOWN, 'no compose label, unattached, created %s' % (day(volume.created) or '?')
+        # The pass of a repository shows a volume labelled as one of its projects', and a volume
+        # without that label when any of the containers that mount it is the repository's. The owner
+        # column has room for one name: for such a volume, the project of the container listed first.
         rows.append(Thing(tier=tier, kind='volume', name=volume.name, size=volume.size,
-                          owner=owner or (users[0].name if users else ''), why=why, scope_project=owner,
+                          owner=owner or (users[0].name if users else ''), why=why,
+                          scope_projects=[volume.project] if volume.project else unique(c.project for c in users),
                           scope_containers=[c.name for c in users]))
 
     for image in state.images:
@@ -731,7 +735,7 @@ def classify(state, ledger, known_projects, known_containers):
         if image.twins:
             why += '; the same image is also tagged %s' % ', '.join(image.twins)
         rows.append(Thing(tier=tier, kind='image', name=image.name, size=image.size, ident=image.ident,
-                          owner=image.project or '', why=why, scope_project=image.project,
+                          owner=image.project or '', why=why, scope_projects=[image.project],
                           scope_containers=[]))
 
     for name in sorted(projects):
@@ -750,7 +754,7 @@ def classify(state, ledger, known_projects, known_containers):
             why = 'files wp-env keeps for this environment (WordPress, plugins, possibly uploads), %s' % (
                 'containers stopped' if item.state == 'stopped' else 'no containers')
         rows.append(Thing(tier=tier, kind='wpenv-dir', name=item.dir_name, size=None, owner=name, why=why,
-                          scope_project=name, scope_containers=[]))
+                          scope_projects=[name], scope_containers=[]))
     return rows
 
 
@@ -879,7 +883,8 @@ def cmd_repo(args):
 
     rows = classify(state, ledger, chosen, set(containers))
     mine = [row for row in rows
-            if row.scope_project in chosen or any(name in containers for name in row.scope_containers)]
+            if any(project in chosen for project in row.scope_projects)
+            or any(name in containers for name in row.scope_containers)]
     print('# docker-cleanup repo: %s' % ', '.join(directories))
     if chosen:
         print_projects(state, chosen, names, second_names(chosen, names, state.projects))
