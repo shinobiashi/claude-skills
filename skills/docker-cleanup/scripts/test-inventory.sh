@@ -413,6 +413,9 @@ expect "recheck: a wp-env directory is not walked" out_line "$(printf 'ok\twpenv
 run recheck --known "$NOLEDGER" "volume:${A2}_mysql" "volume:${A}_mysql" "wpenv-dir:$A"
 t() { status 1 && out_has "$(printf 'ok\tvolume\t%s_mysql\t' "$A2")" && out_line "$(printf 'REFUSED\tvolume\t%s_mysql\tattached to running container %s-mysql-1' "$A" "$A")" && out_line "$(printf 'REFUSED\twpenv-dir\t%s\tits project has running containers' "$A")"; }
 expect "recheck: what is kept is refused, the others stay ok" t
+run recheck --known "$NOLEDGER" "container:${B}-wordpress-1" "volume:${B}_mysql" "volume:${B}_mysql-test" "image:${B}-wordpress"
+t() { status 1 && out_has "$(printf 'ok\tcontainer\t%s-wordpress-1\t' "$B")" && out_has "$(printf 'ok\tvolume\t%s_mysql\t' "$B")" && out_has "$(printf 'ok\tvolume\t%s_mysql-test\t' "$B")" && out_line "$(printf 'REFUSED\timage\t%s-wordpress\tused by 1 container(s), such as %s-wordpress-1' "$B" "$B")"; }
+expect "recheck: of a stopped environment, the image is refused while its stopped container is there" t
 run recheck --known "$NOLEDGER" volume:removed_meanwhile
 t() { status 1 && out_line "$(printf 'REFUSED\tvolume\tremoved_meanwhile\tnot there (already removed, or another name)')"; }
 expect "recheck: a name that is not there is refused" t
