@@ -1071,10 +1071,15 @@ def cmd_record(args):
     if problem:
         raise Fail('%s %s: %s' % (args.kind, args.name, problem))
     key = (args.kind, args.name)
-    directory = os.path.dirname(path)
+    # The file to lock and replace is the one the name leads to. Replacing a name that is a link
+    # puts a file of its own in the link's place: the file the link led to, which another session
+    # may name, stays without the new entry, and the two no longer follow one another. With the
+    # lock beside that file, a record through the link and one through the file wait for each other.
+    target = os.path.realpath(path)
+    directory = os.path.dirname(target)
     os.makedirs(directory, exist_ok=True)
-    with ledger_lock(path):
-        data, ledger = read_ledger(path)  # what it holds now that no other record can write in between
+    with ledger_lock(target):
+        data, ledger = read_ledger(target)  # what it holds now that no other record can write in between
         old = ledger.get(key)
         if old and old['verdict'] != args.verdict and not args.replace:
             raise Fail('%s %s is recorded %s (%s). Pass --replace to change the verdict' % (
@@ -1085,7 +1090,7 @@ def cmd_record(args):
             with os.fdopen(handle, 'w', encoding='utf-8') as out:
                 json.dump(data, out, ensure_ascii=False, indent='\t')
                 out.write('\n')
-            os.replace(temporary, path)
+            os.replace(temporary, target)
         except BaseException:
             if os.path.exists(temporary):
                 os.unlink(temporary)

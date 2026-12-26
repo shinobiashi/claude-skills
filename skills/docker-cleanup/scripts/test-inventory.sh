@@ -891,6 +891,11 @@ OUT="$(cat "$W/out")"
 ERR="$(cat "$W/err")"
 t() { status 0 && out_line "$(printf 'recorded\tvolume\tsecond\tkeep\t%s' "$LOCKED")" && has_entry first && has_entry meanwhile && has_entry second; }
 expect "record: reads the ledger again once it has the lock, so what the other record added stays" t
+# A ledger named through a link: the entries are in the file the link leads to.
+mkdir -p "$W/shared" && printf '{"entries": []}\n' >"$W/shared/ledger.json" && ln -s "$W/shared/ledger.json" "$W/ledger-by-link.json"
+run record --known "$W/ledger-by-link.json" project important keep --note 'named through a link'
+t() { status 0 && out_line "$(printf 'recorded\tproject\timportant\tkeep\t%s' "$W/ledger-by-link.json")" && [ -L "$W/ledger-by-link.json" ] && LC_ALL=C grep -q '"important"' "$W/shared/ledger.json" && [ -e "$W/shared/ledger.json.lock" ] && [ ! -e "$W/ledger-by-link.json.lock" ]; }
+expect "record: a ledger named through a link is written where the link leads, with the lock beside it, and the link stays" t
 wait "$RECORD3"
 RC=$?
 OUT="$(cat "$W/out3")"
