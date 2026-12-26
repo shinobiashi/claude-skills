@@ -48,7 +48,8 @@ no size (-).
 
 A project is a Docker Compose project. A wp-env environment is one, named by
 the md5 of its config file's path, or wp-env-<directory>[-<variant>]-<the first
-8 digits of that md5>. An image belongs to a project only by such a name
+8 digits of that md5>, in the spelling of a Compose project name (lower case
+letters, digits, _ and -). An image belongs to a project only by such a name
 (<environment>-wordpress and so on): any other image is kept while a container,
 a stopped one too, uses it. When none does, one with a tag is unknown, and one
 without a tag is disposable.
@@ -82,8 +83,13 @@ TIERS = (DISPOSABLE, ASK, UNKNOWN, KEEP)
 KINDS = ('container', 'volume', 'image', 'wpenv-dir')
 LEDGER_KINDS = ('project', 'container', 'volume', 'image', 'database')
 VERDICTS = ('keep', 'disposable')
-# No / in the name: a repository under a registry path or a namespace is not a wp-env image.
-WPENV_NAME_RE = re.compile(r'^(?:[0-9a-f]{32}|wp-env-[^/]+-[0-9a-f]{8})$')
+# The name of a wp-env environment, in its two spellings. As a Docker Compose project it has only
+# what a project name can have (lower case letters, digits, _ and -): an image or a label with
+# anything else in that place (the / of a namespace, a dot) is not wp-env's. The directory in the
+# wp-env home keeps the spelling wp-env gave it, capitals and dots too: compose_name() makes the
+# project name of it.
+WPENV_PROJECT_RE = re.compile(r'^(?:[0-9a-f]{32}|wp-env-[a-z0-9_-]+-[0-9a-f]{8})$')
+WPENV_DIR_RE = re.compile(r'^(?:[0-9a-f]{32}|wp-env-.+-[0-9a-f]{8})$')
 MD5_NAME_RE = re.compile(r'^[0-9a-f]{32}$')
 ANONYMOUS_RE = re.compile(r'^[0-9a-f]{64}$')
 VOLUME_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*$')
@@ -213,7 +219,7 @@ def wpenv_project_of_image(repository):
     for service in WPENV_SERVICES:
         if repository.endswith('-' + service):
             project = repository[:-len(service) - 1]
-            if WPENV_NAME_RE.match(project):
+            if WPENV_PROJECT_RE.match(project):
                 return project
     return None
 
@@ -308,7 +314,7 @@ def load_state():
     home = wpenv_home()
     try:
         dirs = sorted(entry for entry in os.listdir(home)
-                      if WPENV_NAME_RE.match(entry) and os.path.isdir(os.path.join(home, entry)))
+                      if WPENV_DIR_RE.match(entry) and os.path.isdir(os.path.join(home, entry)))
     except FileNotFoundError:
         dirs = []  # no wp-env home: wp-env started nothing here
     except OSError as error:  # a home that cannot be listed would read as one without directories
@@ -695,7 +701,7 @@ def classify(state, ledger, known_projects, known_containers):
                     why += ' (a named volume: the record that makes its container disposable does not cover it)'
         elif entry:
             tier, why = DISPOSABLE, as_recorded(entry)
-        elif volume.project and WPENV_NAME_RE.match(volume.project) and volume.key in WPENV_TEST_VOLUMES:
+        elif volume.project and WPENV_PROJECT_RE.match(volume.project) and volume.key in WPENV_TEST_VOLUMES:
             tier, why = DISPOSABLE, 'wp-env tests data (%s), unattached: wp-env start makes it again' % volume.key
         elif volume.project:
             tier = doubt(volume.project)
