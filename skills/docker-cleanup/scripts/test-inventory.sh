@@ -101,6 +101,9 @@ G="wp-env-wttmp-${GH:0:8}"
 GDIR="wp-env-wt.Tmp-${GH:0:8}"
 # An environment named from /tmp/..., where the directory is asked for as /private/tmp/... .
 H="$(md5_of /tmp/docker-cleanup-test-gone/wt/.wp-env.json)"
+# The same config file, named in the other form from the path with /private: another md5.
+H2="$(md5_of /private/tmp/docker-cleanup-test-gone/wt/.wp-env.json)"
+HD="wp-env-wt-${H2:0:8}"
 U=0123456789abcdef0123456789abcdef
 ANON1=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
 ANON2=b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
@@ -118,12 +121,12 @@ services:
         $REAL/gone/wt.Tmp/plugin:/var/www/html/wp-content/plugins/plugin
 COMPOSE
 
-"$PYTHON" -B - "$REAL" "$STUB" "$HOME" "$A" "$B" "$G" "$H" <<'FIXTURE' || exit 2
+"$PYTHON" -B - "$REAL" "$STUB" "$HOME" "$A" "$B" "$G" "$H" "$HD" <<'FIXTURE' || exit 2
 import hashlib
 import json
 import sys
 
-real, stub, home, A, B, G, H = sys.argv[1:8]
+real, stub, home, A, B, G, H, HD = sys.argv[1:9]
 A2 = 'wp-env-alpha-' + A[:8]
 U = '0123456789abcdef0123456789abcdef'
 ANON1, ANON2, ANON3 = 'a1' * 32, 'b2' * 32, 'c3' * 32
@@ -198,6 +201,7 @@ image('mysql', '8.0', '1GB', '2')
 volume(G + '_mysql', '160MB', G, 'mysql')
 volume(G + '_mysql-test', '50MB', G, 'mysql-test')
 volume(H + '_mysql-test', '5MB', H, 'mysql-test')
+volume(HD + '_mysql-test', '7MB', HD, 'mysql-test')
 # nothing says what these are
 volume(U + '_mysql', '150MB', U, 'mysql')
 volume(ANON2, '206MB')
@@ -266,9 +270,9 @@ t() { status 0 && ! named not-an-environment; }
 expect "all: another directory in the wp-env home is not listed" t
 t() { status 0 && ! named "${A}_mysql" && ! named live-db && out_line '# rows of the tier keep are counted above, not listed (--show-keep)'; }
 expect "all: rows of the tier keep are not listed" t
-expect "all: the second name of one config file is noted" out_line "$(printf 'project\t%s\tno-containers\t%s/dev/alpha/.wp-env.json (config path)\t2 environments for one config file: %s' "$A2" "$W" "$A")"
+expect "all: the second name of one config file is noted" out_line "$(printf 'project\t%s\tno-containers\t%s/dev/alpha/.wp-env.json (config path)\t2 environments for one config file: %s; wp-env does not use this one while %s has a directory in the wp-env home' "$A2" "$W" "$A" "$A")"
 expect "all: a source that is gone is noted, from the compose file wp-env wrote" out_line "$(printf 'project\t%s\tno-containers\t%s/gone/wt.Tmp/plugin (docker-compose.yml in the wp-env home)\tthe source is no longer on disk' "$G" "$REAL")"
-expect "all: the totals count each tier" out_line '# disposable: 4 volume, 3 image; volumes 165.0MB, images 33.0MB (their own layers only)'
+expect "all: the totals count each tier" out_line '# disposable: 5 volume, 3 image; volumes 172.0MB, images 33.0MB (their own layers only)'
 
 run all --known "$NOLEDGER" --root "$W/dev" --show-keep
 t() { status 0 && row keep container "${A}-mysql-1" running && row keep volume "${A}_mysql" "attached to running container ${A}-mysql-1"; }
@@ -286,11 +290,13 @@ expect "all --show-keep: an image peek looks with is kept, and its second tag is
 run repo --known "$NOLEDGER" "$W/dev/alpha"
 t() { status 0 && out_has "$(printf 'project\t%s\trunning\t' "$A")" && out_has "$(printf 'project\t%s\tno-containers\t' "$A2")"; }
 expect "repo: both environments of the config file are found, by the resolved path too" t
+expect "repo: of a pair, the md5 name with a directory in the wp-env home is the one wp-env uses" out_line "$(printf 'project\t%s\trunning\t%s/dev/alpha/.wp-env.json (config path)\t2 environments for one config file: %s; wp-env uses this one (its directory is in the wp-env home)' "$A" "$W" "$A2")"
+expect "repo: of a pair, the other name is the one wp-env does not use" out_line "$(printf 'project\t%s\tno-containers\t%s/dev/alpha/.wp-env.json (config path)\t2 environments for one config file: %s; wp-env does not use this one while %s has a directory in the wp-env home' "$A2" "$W" "$A" "$A")"
 t() { row keep volume "${A}_mysql-test" && row disposable volume "${A2}_mysql-test" && row ask volume "${A2}_mysql"; }
 expect "repo: the running environment is kept, the left-over one is sorted" t
 t() { status 0 && ! named "${B}_mysql" && ! named "$ANON2" && ! named mysql:8.4; }
 expect "repo: nothing of another repository is listed" t
-expect "repo: the rest of the machine is counted" out_line '# not shown: 28 other objects on this machine (inventory.py all)'
+expect "repo: the rest of the machine is counted" out_line '# not shown: 29 other objects on this machine (inventory.py all)'
 expect "repo: unattached volumes of no project are pointed out" out_has '# 2 unattached volumes on this machine belong to no project'
 
 run repo --known "$NOLEDGER" "$W/dev/gamma"
@@ -316,6 +322,14 @@ expect "repo: a symbolic link to the repository finds its environments" t
 run repo --known "$NOLEDGER" /private/tmp/docker-cleanup-test-gone/wt
 t() { status 0 && row disposable volume "${H}_mysql-test"; }
 expect "repo: a path under /private finds the environment named from the path without it" t
+expect "repo: names from two spellings of one path are not a pair that wp-env chooses between" out_line "$(printf 'project\t%s\tno-containers\t/private/tmp/docker-cleanup-test-gone/wt/.wp-env.json (config path)\t2 environments for one config file: %s; the source is no longer on disk' "$HD" "$H")"
+
+mv "$HOME/.wp-env/$A" "$W/aside"
+run repo --known "$NOLEDGER" "$W/dev/alpha"
+mv "$W/aside" "$HOME/.wp-env/$A"
+VERSIONS='no directory of the md5 name in the wp-env home: wp-env 11.10 and later uses the name that starts with wp-env-, 11.4 and earlier the md5 name'
+t() { status 0 && out_line "$(printf 'project\t%s\trunning\t%s/dev/alpha/.wp-env.json (config path)\t2 environments for one config file: %s; %s' "$A" "$W" "$A2" "$VERSIONS")" && out_line "$(printf 'project\t%s\tno-containers\t%s/dev/alpha/.wp-env.json (config path)\t2 environments for one config file: %s; %s' "$A2" "$W" "$A" "$VERSIONS")"; }
+expect "repo: of a pair without the directory of the md5 name, the wp-env version decides" t
 
 if git init -q "$W/dev/beta" >/dev/null 2>&1; then
 	cd "$W/dev/beta/sub" || exit 2

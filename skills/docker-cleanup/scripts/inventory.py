@@ -69,6 +69,7 @@ KINDS = ('container', 'volume', 'image', 'wpenv-dir')
 LEDGER_KINDS = ('project', 'container', 'volume', 'image', 'database')
 VERDICTS = ('keep', 'disposable')
 WPENV_NAME_RE = re.compile(r'^(?:[0-9a-f]{32}|wp-env-.+-[0-9a-f]{8})$')
+MD5_NAME_RE = re.compile(r'^[0-9a-f]{32}$')
 ANONYMOUS_RE = re.compile(r'^[0-9a-f]{64}$')
 VOLUME_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*$')
 LEDGER_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.:/@-]*$')
@@ -724,8 +725,9 @@ def print_projects(state, chosen, names, note_of):
                          '%s (%s)' % (source, how) if source else '-', '; '.join(notes) or '-']))
 
 
-def second_names(chosen, names):
-    """{project: note} for the environments that share one config file."""
+def second_names(chosen, names, projects):
+    """{project: note} for the environments that share one config file, and for
+    a pair of the two forms of one name, which of them wp-env's commands use."""
     by_config = {}
     for name in chosen:
         config = names.config_of(name)
@@ -733,10 +735,28 @@ def second_names(chosen, names):
             by_config.setdefault(config, []).append(name)
     notes = {}
     for config, group in by_config.items():
-        if len(group) > 1:
-            for name in group:
-                notes[name] = '%d environments for one config file: %s' % (
-                    len(group), ', '.join(sorted(other for other in group if other != name)))
+        if len(group) < 2:
+            continue
+        uses = {}
+        full = [name for name in group if MD5_NAME_RE.match(name)]
+        other = [name for name in group if name not in full]
+        # Two spellings of one path (/tmp and /private/tmp) give two md5s: only names of one md5 are a pair.
+        if len(group) == 2 and len(full) == 1 and other[0].endswith('-' + full[0][:8]):
+            # lib/config/load-config.js of @wordpress/env: 10.4.0, 10.39.0 and 11.4.0 know the md5 name
+            # alone; 11.10.0 to 12.2.0 keep to it while its directory is in the wp-env home, and
+            # make the wp-env-... name when it is not.
+            if projects[full[0]].dir:
+                uses[full[0]] = 'wp-env uses this one (its directory is in the wp-env home)'
+                uses[other[0]] = 'wp-env does not use this one while %s has a directory in the wp-env home' % full[0]
+            else:
+                uses[full[0]] = uses[other[0]] = (
+                    'no directory of the md5 name in the wp-env home: wp-env 11.10 and later uses the '
+                    'name that starts with wp-env-, 11.4 and earlier the md5 name')
+        for name in group:
+            notes[name] = '; '.join(note for note in (
+                '%d environments for one config file: %s' % (
+                    len(group), ', '.join(sorted(item for item in group if item != name))),
+                uses.get(name)) if note)
     return notes
 
 
@@ -770,7 +790,7 @@ def cmd_repo(args):
             if row.scope_project in chosen or any(name in containers for name in row.scope_containers)]
     print('# docker-cleanup repo: %s' % ', '.join(directories))
     if chosen:
-        print_projects(state, chosen, names, second_names(chosen, names))
+        print_projects(state, chosen, names, second_names(chosen, names, state.projects))
     for name in sorted(containers):
         print('\t'.join(['container', name, containers[name]]))
     if not mine:
@@ -801,7 +821,7 @@ def cmd_all(args):
     print('# docker-cleanup all: repositories looked for under %s' % ', '.join(roots))
     listed = set(name for name, item in state.projects.items() if item.state != 'running')
     if listed:
-        print_projects(state, listed, names, second_names(set(state.projects), names))
+        print_projects(state, listed, names, second_names(set(state.projects), names, state.projects))
     shown = rows if args.show_keep else [row for row in rows if row.tier != KEEP]
     if shown:
         print_rows(shown)
