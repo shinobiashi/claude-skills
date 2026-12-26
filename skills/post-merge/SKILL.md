@@ -98,7 +98,9 @@ PR の本文に残った未チェックの項目（`- [ ]`）は、「マージ�
     wp-env の環境が Docker に残っていることがある（環境の名前は設定ファイルのパスから決まるので、worktree ごとに別の環境になり、
     worktree を消すと持ち主が分からなくなる）。`/docker-cleanup` に worktree のパスを渡して先に片付けることを提案する
     （このスキルは docker を実行しない）。後回しにするなら、worktree のパスを最終報告に残す（消した後でも、パスがあれば
-    `/docker-cleanup` は環境を引ける）。
+    `/docker-cleanup` は環境を引ける）。その環境が動いていると、`/docker-cleanup` は「消すものは無い」と返す（動いている
+    ものは止めない）。そのまま worktree を消すと、ソースの無い環境が動いたまま残るので、動いていることと worktree の
+    パスを伝え、環境を止めるかどうかはユーザーに任せる。
 - `dev-cycle` が記録をリポジトリの外に置いていた場合（`docs/` の無いリポジトリ）、その記録ディレクトリが残る。場所は、CLAUDE.md が記録の置き場所を指定していればそこ、無ければ既定の `$(git rev-parse --path-format=absolute --git-common-dir)/dev-cycle/<branch>/`（状態ファイル `dev-cycle.md` の「記録:」の行にも書いてある）。あれば中身（`dev-cycle.md`・`R*.md`・`G*.md` など）を示して削除を提案 → 承認後に、パスを変数に入れて引用符で囲んで消す（`D="$(git rev-parse --path-format=absolute --git-common-dir)/dev-cycle/<branch>"` のあと `rm -r -- "$D"`。リポジトリのパスに空白があると、引用符なしの `rm -r` は別の場所を消す）。`$(git rev-parse --path-format=absolute --git-common-dir)/dev-cycle/review-baseline.md` はブランチをまたいで使うので消さない。残すと、同じ名前のブランチを作り直したときに review-loop が古い `R*.md` を読む。
 - 追跡ブランチの掃除として `git fetch --prune` を提案。
 - **リモートブランチは GitHub の「マージ時にブランチを自動削除」で既に消えていることが多い**。`git push origin --delete` の前に
