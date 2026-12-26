@@ -26,8 +26,9 @@ peek     the top level of each volume, mounted read-only in a container that is
          removed afterwards (no network; no image is pulled). A MySQL data
          directory is shown as the names of its databases.
 record   remember an answer in the ledger, so that it is not asked twice. Kinds:
-         project, container, volume, image, database (a MySQL database seen by
-         peek). A verdict is changed only with --replace.
+         project (the name in the owner column), container, volume, image (its
+         name for every tag, or name:tag for one), database (a MySQL database
+         seen by peek). A verdict is changed only with --replace.
 
 Rows are tab-separated: tier, kind, name, size, owner, why. The size is what a
 volume holds, the layers an image has to itself, and the files of a wp-env
@@ -44,11 +45,14 @@ no size (-).
 
 A project is a Docker Compose project. A wp-env environment is one, named by
 the md5 of its config file's path, or wp-env-<directory>[-<variant>]-<the first
-8 digits of that md5>.
+8 digits of that md5>. An image belongs to a project only by such a name
+(<environment>-wordpress and so on): any other image is kept while a container,
+a stopped one too, uses it, and is unknown when none does.
 
 Options: --known <file> is the ledger (default: $DOCKER_CLEANUP_KNOWN, else
 ~/.config/docker-cleanup/known.json; a missing file is an empty ledger, one that
-cannot be read stops the run). Environment: WP_ENV_HOME (default ~/.wp-env).
+cannot be read or reached stops the run). Environment: WP_ENV_HOME (default
+~/.wp-env; a home that is there and cannot be listed stops the run).
 Test seam: DOCKER_CLEANUP_DOCKER names a substitute docker command.
 
 Exit codes: 0 done; 1 recheck refused at least one name; 2 usage, docker
@@ -88,19 +92,23 @@ NOT_LIVE = {'exited', 'created', 'dead'}
 UNITS = {'B': 1, 'kB': 10 ** 3, 'KB': 10 ** 3, 'MB': 10 ** 6, 'GB': 10 ** 9, 'TB': 10 ** 12}
 PEEK_IMAGES = ('busybox:latest', 'alpine:latest')
 PEEK_BATCH = 16
+PEEK_LIMIT = 300
 # Prints, for each mounted volume /v/<n>: "<n> TAB d|f TAB mtime TAB name" per
-# entry of its top level, then "<n> TAB end" (or "<n> TAB unreadable").
+# entry of its top level (the first PEEK_LIMIT of them), "<n> TAB truncated TAB
+# <count>" when there are more, then "<n> TAB end" (or "<n> TAB unreadable").
 PEEK_SCRIPT = r'''
 for d in /v/*/; do
 	n="${d%/}"; n="${n##*/}"
 	if ! ls -1A "$d" >/dev/null 2>&1; then printf '%s\tunreadable\n' "$n"; continue; fi
-	ls -1A "$d" | head -n 300 | while IFS= read -r e; do
+	ls -1A "$d" | head -n @LIMIT@ | while IFS= read -r e; do
 		t=f; [ -d "$d$e" ] && t=d
 		printf '%s\t%s\t%s\t%s\n' "$n" "$t" "$(stat -c %Y "$d$e" 2>/dev/null || echo 0)" "$e"
 	done
+	c=$((0 + $(ls -1A "$d" | wc -l)))
+	if [ "$c" -gt @LIMIT@ ]; then printf '%s\ttruncated\t%s\n' "$n" "$c"; fi
 	printf '%s\tend\n' "$n"
 done
-'''
+'''.replace('@LIMIT@', str(PEEK_LIMIT))
 
 
 class Fail(Exception):
@@ -239,6 +247,9 @@ def load_state():
     # system df has one row per image, so a second tag of an image is missing from it:
     # the tags come from image ls -a, the size of an image's own layers from system df.
     own = {item.get('ID'): item.get('UniqueSize') for item in usage.get('Images') or []}
+    # How many containers use an image, as system df counts them. (The Engine API documents
+    # the same field of the image list, which image ls prints, as not computed.)
+    counts = {item.get('ID'): item.get('Containers') for item in usage.get('Images') or []}
     tagged = [parsed(line, 'image ls', dict)
               for line in docker('image', 'ls', '-a', '--no-trunc', '--format', '{{json .}}').splitlines()
               if line.strip()]
@@ -276,8 +287,8 @@ def load_state():
                 refs.add(repository)
         users = [c for c in containers if c.image_id == ident or c.image_ref in refs]
         try:
-            counted = int(item.get('Containers') or 0)
-        except ValueError:
+            counted = int(counts.get(ident) or 0)
+        except (TypeError, ValueError):
             counted = 0
         images.append(Thing(
             name=ident if dangling else '%s:%s' % (repository, tag), repository=repository, ident=ident,
@@ -291,8 +302,10 @@ def load_state():
     try:
         dirs = sorted(entry for entry in os.listdir(home)
                       if WPENV_NAME_RE.match(entry) and os.path.isdir(os.path.join(home, entry)))
-    except OSError:
-        dirs = []
+    except FileNotFoundError:
+        dirs = []  # no wp-env home: wp-env started nothing here
+    except OSError as error:  # a home that cannot be listed would read as one without directories
+        raise Fail('%s: the wp-env home cannot be listed (%s)' % (home, error.strerror or error))
 
     projects = {}
 
@@ -527,22 +540,48 @@ def entry_problem(entry):
     if ANONYMOUS_RE.match(name) or name.startswith('sha256:'):
         return ('an id is not a stable name: record what the volume holds (kind database) '
                 'or the container or project that makes it')
+    if entry['kind'] == 'project' and name != compose_name(name):
+        # Such a name matches no project, so a keep recorded under it would hold nothing.
+        return ('not a name Docker Compose gives a project (lower case letters, digits, - and _). '
+                'Record the name in the owner column: %s' % (compose_name(name) or '?'))
     if entry.get('verdict') not in VERDICTS:
         return 'verdict must be keep or disposable'
     if not isinstance(entry.get('note'), str) or not entry['note'].strip():
         return 'note is required: say what it is'
+    if re.search(r'[\x00-\x1f\x7f]', entry['note']):
+        return 'note must be one line, without tabs or other control characters'  # it is printed in a row
     return None
 
 
+def dangling_link(path):
+    """The first part of a path, from its end, that is a link to something that is not there."""
+    part = path
+    while True:
+        if os.path.islink(part) and not os.path.exists(part):
+            return part
+        parent = os.path.dirname(part)
+        if parent == part:
+            return None
+        part = parent
+
+
 def read_ledger(path):
-    """(the file's data, {(kind, name): entry}). A ledger that cannot be read
-    stops the run: going on without it would drop every recorded keep."""
-    if not os.path.exists(path):
-        return {'entries': []}, {}
+    """(the file's data, {(kind, name): entry}). No ledger yet is an empty one.
+    A ledger that cannot be read or reached stops the run: going on without it
+    would drop every recorded keep."""
     try:
         with open(path, encoding='utf-8') as handle:
             data = json.load(handle)
-    except (OSError, ValueError) as error:
+    except FileNotFoundError:
+        link = dangling_link(path)
+        if link:
+            raise Fail('%s: cannot be reached: %s is a link to something that is not there. '
+                       'Fix it, or name another ledger with --known' % (path, link))
+        return {'entries': []}, {}
+    except OSError as error:  # a directory that cannot be entered, a file where a directory should be
+        raise Fail('%s: cannot be read (%s). Fix it, or name another ledger with --known'
+                   % (path, error.strerror or error))
+    except ValueError as error:
         raise Fail('%s: cannot be read as JSON (%s). Fix it, or name another ledger with --known' % (path, error))
     entries = data.get('entries') if isinstance(data, dict) else None
     if not isinstance(entries, list):
@@ -617,9 +656,9 @@ def classify(state, ledger, known_projects, known_containers):
         owner = volume.project or (users[0].project if users else None)
         entry = recorded(ledger, ('volume', volume.name), ('project', owner),
                          *[('container', c.name) for c in users])
-        live = [c.name for c in users if c.live]
+        live = [c for c in users if c.live]
         if live:
-            tier, why = KEEP, 'attached to running container %s' % live[0]
+            tier, why = KEEP, 'attached to %s container %s' % (live[0].status, live[0].name)
         elif entry and entry['verdict'] == 'keep':
             tier, why = KEEP, as_recorded(entry)
         elif running(owner):
@@ -627,14 +666,20 @@ def classify(state, ledger, known_projects, known_containers):
         elif users:
             tiers = [tier_of_container[c.id] for c in users]
             tier = next(t for t in (KEEP, UNKNOWN, ASK, DISPOSABLE) if t in tiers)
-            why = 'attached to stopped container %s: free only once that is removed' % users[0].name
-            if volume.anonymous:
-                why += ' (docker rm -v takes it along)'
-            elif tier == DISPOSABLE and not (entry and entry is ledger.get(('volume', volume.name))
-                                             or entry is ledger.get(('project', owner))):
-                # A container recorded disposable speaks for its anonymous volumes only.
-                tier = ASK
-                why += ' (a named volume: the record of the container does not cover it)'
+            holder = users[tiers.index(tier)].name  # the container that decides the tier
+            if tier == KEEP:
+                why = 'attached to stopped container %s, which is kept' % holder
+            else:
+                why = 'attached to stopped container %s: free only once that is removed' % holder
+                if volume.anonymous:
+                    why += ' (docker rm -v takes it along)'
+                elif tier == DISPOSABLE and not (ledger.get(('volume', volume.name)) or volume.project
+                                                 and ledger.get(('project', volume.project))):
+                    # The record that makes a container disposable speaks for its anonymous volumes,
+                    # and a project's for the volumes labelled as that project's: not for another
+                    # named volume that the container mounts.
+                    tier = ASK
+                    why += ' (a named volume: the record that makes its container disposable does not cover it)'
         elif entry:
             tier, why = DISPOSABLE, as_recorded(entry)
         elif volume.project and WPENV_NAME_RE.match(volume.project) and volume.key in WPENV_TEST_VOLUMES:
@@ -652,7 +697,7 @@ def classify(state, ledger, known_projects, known_containers):
                           scope_containers=[c.name for c in users]))
 
     for image in state.images:
-        entry = recorded(ledger, ('image', image.repository), ('project', image.project))
+        entry = recorded(ledger, ('image', image.repository), ('image', image.name), ('project', image.project))
         if image.users:
             tier, why = KEEP, 'used by %d container(s), such as %s' % (len(image.users), image.users[0].name)
         elif image.counted:
@@ -928,12 +973,15 @@ def cmd_peek(args):
         output = docker(*(command + [image, '-c', PEEK_SCRIPT]))
         entries = {index: [] for index in range(len(batch))}
         ended = {}
+        cut = {}  # {index: the count of entries}, where only the first PEEK_LIMIT were listed
         for line in output.splitlines():
             cells = line.split('\t')
             if not cells[0].isdigit() or int(cells[0]) not in entries:
                 continue
             if len(cells) == 2:
                 ended[int(cells[0])] = cells[1]
+            elif len(cells) == 3 and cells[1] == 'truncated':
+                cut[int(cells[0])] = cells[2]
             elif len(cells) >= 4:
                 entries[int(cells[0])].append((cells[1], cells[2], '\t'.join(cells[3:])))
         for index, name in enumerate(batch):
@@ -943,6 +991,8 @@ def cmd_peek(args):
             found = entries[index]
             stamps = [int(stamp) for _, stamp, _ in found if stamp.isdigit() and int(stamp) > 0]
             newest = datetime.datetime.fromtimestamp(max(stamps), datetime.timezone.utc).strftime('%Y-%m-%d') if stamps else '-'
+            more = cut.get(index)
+            unread = 'only the first %d of %s entries were read' % (PEEK_LIMIT, more) if more else ''
             if not found:
                 cells = ['empty', '-', 'nothing in it']
             elif MYSQL_MARKERS & set(entry for _, _, entry in found):
@@ -950,18 +1000,25 @@ def cmd_peek(args):
                                    if kind == 'd' and entry not in MYSQL_SYSTEM and not entry.startswith('#'))
                 kept = [db for db in databases if (ledger.get(('database', db)) or {}).get('verdict') == 'keep']
                 unrecorded = [db for db in databases if ('database', db) not in ledger]
-                if not databases:
-                    verdict = 'no database besides the system ones'
-                elif kept:
+                if kept:
                     verdict = 'holds a database recorded keep: %s' % ', '.join(kept)
                 elif unrecorded:
                     verdict = 'not recorded: %s' % ', '.join(unrecorded)
+                elif more:  # the databases that were not listed are not known to be disposable, or absent
+                    verdict = 'not judged'
+                elif not databases:
+                    verdict = 'no database besides the system ones'
                 else:
                     verdict = 'every database is recorded disposable'
+                if more:
+                    verdict += '; %s, and more databases may be among the rest' % unread
                 cells = ['mysql', 'databases=%s' % (','.join(databases) or '-'), verdict]
             else:
                 listing = ', '.join(entry + ('/' if kind == 'd' else '') for kind, _, entry in found[:12])
-                cells = ['files', 'entries=%d' % len(found), listing + (', ...' if len(found) > 12 else '')]
+                listing += ', ...' if len(found) > 12 else ''
+                if more:  # the files that mark a MySQL data directory may be among the rest
+                    listing += '; %s, and a database may be among the rest' % unread
+                cells = ['files', 'entries=%s' % (more or len(found)), listing]
             print('\t'.join(['peek', name] + cells[:2] + ['newest=%s' % newest, cells[2]]))
     return 0
 
