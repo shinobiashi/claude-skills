@@ -705,12 +705,14 @@ def measure_dirs(rows, home):
             continue
         top = os.path.join(home, row.name)
         total = uploads = uploaded = 0
-        for root, _, files in os.walk(top):
+        unread = []  # a directory that cannot be listed would read as an empty one
+        for root, _, files in os.walk(top, onerror=unread.append):
             inside_uploads = os.path.relpath(root, top).split(os.sep)[1:3] == ['wp-content', 'uploads']
             for name in files:
                 try:
                     size = os.lstat(os.path.join(root, name)).st_size
-                except OSError:
+                except OSError as error:
+                    unread.append(error)
                     continue
                 total += size
                 if inside_uploads:
@@ -718,6 +720,8 @@ def measure_dirs(rows, home):
                     uploaded += size
         row.size, row.measured = human(total), total
         row.why += '; uploads: %d files, %s' % (uploads, human(uploaded)) if uploads else '; no uploads'
+        if unread:
+            row.why += '; could not read %d of its directories or files: it holds more than this' % len(unread)
 
 
 def print_rows(rows):

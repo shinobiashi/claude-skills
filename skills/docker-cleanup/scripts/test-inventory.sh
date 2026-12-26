@@ -220,6 +220,9 @@ volume('shop_database', '21GB', 'shop', 'database')
 image('mysql', '8.4', '100MB')
 image('busybox', 'latest', '6MB')
 image('mirror', '1', '6MB', ident='sha256:' + hashlib.sha256(b'busybox:latest').hexdigest())
+# two tags of one image that nothing uses: its layers count once in the totals of their tier
+image('twin', 'a', '4MB', ident='sha256:' + hashlib.sha256(b'twin').hexdigest())
+image('twin', 'b', '4MB', ident='sha256:' + hashlib.sha256(b'twin').hexdigest())
 image('<none>', '<none>', '30MB', ident='sha256:' + 'd' * 64)
 image('counted', '1', '5MB', '1')
 # running, outside compose
@@ -273,7 +276,7 @@ expect "all: a pulled image that no container uses is unknown" row unknown image
 expect "all: a second tag of one image is listed, though docker system df leaves it out" row unknown image mirror:1 'the same image is also tagged busybox:latest'
 t() { status 0 && ! named busybox:latest; }
 expect "all: an image peek looks with is not offered" t
-expect "all: the totals count the unknown tier" out_line '# unknown: 1 container, 7 volume, 2 image, 1 wpenv-dir; volumes 22.2GB, images 106.0MB (their own layers only), wp-env directories 2.0kB'
+expect "all: the totals count the unknown tier, and two tags of one image once" out_line '# unknown: 1 container, 7 volume, 4 image, 1 wpenv-dir; volumes 22.2GB, images 110.0MB (their own layers only), wp-env directories 2.0kB'
 t() { row ask wpenv-dir "$A2" 'no containers' && row unknown wpenv-dir "$GDIR"; }
 expect "all: the directories in the wp-env home are listed under the directory's own name" t
 KEPT='files wp-env keeps for this environment (WordPress, plugins, possibly uploads), no containers'
@@ -289,6 +292,15 @@ expect "all: rows of the tier keep are not listed" t
 expect "all: the second name of one config file is noted" out_line "$(printf 'project\t%s\tno-containers\t%s/dev/alpha/.wp-env.json (config path)\t2 environments for one config file: %s; wp-env does not use this one while %s has a directory in the wp-env home' "$A2" "$W" "$A" "$A")"
 expect "all: a source that is gone is noted, from the compose file wp-env wrote" out_line "$(printf 'project\t%s\tno-containers\t%s/gone/wt.Tmp/plugin (docker-compose.yml in the wp-env home)\tthe source is no longer on disk' "$G" "$REAL")"
 expect "all: the totals count each tier" out_line '# disposable: 5 volume, 3 image; volumes 172.0MB, images 33.0MB (their own layers only)'
+
+mkdir "$HOME/.wp-env/$GDIR/locked" && echo x >"$HOME/.wp-env/$GDIR/locked/file" && chmod 000 "$HOME/.wp-env/$GDIR/locked"
+if ls "$HOME/.wp-env/$GDIR/locked" >/dev/null 2>&1; then
+	echo "  skip - a wp-env directory that cannot be read in full (this user reads a directory of mode 000)"
+else
+	run all --known "$NOLEDGER" --root "$W/dev"
+	expect "all: a wp-env directory that cannot be read in full says so" out_line "$(printf 'unknown\twpenv-dir\t%s\t2.0kB\t%s\t%s; no uploads; could not read 1 of its directories or files: it holds more than this' "$GDIR" "$G" "$KEPT")"
+fi
+chmod 700 "$HOME/.wp-env/$GDIR/locked" && rm -r "$HOME/.wp-env/$GDIR/locked"
 
 run all --known "$NOLEDGER" --root "$W/dev" --show-keep
 t() { status 0 && row keep container "${A}-mysql-1" running && row keep volume "${A}_mysql" "attached to running container ${A}-mysql-1"; }
@@ -316,7 +328,7 @@ t() { status 0 && ! named "${B}_mysql" && ! named "$ANON2" && ! named mysql:8.4;
 expect "repo: nothing of another repository is listed" t
 t() { out_line "$(printf 'ask\twpenv-dir\t%s\t3.0MB\t%s\t%s; uploads: 2 files, 2.5MB' "$A2" "$A2" "$KEPT")" && out_line '# ask: 2 volume, 1 wpenv-dir; volumes 179.0MB, images 0B (their own layers only), wp-env directories 3.0MB'; }
 expect "repo: the wp-env directories of the repository have their size, and the totals count them" t
-expect "repo: the rest of the machine is counted" out_line '# not shown: 29 other objects on this machine. They are for the machine-wide pass (inventory.py all), not for this one'
+expect "repo: the rest of the machine is counted" out_line '# not shown: 31 other objects on this machine. They are for the machine-wide pass (inventory.py all), not for this one'
 expect "repo: unattached volumes of no project are left to the machine-wide pass" out_line '# for the machine-wide pass: 2 unattached volumes on this machine belong to no project. Look at them now (inventory.py all, then peek) only if this repository starts a database with docker run'
 
 run repo --known "$NOLEDGER" "$W/dev/gamma"
