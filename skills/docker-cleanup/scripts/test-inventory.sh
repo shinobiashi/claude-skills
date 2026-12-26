@@ -255,11 +255,11 @@ expect "all: an environment whose source is gone: development data unknown, test
 expect "all: a project that matches no config file is unknown" row unknown volume "${U}_mysql"
 t() { row unknown volume "$ANON2" 'anonymous, unattached, created 2026-10-09: look inside with peek' && row unknown volume scratch-data 'no compose label'; }
 expect "all: unattached volumes of no project are unknown" t
-t() { row unknown image mysql:8.4 'no container uses it' && row unknown image busybox:latest; }
-expect "all: a pulled image that no container uses is unknown" t
-t() { row unknown image mirror:1 'the same image is also tagged busybox:latest' && row unknown image busybox:latest 'the same image is also tagged mirror:1'; }
-expect "all: a second tag of one image is listed, though docker system df leaves it out" t
-expect "all: an image with two tags is counted once" out_line '# unknown: 1 container, 7 volume, 3 image, 1 wpenv-dir; volumes 22.2GB, images 106.0MB (their own layers only)'
+expect "all: a pulled image that no container uses is unknown" row unknown image mysql:8.4 'no container uses it'
+expect "all: a second tag of one image is listed, though docker system df leaves it out" row unknown image mirror:1 'the same image is also tagged busybox:latest'
+t() { status 0 && ! named busybox:latest; }
+expect "all: an image peek looks with is not offered" t
+expect "all: the totals count the unknown tier" out_line '# unknown: 1 container, 7 volume, 2 image, 1 wpenv-dir; volumes 22.2GB, images 106.0MB (their own layers only)'
 t() { row ask wpenv-dir "$A2" 'no containers' && row unknown wpenv-dir "$GDIR"; }
 expect "all: the directories in the wp-env home are listed under the directory's own name" t
 t() { status 0 && ! named not-an-environment; }
@@ -279,6 +279,8 @@ expect "all --show-keep: an image is kept for a stopped container that names it 
 expect "all --show-keep: an image is kept when only docker's count says it is used" row keep image counted:1 'docker counts 1 container(s) that use it'
 t() { row keep container live-db running && row keep volume "$ANON3" 'attached to running container live-db'; }
 expect "all --show-keep: a running container outside compose keeps its anonymous volume" t
+t() { row keep image busybox:latest 'peek needs busybox:latest or alpine:latest here, and pulls nothing' && row keep image busybox:latest 'the same image is also tagged mirror:1'; }
+expect "all --show-keep: an image peek looks with is kept, and its second tag is named" t
 
 # ---- repo ------------------------------------------------------------------------
 run repo --known "$NOLEDGER" "$W/dev/alpha"
@@ -350,6 +352,9 @@ ledger "$(entry volume "${A}_mysql" disposable), $(entry project "$A" disposable
 run all --known "$W/known.json" --root "$W/dev" --show-keep
 t() { row keep volume "${A}_mysql" 'attached to running container' && row keep container "${A}-cli-1" 'its project has running containers'; }
 expect "ledger: a disposable does not release what runs" t
+ledger "$(entry image busybox disposable 'alpine is here too')"
+run all --known "$W/known.json" --root "$W/dev"
+expect "ledger: an image peek looks with goes when it is recorded disposable" row disposable image busybox:latest 'recorded disposable: alpine is here too'
 
 printf '{"entries": [' >"$W/known.json"
 : >"$STUB/log"
@@ -383,6 +388,9 @@ expect "recheck: a keep recorded since the listing refuses" t
 run recheck --known "$NOLEDGER" image:mirror:1
 t() { status 0 && out_has "$(printf 'ok\timage\tmirror:1\t')"; }
 expect "recheck: a second tag of an image is found" t
+run recheck --known "$NOLEDGER" image:busybox:latest
+t() { status 1 && out_line "$(printf 'REFUSED\timage\tbusybox:latest\tpeek needs busybox:latest or alpine:latest here, and pulls nothing; the same image is also tagged mirror:1')"; }
+expect "recheck: an image peek looks with is refused" t
 run recheck --known "$NOLEDGER" "${A2}_mysql-test"
 expect "recheck: a name without its kind is a usage error" failed "${A2}_mysql-test: write <kind>:<name>"
 

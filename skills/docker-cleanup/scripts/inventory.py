@@ -658,6 +658,8 @@ def classify(state, ledger, known_projects, known_containers):
             tier, why = KEEP, 'its project has running containers'
         elif entry:
             tier, why = DISPOSABLE, as_recorded(entry)
+        elif image.name in PEEK_IMAGES:  # peek pulls nothing, so without them it cannot look
+            tier, why = KEEP, 'peek needs %s here, and pulls nothing' % ' or '.join(PEEK_IMAGES)
         elif image.project:
             tier, why = DISPOSABLE, 'built by wp-env, no container uses it: wp-env start builds it again'
         elif image.dangling:
