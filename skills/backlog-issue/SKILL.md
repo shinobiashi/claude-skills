@@ -52,9 +52,11 @@ gh issue list --state all --search '<関数名や症状の語>' --json number,st
 
 ### 4. 事実を今のコードで確かめ直す
 
-backlog の文をそのまま写さない。行番号・関数名・起きる条件・結果を、既定ブランチの最新のコードで確かめる。
+backlog の文をそのまま写さない。行番号・関数名・起きる条件・結果を、既定ブランチの最新のコードで確かめる。出どころの PR がまだ
+開いていれば、PR をマージした結果でも確かめるかを決める（この手順の最後）。
 
-- もう直っていれば起票せず、起票状況を「解消（…）」に直す案を出す
+- 既定ブランチでもう直っていれば起票せず、起票状況を「解消（…）」に直す案を出す。開いている PR が直しているだけなら「解消」と書かない
+  （この手順の最後）
 - 影響は、行に書かれた経路のほかでも起きないかを見る（payjp-for-wc #56 では、影響が大きいのは行に無い経路だった）
 - 行番号には版を添える（既定ブランチの sha か「#55 のマージ後」）。マージ前の PR のブランチの行番号は、既定ブランチと違う
 - 重大度は、確かめた結果で決め直す。行と違えば、手順 7 で行の重大度も同じ値にする
@@ -64,15 +66,71 @@ backlog の文をそのまま写さない。行番号・関数名・起きる条
 
 ```bash
 SHA=$(git log -S'| <ID の列の全体> |' --reverse --format=%H -- docs/review-backlog.md | head -n 1)
-gh api "repos/{owner}/{repo}/commits/$SHA/pulls" --jq '.[] | "#\(.number) \(.title)"'
+gh api "repos/{owner}/{repo}/commits/$SHA/pulls" --jq '.[] | "#\(.number) \(.state) merged_at=\(.merged_at // "-") \(.title)"'
 ```
 
   `.git/dev-cycle/<ブランチ>/` の backlog は git の履歴に無いので、パスのブランチ名から引く（同じ名前のブランチを使い回していれば
   複数出る。行の追記日と比べて選ぶ）:
 
 ```bash
-gh pr list --state all --head '<ブランチ>' --json number,title,createdAt,mergedAt
+gh pr list --state all --head '<ブランチ>' --json number,title,state,createdAt,mergedAt
 ```
+
+**出どころの PR がまだ開いているとき**（上の出力で `open merged_at=-`、または `"state":"OPEN"`。dev-cycle の最終報告の後など）は、既定ブランチに
+その PR の変更が入っていない。既定ブランチだけで確かめると、PR が持ち込むもの（マージの後にだけ起きる）を「起きない」と読み、PR が直すもの
+（マージで消える）を起票する。事実が依るパス（読んだファイル・実行したファイル）ごとに、今の既定ブランチと、PR をマージした結果とで同じかを
+先に見る。リポジトリのトップで、パスごとにブロックの全体を流す（`<…>` は、どれも単一引用符の中で置き換える。パスはトップからの相対。`M` は次の呼び出しに残らない）:
+
+```bash
+git fetch origin 'pull/<N>/head' && H=$(git rev-parse FETCH_HEAD) && git fetch origin &&
+  echo "default=$(git rev-parse 'origin/<既定ブランチ>') head=$H" &&
+  M=$(git merge-tree --write-tree 'origin/<既定ブランチ>' "$H") && echo "merged=$M" &&
+  git rev-parse 'origin/<既定ブランチ>':'<path>' "${M:?}":'<path>'; echo "exit=$?"
+```
+
+`merged` は、既定ブランチに PR の head をマージした結果の tree（head が既定ブランチを含んでいれば、head と同じ中身）。`git merge-tree` のこの形は
+git 2.38 以降にある。head そのものとは比べない: head が既定ブランチより遅れていると、既定ブランチが後から変えたパスまで、PR の変更に見える。
+
+- `merged=` の行の後に同じ ID が 2 行出れば、そのパス（ディレクトリなら配下のすべて）はマージの前後で同じ。事実が依るパスがどれも同じなら、
+  既定ブランチの版で 1 度確かめればよい。実行するファイルは、親のディレクトリで比べる（ファイルの ID は中身だけで、実行ビットの違いは出ない）
+- ID が違うか、`fatal: path '<path>' does not exist in …`・`… exists on disk, but not in …` で止まれば（その版に無い。パスの打ち間違いでも出る）、
+  両方の版で確かめる。読むなら `git show 'origin/<既定ブランチ>:<path>'` と `git show '<merged の ID>:<path>'`。実行するなら、版ごとに、その版の
+  全体を新しいディレクトリへ取り出して流す（`<版>` は `origin/<既定ブランチ>` か merged の ID。2 つのパスは、作業ツリーの外の絶対パス）:
+
+```bash
+IDX='<まだ無いファイルのパス>'; GIT_INDEX_FILE="$IDX" git read-tree '<版>' &&
+  GIT_INDEX_FILE="$IDX" git checkout-index -a --prefix='<新しい空のディレクトリ>'/; echo "exit=$?"
+```
+
+  作業ツリーと、リポジトリの index は変わらない（index は `IDX` のファイルに作る）。`git archive` では取り出さない: `.gitattributes` の
+  `export-ignore` に当たるファイル（テストのディレクトリなど）を、何も言わずに落とす
+- `merged=` の行が出ないときは、どこで止まったかを見る:
+  - `default=` の行も無い → その前の `git fetch` が失敗している
+  - `default=` の行の後が `exit=1` だけ → PR が既定ブランチと衝突している（並行する PR どうしの `CHANGELOG.md` など。
+    `merge-tree: … - not something we can merge` も出ていれば、衝突ではなく、`origin/<既定ブランチ>` が手元に無い。名前の誤りなど）。
+    `git merge-tree --write-tree --name-only --no-messages 'origin/<既定ブランチ>' '<head の sha>'` の 1 行目が tree の ID、2 行目からが衝突したパス。
+    事実が依るパス（ディレクトリなら、その配下も）がそこに無ければ、1 行目の ID で比べる:
+    `M='<1 行目の ID>'; git rev-parse 'origin/<既定ブランチ>':'<path>' "${M:?}":'<path>'`。
+    あれば、そのパスのマージした結果は、PR が既定ブランチを取り込むまで決まらない（tree の中のそのファイルには、衝突の印が入っている）
+  - `fatal: refusing to merge unrelated histories` → 履歴の浅いクローンで、共通の祖先が手元に無い。`git fetch --unshallow origin` の後に流し直す
+- 結果を版ごとに分けて、起票するかを決める:
+  - マージした結果でだけ起きる → 起票し、本文に「PR #N のマージ後に生じる」と書く。既定ブランチで起きないことを「もう直っている」と読まない
+    （claude-skills #112: コードのコメントと SKILL.md の説明の食い違いは、PR #110 が SKILL.md を直して生じるもので、マージ前の `main` には無かった）
+  - 既定ブランチでだけ起きる（PR が直している）→ 起票しない。起票状況は `未起票（PR #N のマージで解消する見込み）` のように「未起票」で始める
+    （「解消（PR #N）」と書くと `list --pending` に出なくなり、PR がマージされなかったときに拾えない）
+  - どちらでも起きる → 起票する。本文で「どちらの版でも同じ」と書くのは、両方の版の結果を見た行だけ（同じ #112 で、出力の中身を PR の head の分でしか
+    見ていなかった 1 行を「両方で流し、結果は同じ」の表に入れ、作成後に `main` の出力も見て直した）
+- コマンドは書いたとおりに使う:
+  - `<…>` は、どれも単一引用符の中にある。値はそのまま入れ、値の中の `'` だけを `'\''` と書く（パスも、ブランチの名前も同じ）。
+    二重引用符の中や引用符の外に書くと、値の `$`・バッククォート・`;` がシェルに読まれる（`$HOME` を含むパスは別のパスになり、`$(…)` を含むパスと、
+    バッククォートや `;` を含むブランチの名前は、その中のコマンドが実行された。`'` を `'\''` と書かなかったときも同じ）
+  - `:?` が無いと、`M` が空の呼び出しでは `:<path>` が index（今チェックアウトしている版）を指し、マージした結果と比べたことにならない
+    （既定ブランチをチェックアウトしていると、PR が変えたパスにも同じ ID が 2 行出る）
+  - `"$M:<path>"` とまとめて書かない。zsh は `$M:` の後ろの文字を修飾子として読むことがある（`$H:tool/same.txt` と書くと、git に
+    `<sha>ool/same.txt` が渡って止まった）
+- PR が `origin` でないリモートにあるとき（fork 運用の `upstream` など）は、`origin` をそのリモートの名前にする。PR の無いリモートや、違う番号では
+  `fatal: couldn't find remote ref pull/<N>/head` で止まる
+- 閉じられてマージされなかった PR（`"state":"CLOSED"`。`commits/$SHA/pulls` には出ない）の変更は既定ブランチに入らない。既定ブランチの版だけで確かめる
 
 ### 5. 本文を書き、確認を取る
 
@@ -80,7 +138,8 @@ gh pr list --state all --head '<ブランチ>' --json number,title,createdAt,mer
 
 - **出どころ** — PR の番号と backlog の ID（`docs/review-backlog.md` の `<ID>`。`.git/` の下の backlog はほかの人には見えないので、
   パスは書かず「PR #N の review backlog の `<ID>`」とする）
-- **事実** — 起きる条件と結果。手順 4 で確かめたことだけを書き、実行して確かめたことと、読んで確かめたことを分ける
+- **事実** — 起きる条件と結果。手順 4 で確かめたことだけを書き、実行して確かめたことと、読んで確かめたことを分ける。出どころの PR が
+  開いたままなら、どの版で確かめたか（ブロックの `default=` と `head=` の sha）も書く
 - **重大度** と理由
 - **提案** — 直し方の案、足すテスト
 
