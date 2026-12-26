@@ -622,6 +622,14 @@ expect "recheck: of a stopped environment, the image is refused while its stoppe
 run recheck --known "$NOLEDGER" volume:removed_meanwhile
 t() { status 1 && out_line "$(printf 'REFUSED\tvolume\tremoved_meanwhile\tnot there (already removed, or another name)')"; }
 expect "recheck: a name that is not there is refused" t
+run recheck --known "$NOLEDGER" container:gamma-phpunit-db "volume:$ANON1" "volume:$ANON3"
+t() { status 1 && out_has "$(printf 'ok\tcontainer\tgamma-phpunit-db\t')" && out_has "$(printf 'ok\tvolume\t%s\tattached to stopped container gamma-phpunit-db' "$ANON1")" && out_line "$(printf 'REFUSED\tvolume\t%s\tattached to running container live-db' "$ANON3")"; }
+expect "recheck: the anonymous volume of a stopped container is ok with it, that of a running one is refused" t
+# recheck reads the list, not what a volume holds: a database record is for peek.
+ledger "$(entry database wordpress_test keep 'a copy to keep')"
+run recheck --known "$W/known.json" container:gamma-phpunit-db "volume:$ANON1"
+t() { status 0 && out_has "$(printf 'ok\tcontainer\tgamma-phpunit-db\t')" && out_has "$(printf 'ok\tvolume\t%s\t' "$ANON1")"; }
+expect "recheck: a database recorded keep does not refuse the volume that may hold it" t
 ledger "$(entry project "$A2" keep 'still needed')"
 run recheck --known "$W/known.json" "volume:${A2}_mysql-test"
 t() { status 1 && out_line "$(printf 'REFUSED\tvolume\t%s_mysql-test\trecorded keep: still needed' "$A2")"; }
