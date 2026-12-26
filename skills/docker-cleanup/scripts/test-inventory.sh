@@ -315,6 +315,8 @@ FIXTURE
 # ---- the third machine, twice ------------------------------------------------------
 # north and south: two stopped compose projects whose containers share a volume without a label
 #   and an anonymous one. south's container also mounts a volume labelled as north's.
+# Two images that nothing uses: one that wp-env built, and one under a namespace whose name ends
+#   the way a wp-env image's does.
 # The two stand-ins hold the same machine: stub3 lists north's container first, stub4 south's.
 ANON5=e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5
 mkdir -p dev3/north dev3/south "$W/home3/.wp-env"
@@ -335,6 +337,8 @@ volume('pool', '10MB')
 volume(ANON5, '5MB')
 volume('north_data', '1MB', 'north', 'data')
 image('mysql', '8.0', '1GB', '2')
+image('wp-env-shop-0123abcd-wordpress', 'latest', '80kB')
+image('wp-env-prod/foo-12345678-wordpress', 'latest', '300MB')
 write(stub)
 FIXTURE
 	: >"$W/$1/run.out"
@@ -440,6 +444,11 @@ for stub in stub3 stub4; do
 	t() { status 0 && row unknown volume pool 'attached to stopped container south-app-1: free only once that is removed' && row unknown volume "$ANON5" 'docker rm -v takes it along' && row unknown volume north_data; }
 	expect "repo: the same volumes are listed for north, with its labelled one ($first's container is listed first)" t
 done
+
+run3 stub3 all --known "$NOLEDGER" --root "$W/dev3"
+t() { status 0 && row unknown image wp-env-prod/foo-12345678-wordpress:latest 'no container uses it' && ! out_has "$(printf 'project\twp-env-prod/')"; }
+expect "all: an image under a namespace is not a wp-env image, whatever its name ends with" t
+expect "all: the wp-env image beside it is one" row disposable image wp-env-shop-0123abcd-wordpress:latest 'built by wp-env'
 
 # ---- repo ------------------------------------------------------------------------
 run repo --known "$NOLEDGER" "$W/dev/alpha"
