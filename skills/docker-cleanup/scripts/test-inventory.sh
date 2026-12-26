@@ -481,6 +481,12 @@ t() { row disposable container tools-backup-1 'recorded disposable: throw-away t
 expect "ledger: a project recorded disposable takes the volumes labelled as its own along" t
 expect "ledger: not a volume labelled as another project's that its container mounts" row ask volume depot_data 'the record that makes its container disposable does not cover it'
 expect "ledger: nor a named volume without a label that its container mounts" row ask volume loose-dump 'the record that makes its container disposable does not cover it'
+ledger "$(entry project tools keep 'the tooling')"
+run2 all --known "$W/known.json" --root "$W/dev2" --show-keep
+t() { row keep container tools-backup-1 'recorded keep: the tooling' && row keep volume tools_cache 'recorded keep: the tooling'; }
+expect "ledger: a project recorded keep keeps its container and the volume labelled as its own" t
+t() { row keep volume loose-dump 'attached to stopped container tools-backup-1, which is kept' && row keep volume depot_data 'attached to stopped container tools-backup-1, which is kept'; }
+expect "ledger: the other volumes that container mounts are kept as its mounts, not as recorded for the project" t
 ledger "$(entry image busybox disposable 'alpine is here too')"
 run all --known "$W/known.json" --root "$W/dev"
 expect "ledger: an image peek looks with goes when it is recorded disposable" row disposable image busybox:latest 'recorded disposable: alpine is here too'
@@ -506,6 +512,7 @@ cp "$W/known.json" "$W/known.before"
 run record --known "$W/known.json" project shopv2 keep --note 'the name of the owner column'
 t() { failed "$W/known.json: entry 1: not a name Docker Compose gives a project" && cmp -s "$W/known.json" "$W/known.before"; }
 expect "ledger: record does not get past such an entry either, and leaves the file as it was" t
+expect "ledger: nor does record leave a lock file beside a ledger it could not read" [ ! -e "$W/known.json.lock" ]
 
 # A ledger that is there but out of reach is not "no ledger yet": its keeps would be dropped.
 ledger "$(entry project "$A2" keep 'still needed')"
@@ -518,6 +525,9 @@ mv "$W/ledgers" "$W/ledgers-away"
 run recheck --known "$W/ledger-link/known.json" "volume:${A2}_mysql-test"
 t() { failed "$W/ledger-link/known.json: cannot be reached: $W/ledger-link is a link to something that is not there" && [ ! -s "$STUB/log" ]; }
 expect "ledger: one behind a link to nothing stops the run before docker is asked" t
+run record --known "$W/ledger-link/known.json" volume scratch-data keep --note 'while the link leads nowhere'
+t() { failed "$W/ledger-link/known.json: cannot be reached: $W/ledger-link is a link to something that is not there" && [ ! -e "$W/ledgers" ]; }
+expect "ledger: record stops there with the same message, and makes nothing where the link points" t
 mv "$W/ledgers-away" "$W/ledgers"
 run recheck --known "$W/known.json/known.json" "volume:${A2}_mysql-test"
 expect "ledger: a file where its directory should be stops the run" failed "$W/known.json/known.json: cannot be read (Not a directory)"
@@ -745,6 +755,135 @@ expect "record: and so is one with an upper case letter" t
 DOCKER_CLEANUP_KNOWN="$W/known-env.json" run record database wordpress_test disposable --note 'the PHPUnit database'
 t() { status 0 && [ -f "$W/known-env.json" ] && LC_ALL=C grep -qF '"name": "wordpress_test"' "$W/known-env.json"; }
 expect "record: DOCKER_CLEANUP_KNOWN names the ledger" t
+
+# Two records at once. Without the lock both read the same entries, and the one that replaces
+# the file last drops what the other added, while both say "recorded".
+# running PID: that process is still there, and is not a zombie.
+running() { case "$(ps -o stat= -p "$1" 2>/dev/null)" in '' | Z*) return 1 ;; esac; }
+has_entry() { LC_ALL=C grep -qF -- "\"name\": \"$1\"" "$LOCKED"; }
+# verdicts_of NAME: the verdict of every entry of that name in the ledger, one a line.
+verdicts_of() { "$PYTHON" -c 'import json, sys
+for entry in json.load(open(sys.argv[1], encoding="utf-8"))["entries"]:
+    if entry["name"] == sys.argv[2]:
+        print(entry["verdict"])' "$LOCKED" "$1"; }
+LOCKED="$W/known-locked.json"
+run record --known "$LOCKED" volume first keep --note 'before the others'
+rm -f "$W/held" "$W/go"
+# Stands for another record: takes the lock that record takes, says so by making $W/held, and once
+# $W/go is there adds two entries to the ledger and lets go of the lock.
+"$PYTHON" -B - "$LOCKED.lock" "$W/held" "$W/go" "$LOCKED" <<'HOLDER' &
+import fcntl
+import json
+import os
+import sys
+import time
+
+lock, held, go, ledger = sys.argv[1:5]
+handle = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(handle, fcntl.LOCK_EX)
+open(held, 'w').close()
+while not os.path.exists(go):
+    time.sleep(0.05)
+with open(ledger, encoding='utf-8') as source:
+    data = json.load(source)
+data['entries'].append({'kind': 'volume', 'name': 'meanwhile', 'verdict': 'keep', 'note': 'by the other record'})
+data['entries'].append({'kind': 'volume', 'name': 'third', 'verdict': 'disposable', 'note': 'by the other record'})
+with open(ledger + '.new', 'w', encoding='utf-8') as out:
+    json.dump(data, out, indent='\t')
+os.replace(ledger + '.new', ledger)
+os.close(handle)
+HOLDER
+HOLDER=$!
+for _ in $(seq 1 100); do
+	[ -e "$W/held" ] && break
+	sleep 0.1
+done
+"$PYTHON" -B "$SCRIPT" record --known "$LOCKED" volume second keep --note 'while the lock is held' >"$W/out" 2>"$W/err" &
+RECORD=$!
+"$PYTHON" -B "$SCRIPT" record --known "$LOCKED" volume third keep --note 'the other record says otherwise' >"$W/out3" 2>"$W/err3" &
+RECORD3=$!
+sleep 1
+t() { [ -e "$W/held" ] && running "$RECORD" && running "$RECORD3" && has_entry first && ! has_entry second && ! has_entry third; }
+expect "record: waits while another record holds the lock of the ledger" t
+: >"$W/go"
+wait "$HOLDER"
+wait "$RECORD"
+RC=$?
+OUT="$(cat "$W/out")"
+ERR="$(cat "$W/err")"
+t() { status 0 && out_line "$(printf 'recorded\tvolume\tsecond\tkeep\t%s' "$LOCKED")" && has_entry first && has_entry meanwhile && has_entry second; }
+expect "record: reads the ledger again once it has the lock, so what the other record added stays" t
+wait "$RECORD3"
+RC=$?
+OUT="$(cat "$W/out3")"
+ERR="$(cat "$W/err3")"
+t() { failed 'volume third is recorded disposable (by the other record). Pass --replace to change the verdict' && [ "$(verdicts_of third)" = disposable ]; }
+expect "record: checks the verdict against what the ledger holds once it has the lock" t
+# The lock is held until the ledger is replaced: a record that is stopped right before it replaces
+# the file keeps the next one waiting. The first record runs with an os.replace that makes
+# $W/at-replace and then waits for $W/go. A ledger of its own: this scene does not lean on the last one.
+LOCKED="$W/known-slow.json"
+run record --known "$LOCKED" volume first keep --note 'before the others'
+rm -f "$W/at-replace" "$W/go"
+"$PYTHON" -B - "$SCRIPT" "$W/at-replace" "$W/go" record --known "$LOCKED" volume slow keep --note 'stopped before it replaces the file' >"$W/out" 2>"$W/err" <<'SLOW' &
+import importlib.util
+import os
+import sys
+import time
+
+script, at_replace, go = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location('inventory', script)
+inventory = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(inventory)
+replace = os.replace
+
+
+def slow(source, target):
+    open(at_replace, 'w').close()
+    while not os.path.exists(go):
+        time.sleep(0.05)
+    replace(source, target)
+
+
+os.replace = slow
+sys.exit(inventory.main(sys.argv[4:]))
+SLOW
+SLOW=$!
+for _ in $(seq 1 100); do
+	[ -e "$W/at-replace" ] && break
+	sleep 0.1
+done
+"$PYTHON" -B "$SCRIPT" record --known "$LOCKED" volume fast keep --note 'has to wait' >"$W/out4" 2>"$W/err4" &
+FAST=$!
+sleep 1
+t() { [ -e "$W/at-replace" ] && running "$SLOW" && running "$FAST" && has_entry first && ! has_entry slow && ! has_entry fast; }
+expect "record: holds the lock until it has replaced the ledger" t
+: >"$W/go"
+wait "$SLOW"
+RC=$?
+OUT="$(cat "$W/out")"
+ERR="$(cat "$W/err")"
+t() { status 0 && out_line "$(printf 'recorded\tvolume\tslow\tkeep\t%s' "$LOCKED")"; }
+expect "record: the record that was stopped goes on to replace the ledger" t
+wait "$FAST"
+RC=$?
+OUT="$(cat "$W/out4")"
+ERR="$(cat "$W/err4")"
+t() { status 0 && has_entry first && has_entry slow && has_entry fast; }
+expect "record: and the one that waited adds its entry to what that record wrote" t
+MANY="$W/known-many.json"
+PIDS=()
+for I in 1 2 3 4 5 6 7 8; do
+	"$PYTHON" -B "$SCRIPT" record --known "$MANY" volume "at-once-$I" keep --note "number $I" >/dev/null 2>"$W/err-$I" &
+	PIDS+=("$!")
+done
+REFUSED=0
+for P in "${PIDS[@]}"; do wait "$P" || REFUSED=$((REFUSED + 1)); done
+RC=$REFUSED
+OUT="$(cat "$MANY")"
+ERR="$(cat "$W"/err-[1-8])"
+t() { status 0 && [ "$(LC_ALL=C grep -c '"name": "at-once-' <<<"$OUT")" -eq 8 ]; }
+expect "record: eight records at once all reach the ledger" t
 
 run nonsense
 t() { status 2 && [ -z "$OUT" ]; }

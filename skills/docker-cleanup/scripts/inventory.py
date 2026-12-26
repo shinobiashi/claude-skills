@@ -28,7 +28,10 @@ peek     the top level of each volume, mounted read-only in a container that is
 record   remember an answer in the ledger, so that it is not asked twice. Kinds:
          project (the name in the owner column), container, volume, image (its
          name for every tag, or name:tag for one), database (a MySQL database
-         seen by peek). A verdict is changed only with --replace.
+         seen by peek). A verdict is changed only with --replace. Records made at
+         the same time wait for one another: each holds a lock on <ledger>.lock,
+         an empty file that stays beside the ledger, while it reads the ledger
+         and writes it.
 
 Rows are tab-separated: tier, kind, name, size, owner, why. The size is what a
 volume holds, the layers an image has to itself, and the files of a wp-env
@@ -61,7 +64,9 @@ failed, the ledger cannot be read, or anything unexpected (never 1).
 """
 
 import argparse
+import contextlib
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -659,7 +664,9 @@ def classify(state, ledger, known_projects, known_containers):
     for volume in state.volumes:
         users = volume.attached
         owner = volume.project or (users[0].project if users else None)
-        entry = recorded(ledger, ('volume', volume.name), ('project', owner),
+        # A project's record speaks for the volumes labelled as that project's. A volume without
+        # that label follows the containers that mount it, whichever of them Docker lists first.
+        entry = recorded(ledger, ('volume', volume.name), ('project', volume.project),
                          *[('container', c.name) for c in users])
         live = [c for c in users if c.live]
         if live:
@@ -1028,32 +1035,49 @@ def cmd_peek(args):
     return 0
 
 
+@contextlib.contextmanager
+def ledger_lock(path):
+    """Held by record from before it reads the ledger until it has replaced it. Without it, two
+    records at once read the same entries, and the one that replaces the file last drops what
+    the other added, while both say "recorded". The lock is on a file beside the ledger, as
+    os.replace gives the ledger another inode each time. The kernel lets go of the lock when
+    the process ends, so a record that is killed leaves none behind."""
+    handle = os.open(path + '.lock', os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(handle)
+
+
 def cmd_record(args):
     path = ledger_path(args)
-    data, ledger = read_ledger(path)
+    read_ledger(path)  # a ledger that cannot be read or reached stops the run here, before anything is made
     entry = {'kind': args.kind, 'name': args.name, 'verdict': args.verdict, 'note': args.note.strip(),
              'date': datetime.date.today().isoformat()}
     problem = entry_problem(entry)
     if problem:
         raise Fail('%s %s: %s' % (args.kind, args.name, problem))
     key = (args.kind, args.name)
-    old = ledger.get(key)
-    if old and old['verdict'] != args.verdict and not args.replace:
-        raise Fail('%s %s is recorded %s (%s). Pass --replace to change the verdict' % (
-            args.kind, args.name, old['verdict'], old['note'].strip()))
-    data['entries'] = [item for item in data['entries'] if (item['kind'], item['name']) != key] + [entry]
     directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(dir=directory, prefix='.known-')
-    try:
-        with os.fdopen(handle, 'w', encoding='utf-8') as out:
-            json.dump(data, out, ensure_ascii=False, indent='\t')
-            out.write('\n')
-        os.replace(temporary, path)
-    except BaseException:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-        raise
+    with ledger_lock(path):
+        data, ledger = read_ledger(path)  # what it holds now that no other record can write in between
+        old = ledger.get(key)
+        if old and old['verdict'] != args.verdict and not args.replace:
+            raise Fail('%s %s is recorded %s (%s). Pass --replace to change the verdict' % (
+                args.kind, args.name, old['verdict'], old['note'].strip()))
+        data['entries'] = [item for item in data['entries'] if (item['kind'], item['name']) != key] + [entry]
+        handle, temporary = tempfile.mkstemp(dir=directory, prefix='.known-')
+        try:
+            with os.fdopen(handle, 'w', encoding='utf-8') as out:
+                json.dump(data, out, ensure_ascii=False, indent='\t')
+                out.write('\n')
+            os.replace(temporary, path)
+        except BaseException:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+            raise
     print('recorded\t%s\t%s\t%s\t%s' % (args.kind, args.name, args.verdict, path))
     return 0
 
