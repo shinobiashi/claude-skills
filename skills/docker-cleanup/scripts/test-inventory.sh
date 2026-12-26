@@ -770,7 +770,8 @@ LOCKED="$W/known-locked.json"
 run record --known "$LOCKED" volume first keep --note 'before the others'
 rm -f "$W/held" "$W/go"
 # Stands for another record: takes the lock that record takes, says so by making $W/held, and once
-# $W/go is there adds two entries to the ledger and lets go of the lock.
+# $W/go is there adds two entries to the ledger and lets go of the lock. It waits a minute at most, so
+# that nothing is left running when the test is stopped halfway.
 "$PYTHON" -B - "$LOCKED.lock" "$W/held" "$W/go" "$LOCKED" <<'HOLDER' &
 import fcntl
 import json
@@ -782,7 +783,8 @@ lock, held, go, ledger = sys.argv[1:5]
 handle = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
 fcntl.flock(handle, fcntl.LOCK_EX)
 open(held, 'w').close()
-while not os.path.exists(go):
+deadline = time.time() + 60
+while not os.path.exists(go) and time.time() < deadline:
     time.sleep(0.05)
 with open(ledger, encoding='utf-8') as source:
     data = json.load(source)
@@ -840,7 +842,8 @@ replace = os.replace
 
 def slow(source, target):
     open(at_replace, 'w').close()
-    while not os.path.exists(go):
+    deadline = time.time() + 60  # as above: not for ever
+    while not os.path.exists(go) and time.time() < deadline:
         time.sleep(0.05)
     replace(source, target)
 
