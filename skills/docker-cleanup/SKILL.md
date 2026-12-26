@@ -19,8 +19,8 @@ compatibility: "Docker Desktop 4.103.0（Docker Engine 29.10.2・Compose 5.8.1�
   コンテナでも）、台帳で `keep` のものは、スクリプトが `keep` にする。
   止めて消すことはしない。全部が `keep` なら、消すものは無いと報告して終わる（止めることを提案しない）。
   - イメージをプロジェクトに結び付けるのは、wp-env の名前（`<環境名>-wordpress` など）だけ。ほかのイメージは、コンテナが
-    使っている間だけ `keep` で、どのコンテナも使っていなければ、動いているプロジェクトがビルドしたものでも `unknown` に出る
-    （まとめて承認には入らない。「これは何？」で 1 件ずつ尋ねる）。
+    使っている間だけ `keep`。どのコンテナも使っていなければ、動いているプロジェクトがビルドしたものでも、タグの付いた
+    ものは `unknown`（まとめて承認には入らない。「これは何？」で 1 件ずつ尋ねる）、タグの無いものは `disposable` に出る。
 - **順番は、リポジトリ単位が先、マシン全体が後**。何が使い捨てかを知っているのは、そのリポジトリの CLAUDE.md・メモリ・
   スクリプトを読めるセッション。全体では、由来の分からないものを推測で消さず、「これは何？」と尋ねて答えを台帳に残す。
 - **WordPress・WooCommerce の更新は、このスキルでは行わない**（版を報告に添えるだけ）。片付けと同時に版を上げると、
@@ -210,10 +210,12 @@ md5 のほうのディレクトリ（`~/.wp-env/<md5>`）を消すと、11.10 �
      回さない（変数が空だと、行は `~/.wp-env` の全体を指す。この Mac では 24 個・16.9GB で、アップロードしたファイルを含む）
    - `docker rm -v` は、そのコンテナの匿名ボリュームを一緒に消す。台帳で `disposable` のコンテナでも、消す前に、その
      匿名ボリューム（ボリュームの行の理由に `docker rm -v takes it along`）へ `peek` を当てる。
-     `holds a database recorded keep`・`not recorded: …`・`not judged` が出たら、消さずに尋ねる
+     `holds a database recorded keep`・`not recorded: …`・`not judged`・`only the first 300 of …`（最上位が多くて
+     読み切れていない）のどれかが出たら、消さずに尋ねる
    - コンテナが握っているボリューム（理由が `attached to stopped container …`）は、先にそのコンテナを消す
    - **止まっている環境を丸ごと消すときは 2 回に分ける**。1 回目はコンテナだけを `recheck` して `docker rm -v` で消す。
      その後に `repo`（マシン全体なら `all`）を流し直し、残りのボリューム・イメージ・ディレクトリを `recheck` し直してから消す
+     （`repo` に出なくなった名前も、`recheck` には名前で渡せる。下の手順 4）
      （コンテナが無くなると、テスト側のボリュームと wp-env のイメージは `disposable` になり、開発側のボリュームは
      `ask`〔由来の分からない環境では `unknown`〕のまま残る）。
      2 回目に消してよいのは、手順 1 の承認の一覧に名前があり、2 回目の `recheck` が `ok` にしたものだけ
@@ -227,6 +229,10 @@ md5 のほうのディレクトリ（`~/.wp-env/<md5>`）を消すと、11.10 �
      wp-env が使わないほうの環境やソースの無い環境には wp-env のコマンドが届かないので、上の順で消す
 4. **確かめる**。同じ `repo`・`all` を流し直して前の出力と見比べ、無くなった行が、消した名前と、`docker rm -v` が
    一緒に消した匿名ボリュームだけであることを見る。
+   `repo` では、消したコンテナを手がかりに出ていた行も出なくなる（wp-env 以外のプロジェクトのボリュームと、ラベルの無い
+   名前付きボリューム。そのディレクトリのものだと示していたのが、そのコンテナだった。偽の docker で、コンテナ 1 つを消す
+   前後の `repo` を比べた）。消していない名前が `repo` から無くなったら、`all` に出ていることを見る（台帳に記録が無く、
+   由来の手がかりも無い分は `unknown`）。
    `keep` の件数は、コンテナを消すと、それが使っていたイメージが `keep` から出る分だけ減る（止まっている環境の
    コンテナ 2 つを消すと、`keep` のイメージが 3 から 1 になった。偽の docker での確認）。それで説明できない減り方を
    していたら、止まって報告する。
@@ -239,6 +245,8 @@ md5 のほうのディレクトリ（`~/.wp-env/<md5>`）を消すと、11.10 �
 
 答えを残して、同じことを 2 度尋ねないためのファイル。`~/.config/docker-cleanup/known.json`（このマシンのもの。
 環境の名前はこのマシンのパスから決まるので、リポジトリには置かない）。書くのは `record` で、手では編集しない。
+台帳の行が読めずに止まったとき（`entry <番号>: …`）だけは、その行をファイルの中で直すか消す（`record` も先に台帳を読むので、
+`record` では直せない）。
 
 ```bash
 I=~/.claude/skills/docker-cleanup/scripts/inventory.py
@@ -266,9 +274,9 @@ python3 "$I" record database wordpress_test disposable --note 'PHPUnit のテス
   `--replace` を付ける。
 - `peek` が `every database is recorded disposable` と出した匿名ボリュームは、`disposable` と同じに扱ってよい
   （一覧を見せて承認を取る）。匿名ボリュームの `not recorded: <名前>` は「これは何？」で尋ねる。
-- `peek` は最上位の先頭 300 個までを読む。それより多いボリューム（binlog が溜まった MySQL のデータなど）には
-  `not judged; only the first 300 of <N> entries were read …` か、末尾に `… a database may be among the rest` と出る。
-  読めていない分に DB があるかもしれないので、`disposable` と同じには扱わず、尋ねる。
+- `peek` は最上位の先頭 300 個までを読む。それより多いボリューム（binlog が溜まった MySQL のデータなど）には、判定の
+  後ろに `only the first 300 of <N> entries were read` と出る（見えている DB が全部 `disposable` と記録済みでも、判定は
+  `not judged` になる）。読めていない分に DB があるかもしれないので、`disposable` と同じには扱わず、尋ねる。
 - プロジェクトのボリューム（`<プロジェクト名>_mysql` など）に `peek` を当てても `not recorded: wordpress` などと出るが、
   これは DB 名を記録する合図ではない。`wordpress`・`tests-wordpress` は wp-env の環境に共通の名前なので（この Mac の
   `~/.wp-env/*/docker-compose.yml` 19 個すべてがこの 2 つ）、`database` として記録しない（記録すると、開発用の DB を持つ
