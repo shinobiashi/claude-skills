@@ -117,6 +117,7 @@ bash install.sh --check dev-cycle       # 名前を渡したものだけを比�
 | スキル | 用途 |
 |---|---|
 | [`dev-env`](skills/dev-env/SKILL.md) | ローカル開発環境のポート台帳を一元管理するスキル。wp-env を使う各リポジトリに 10 ポートずつの「スロット」を割り当て、Word… |
+| [`docker-cleanup`](skills/docker-cleanup/SKILL.md) | リポジトリごとに Docker の残り（wp-env のテスト側のデータ、同じ設定ファイルの 2 つ目の環境、worktree や一時コピーから起動した環境、使い捨てのテスト用 DB、使われていないイメージ）を棚卸しし、承認したものだけを名前を指定して消す。その後マシン全体を見て、由来の分からないものを「これは何？」と証拠付きで示し、答えを台帳に残す。棚卸しと分類は、読むだけで何も消さないスクリプト |
 | [`wc-studio-prod-copy`](skills/wc-studio-prod-copy/SKILL.md) | 本番の WooCommerce サイトを WordPress Studio に取り込み（テーマを除く DB・uploads・plugins）、WP-Cron・Action Scheduler・SMTP 送信・外部 HTTP を止めたうえで顧客データを匿名化する。取り込む前に置く安全策の mu-plugin、個人情報の洗い出し、匿名化（HPOS と旧来の注文）、許可していないメールアドレスが残っていれば失敗する走査（関門）付き |
 
 ### WooCommerce 開発

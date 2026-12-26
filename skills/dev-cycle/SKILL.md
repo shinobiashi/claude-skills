@@ -779,6 +779,7 @@ commit/push・GitHub への反映」。**ターンが完結してから次のタ
   を実行し、遅れて届いた指摘が無いか確認することを推奨(「収束」した bot は再確認不要)
 - backlog に送った指摘の issue 化: `/backlog-issue <ID>`(ID を省くと未起票の一覧から選ぶ)
 - マージ(GitHub 上で人間が行う)→ マージ後は `/post-merge`
+- このリポジトリの Docker の残り(テスト用の DB、worktree から起動した環境)の片付け: `/post-merge` の後に `/docker-cleanup`
 ```
 
 ## 注意事項
