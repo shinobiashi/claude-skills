@@ -120,6 +120,16 @@ services:
       - >-
         $REAL/gone/wt.Tmp/plugin:/var/www/html/wp-content/plugins/plugin
 COMPOSE
+# The left-over directory of alpha: 3.0MB, 2.5MB of it in two uploaded files. The plugin's own
+# uploads directory is not the site's.
+mkdir -p "$HOME/.wp-env/$A2/WordPress/wp-content/uploads/2026/12" "$HOME/.wp-env/$A2/tests-WordPress/wp-content/uploads" \
+	"$HOME/.wp-env/$A2/WordPress/wp-includes" "$HOME/.wp-env/$A2/WordPress/wp-content/plugins/p/uploads"
+head -c 1500000 /dev/zero >"$HOME/.wp-env/$A2/WordPress/wp-content/uploads/2026/12/photo.jpg"
+head -c 1000000 /dev/zero >"$HOME/.wp-env/$A2/tests-WordPress/wp-content/uploads/invoice.pdf"
+head -c 499990 /dev/zero >"$HOME/.wp-env/$A2/WordPress/wp-includes/version.php"
+head -c 10 /dev/zero >"$HOME/.wp-env/$A2/WordPress/wp-content/plugins/p/uploads/readme.txt"
+# The directory of the removed worktree: 2000 bytes with the compose file, whatever the length of its paths.
+head -c $((2000 - $(LC_ALL=C wc -c <"$HOME/.wp-env/$GDIR/docker-compose.yml"))) /dev/zero >"$HOME/.wp-env/$GDIR/filler"
 
 "$PYTHON" -B - "$REAL" "$STUB" "$HOME" "$A" "$B" "$G" "$H" "$HD" <<'FIXTURE' || exit 2
 import hashlib
@@ -263,9 +273,15 @@ expect "all: a pulled image that no container uses is unknown" row unknown image
 expect "all: a second tag of one image is listed, though docker system df leaves it out" row unknown image mirror:1 'the same image is also tagged busybox:latest'
 t() { status 0 && ! named busybox:latest; }
 expect "all: an image peek looks with is not offered" t
-expect "all: the totals count the unknown tier" out_line '# unknown: 1 container, 7 volume, 2 image, 1 wpenv-dir; volumes 22.2GB, images 106.0MB (their own layers only)'
+expect "all: the totals count the unknown tier" out_line '# unknown: 1 container, 7 volume, 2 image, 1 wpenv-dir; volumes 22.2GB, images 106.0MB (their own layers only), wp-env directories 2.0kB'
 t() { row ask wpenv-dir "$A2" 'no containers' && row unknown wpenv-dir "$GDIR"; }
 expect "all: the directories in the wp-env home are listed under the directory's own name" t
+KEPT='files wp-env keeps for this environment (WordPress, plugins, possibly uploads), no containers'
+expect "all: a wp-env directory has its size, and what is under wp-content/uploads" out_line "$(printf 'ask\twpenv-dir\t%s\t3.0MB\t%s\t%s; uploads: 2 files, 2.5MB' "$A2" "$A2" "$KEPT")"
+expect "all: a wp-env directory without uploaded files says so" out_line "$(printf 'unknown\twpenv-dir\t%s\t2.0kB\t%s\t%s; no uploads' "$GDIR" "$G" "$KEPT")"
+expect "all: the totals count the wp-env directories of a tier" out_line '# ask: 4 container, 5 volume, 1 wpenv-dir; volumes 794.0MB, images 0B (their own layers only), wp-env directories 3.0MB'
+t() { out_has '# keep: ' && ! LC_ALL=C grep -q '^# keep: .*wp-env directories' <<<"$OUT"; }
+expect "all: the directories of the tier keep are not walked when they are not listed" t
 t() { status 0 && ! named not-an-environment; }
 expect "all: another directory in the wp-env home is not listed" t
 t() { status 0 && ! named "${A}_mysql" && ! named live-db && out_line '# rows of the tier keep are counted above, not listed (--show-keep)'; }
@@ -285,6 +301,8 @@ t() { row keep container live-db running && row keep volume "$ANON3" 'attached t
 expect "all --show-keep: a running container outside compose keeps its anonymous volume" t
 t() { row keep image busybox:latest 'peek needs busybox:latest or alpine:latest here, and pulls nothing' && row keep image busybox:latest 'the same image is also tagged mirror:1'; }
 expect "all --show-keep: an image peek looks with is kept, and its second tag is named" t
+t() { out_line "$(printf 'keep\twpenv-dir\t%s\t0B\t%s\tits project has running containers; no uploads' "$A" "$A")" && LC_ALL=C grep -q '^# keep: .*, wp-env directories 0B$' <<<"$OUT"; }
+expect "all --show-keep: the directories of the tier keep are walked when they are listed" t
 
 # ---- repo ------------------------------------------------------------------------
 run repo --known "$NOLEDGER" "$W/dev/alpha"
@@ -296,6 +314,8 @@ t() { row keep volume "${A}_mysql-test" && row disposable volume "${A2}_mysql-te
 expect "repo: the running environment is kept, the left-over one is sorted" t
 t() { status 0 && ! named "${B}_mysql" && ! named "$ANON2" && ! named mysql:8.4; }
 expect "repo: nothing of another repository is listed" t
+t() { out_line "$(printf 'ask\twpenv-dir\t%s\t3.0MB\t%s\t%s; uploads: 2 files, 2.5MB' "$A2" "$A2" "$KEPT")" && out_line '# ask: 2 volume, 1 wpenv-dir; volumes 179.0MB, images 0B (their own layers only), wp-env directories 3.0MB'; }
+expect "repo: the wp-env directories of the repository have their size, and the totals count them" t
 expect "repo: the rest of the machine is counted" out_line '# not shown: 29 other objects on this machine (inventory.py all)'
 expect "repo: unattached volumes of no project are pointed out" out_has '# 2 unattached volumes on this machine belong to no project'
 
@@ -389,6 +409,7 @@ expect "ledger: an entry recorded twice stops the run" failed "$W/known.json: en
 run recheck --known "$NOLEDGER" "volume:${A2}_mysql-test" "image:${A2}-cli" "wpenv-dir:$GDIR" container:gamma-phpunit-db
 t() { status 0 && out_has "$(printf 'ok\tvolume\t%s_mysql-test\t' "$A2")" && out_has "$(printf 'ok\timage\t%s-cli\t' "$A2")" && out_has "$(printf 'ok\twpenv-dir\t%s\t' "$GDIR")" && out_has "$(printf 'ok\tcontainer\tgamma-phpunit-db\t')"; }
 expect "recheck: names that may still go are ok, an image without its :latest too" t
+expect "recheck: a wp-env directory is not walked" out_line "$(printf 'ok\twpenv-dir\t%s\t%s' "$GDIR" "$KEPT")"
 run recheck --known "$NOLEDGER" "volume:${A2}_mysql" "volume:${A}_mysql" "wpenv-dir:$A"
 t() { status 1 && out_has "$(printf 'ok\tvolume\t%s_mysql\t' "$A2")" && out_line "$(printf 'REFUSED\tvolume\t%s_mysql\tattached to running container %s-mysql-1' "$A" "$A")" && out_line "$(printf 'REFUSED\twpenv-dir\t%s\tits project has running containers' "$A")"; }
 expect "recheck: what is kept is refused, the others stay ok" t

@@ -29,7 +29,11 @@ record   remember an answer in the ledger, so that it is not asked twice. Kinds:
          project, container, volume, image, database (a MySQL database seen by
          peek). A verdict is changed only with --replace.
 
-Rows are tab-separated: tier, kind, name, size, owner, why.
+Rows are tab-separated: tier, kind, name, size, owner, why. The size is what a
+volume holds, the layers an image has to itself, and the files of a wp-env
+directory added up (repo and all walk the directories they list, and say in the
+last cell what is under wp-content/uploads; recheck does not). A container has
+no size (-).
 
   disposable  rebuilt by the tool that made it, or recorded disposable; nothing
               uses it now
@@ -693,6 +697,29 @@ def classify(state, ledger, known_projects, known_containers):
     return rows
 
 
+def measure_dirs(rows, home):
+    """Give the wp-env directories among rows their size, and say what they hold
+    under <site>/wp-content/uploads: files that no download brings back."""
+    for row in rows:
+        if row.kind != 'wpenv-dir':
+            continue
+        top = os.path.join(home, row.name)
+        total = uploads = uploaded = 0
+        for root, _, files in os.walk(top):
+            inside_uploads = os.path.relpath(root, top).split(os.sep)[1:3] == ['wp-content', 'uploads']
+            for name in files:
+                try:
+                    size = os.lstat(os.path.join(root, name)).st_size
+                except OSError:
+                    continue
+                total += size
+                if inside_uploads:
+                    uploads += 1
+                    uploaded += size
+        row.size, row.measured = human(total), total
+        row.why += '; uploads: %d files, %s' % (uploads, human(uploaded)) if uploads else '; no uploads'
+
+
 def print_rows(rows):
     order = {tier: index for index, tier in enumerate(TIERS)}
     print('# tier\tkind\tname\tsize\towner\twhy')
@@ -710,8 +737,12 @@ def print_totals(rows):
         volumes = sum(size_bytes(r.size) or 0 for r in mine if r.kind == 'volume')
         images = sum(size_bytes(size) or 0 for size in
                      {r.ident: r.size for r in mine if r.kind == 'image'}.values())  # an image once, whatever its tags
-        print('# %s: %s; volumes %s, images %s (their own layers only)' % (
-            tier, counts, human(volumes), human(images)))
+        line = '# %s: %s; volumes %s, images %s (their own layers only)' % (
+            tier, counts, human(volumes), human(images))
+        measured = [row.measured for row in mine if row.kind == 'wpenv-dir' and row.size]
+        if measured:  # the directories that were walked: all leaves those of the tier keep alone
+            line += ', wp-env directories %s' % human(sum(measured))
+        print(line)
 
 
 def print_projects(state, chosen, names, note_of):
@@ -796,6 +827,7 @@ def cmd_repo(args):
     if not mine:
         print('# nothing in Docker belongs to these directories')
     else:
+        measure_dirs(mine, state.home)
         print_rows(mine)
         print_totals(mine)
     others = len(rows) - len(mine)
@@ -823,6 +855,7 @@ def cmd_all(args):
     if listed:
         print_projects(state, listed, names, second_names(set(state.projects), names, state.projects))
     shown = rows if args.show_keep else [row for row in rows if row.tier != KEEP]
+    measure_dirs(shown, state.home)
     if shown:
         print_rows(shown)
     print_totals(rows)
