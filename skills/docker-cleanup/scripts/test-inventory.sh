@@ -316,8 +316,8 @@ t() { status 0 && ! named "${B}_mysql" && ! named "$ANON2" && ! named mysql:8.4;
 expect "repo: nothing of another repository is listed" t
 t() { out_line "$(printf 'ask\twpenv-dir\t%s\t3.0MB\t%s\t%s; uploads: 2 files, 2.5MB' "$A2" "$A2" "$KEPT")" && out_line '# ask: 2 volume, 1 wpenv-dir; volumes 179.0MB, images 0B (their own layers only), wp-env directories 3.0MB'; }
 expect "repo: the wp-env directories of the repository have their size, and the totals count them" t
-expect "repo: the rest of the machine is counted" out_line '# not shown: 29 other objects on this machine (inventory.py all)'
-expect "repo: unattached volumes of no project are pointed out" out_has '# 2 unattached volumes on this machine belong to no project'
+expect "repo: the rest of the machine is counted" out_line '# not shown: 29 other objects on this machine. They are for the machine-wide pass (inventory.py all), not for this one'
+expect "repo: unattached volumes of no project are left to the machine-wide pass" out_line '# for the machine-wide pass: 2 unattached volumes on this machine belong to no project. Look at them now (inventory.py all, then peek) only if this repository starts a database with docker run'
 
 run repo --known "$NOLEDGER" "$W/dev/gamma"
 t() { status 0 && out_line "$(printf 'container\tgamma-phpunit-db\tnamed in %s/dev/gamma/bin/test-db.sh:2' "$W")"; }

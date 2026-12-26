@@ -832,10 +832,13 @@ def cmd_repo(args):
         print_totals(mine)
     others = len(rows) - len(mine)
     adrift = sum(1 for row in rows if row.kind == 'volume' and row.tier == UNKNOWN and not row.owner)
-    print('# not shown: %d other objects on this machine (inventory.py all)' % others)
+    # Both lines are about the rest of the machine: they are no reason to leave the repository's own pass.
+    print('# not shown: %d other objects on this machine. They are for the machine-wide pass '
+          '(inventory.py all), not for this one' % others)
     if adrift:
-        print('# %d unattached volumes on this machine belong to no project: a test database of this '
-              'repository may be among them (inventory.py all, then peek)' % adrift)
+        print('# for the machine-wide pass: %d unattached volumes on this machine belong to no project. Look at '
+              'them now (inventory.py all, then peek) only if this repository starts a database with docker run'
+              % adrift)
     return 0
 
 
