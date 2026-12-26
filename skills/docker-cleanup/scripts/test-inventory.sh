@@ -498,7 +498,14 @@ run recheck --known "$W/known.json" "volume:$ANON2"
 expect "ledger: an anonymous volume's id is not accepted as a name" failed "$W/known.json: entry 1: an id is not a stable name"
 ledger "$(entry project shop keep), $(entry project shop disposable)"
 run all --known "$W/known.json"
-expect "ledger: an entry recorded twice stops the run" failed "$W/known.json: entry 2: project shop is recorded twice"
+expect "ledger: an entry recorded twice stops the run, and says to correct the file" failed "$W/known.json: entry 2: project shop is recorded twice. Correct that entry in the file, or take it out: no command runs before the ledger reads"
+ledger "$(entry project Shop.V2 keep)"
+run all --known "$W/known.json" --root "$W/dev"
+expect "ledger: a project name that no project can have stops the run, and says to correct the file" failed "$W/known.json: entry 1: not a name Docker Compose gives a project (lower case letters, digits, - and _). The owner column has the name to record: shopv2. Correct that entry in the file, or take it out: no command runs before the ledger reads"
+cp "$W/known.json" "$W/known.before"
+run record --known "$W/known.json" project shopv2 keep --note 'the name of the owner column'
+t() { failed "$W/known.json: entry 1: not a name Docker Compose gives a project" && cmp -s "$W/known.json" "$W/known.before"; }
+expect "ledger: record does not get past such an entry either, and leaves the file as it was" t
 
 # A ledger that is there but out of reach is not "no ledger yet": its keeps would be dropped.
 ledger "$(entry project "$A2" keep 'still needed')"
@@ -643,10 +650,23 @@ printf '0\tf\t1760000000\tbinlog.000001\n0\ttruncated\t322\n0\tend\n' >"$STUB/ru
 run peek --known "$NOLEDGER" "$ANON2"
 t() { status 0 && out_line "$(printf 'peek\t%s\tfiles\tentries=322\tnewest=2025-10-09\tbinlog.000001; only the first 300 of 322 entries were read, and a database may be among the rest' "$ANON2")"; }
 expect "peek: a cut listing of files says that a database may be among the rest" t
+printf '0\td\t1760000000\twordpress_test\n0\tf\t1760000000\tauto.cnf\n0\tend\n1\td\t1760000000\twordpress_test\n1\tf\t1760000000\tauto.cnf\n1\ttruncated\t322\n1\tend\n' >"$STUB/run.out"
+ledger "$(entry database wordpress_test disposable)"
+run peek --known "$W/known.json" "$ANON1" "$ANON2"
+t() { status 0 && out_line "$(printf 'peek\t%s\tmysql\tdatabases=wordpress_test\tnewest=2025-10-09\tevery database is recorded disposable' "$ANON1")" && out_line "$(printf 'peek\t%s\tmysql\tdatabases=wordpress_test\tnewest=2025-10-09\tnot judged; only the first 300 of 322 entries were read, and more databases may be among the rest' "$ANON2")"; }
+expect "peek: of two volumes, the one whose listing was cut is the one not judged" t
+printf '0\td\t1760000000\twordpress_test\n0\td\t1760000000\tclient_orders\n0\tf\t1760000000\tauto.cnf\n0\ttruncated\t322\n0\tend\n' >"$STUB/run.out"
+run peek --known "$W/known.json" "$ANON2"
+t() { status 0 && out_has "$(printf '\tnot recorded: client_orders; only the first 300 of 322 entries were read, and more databases may be among the rest')"; }
+expect "peek: a cut listing with a database that is not recorded says both" t
+ledger "$(entry database wordpress_test disposable), $(entry database client_orders keep)"
+run peek --known "$W/known.json" "$ANON2"
+t() { status 0 && out_has "$(printf '\tholds a database recorded keep: client_orders; only the first 300 of 322 entries were read, and more databases may be among the rest')"; }
+expect "peek: and so does one with a database recorded keep" t
 
-# The script peek runs in the container, run here by sh on two directories: 302 entries, and 1.
-mkdir -p "$W/v/0/wordpress_test" "$W/v/1"
-for ((i = 1; i <= 301; i++)); do : >"$W/v/0/binlog.$i"; done
+# The script peek runs in the container, run here by sh on three directories: 301 entries (one over the limit), 1, and 300.
+mkdir -p "$W/v/0/wordpress_test" "$W/v/1" "$W/v/2"
+for ((i = 1; i <= 300; i++)); do : >"$W/v/0/binlog.$i"; : >"$W/v/2/binlog.$i"; done
 : >"$W/v/1/only"
 PEEKED="$("$PYTHON" -B -c 'import importlib.util, sys
 spec = importlib.util.spec_from_file_location("inventory", sys.argv[1])
@@ -654,10 +674,13 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 sys.stdout.write(module.PEEK_SCRIPT.replace("/v/*/", sys.argv[2] + "/*/"))' "$SCRIPT" "$W/v" | sh 2>&1)"
 peeked() { LC_ALL=C grep -qxE -- "$1" <<<"$PEEKED"; }
-t() { [ "$(LC_ALL=C grep -cE "$(printf '^0\t[df]\t[0-9]+\t')" <<<"$PEEKED")" -eq 300 ] && peeked "$(printf '0\ttruncated\t302')" && peeked "$(printf '0\tend')"; }
-expect "peek: the script lists the first 300 entries, and says how many there are" t
+listed() { LC_ALL=C grep -cE "$(printf '^%s\t[df]\t[0-9]+\t' "$1")" <<<"$PEEKED"; }
+t() { [ "$(listed 0)" -eq 300 ] && peeked "$(printf '0\ttruncated\t301')" && peeked "$(printf '0\tend')"; }
+expect "peek: the script lists the first 300 of 301 entries, and says how many there are" t
 t() { peeked "$(printf '1\tf\t[0-9]+\tonly')" && peeked "$(printf '1\tend')" && ! LC_ALL=C grep -q "$(printf '^1\ttruncated')" <<<"$PEEKED"; }
 expect "peek: the script does not call a short listing cut" t
+t() { [ "$(listed 2)" -eq 300 ] && peeked "$(printf '2\tend')" && ! LC_ALL=C grep -q "$(printf '^2\ttruncated')" <<<"$PEEKED"; }
+expect "peek: nor a listing of exactly 300 entries" t
 
 : >"$STUB/log"
 run peek --known "$NOLEDGER" "$ANON2" no-such-volume
@@ -705,12 +728,20 @@ t() { failed "volume $ANON2: an id is not a stable name" && [ ! -e "$W/known-env
 expect "record: an anonymous volume's id is refused, and no file is made" t
 run record database wordpress_test disposable --note ' '
 expect "record: an empty note is refused" failed 'database wordpress_test: note is required: say what it is'
-run record --known "$W/known-env.json" volume scratch-data keep --note "$(printf 'one line\nok\tvolume\tanother\tinjected')"
+run record --known "$W/known-env.json" volume scratch-data keep --note "$(printf 'one line\nanother')"
 t() { failed 'volume scratch-data: note must be one line, without tabs or other control characters' && [ ! -e "$W/known-env.json" ]; }
-expect "record: a note that would break a row in two is refused" t
+expect "record: a note of two lines, which would break a row in two, is refused" t
+run record --known "$W/known-env.json" volume scratch-data keep --note "$(printf 'ok\tvolume\tanother\tinjected')"
+expect "record: a note with a tab, which would add cells to a row, is refused" t
 run record --known "$W/known-env.json" project "$GDIR" keep --note 'the environment of the worktree'
-t() { failed "project $GDIR: not a name Docker Compose gives a project (lower case letters, digits, - and _). Record the name in the owner column: $G" && [ ! -e "$W/known-env.json" ]; }
+t() { failed "project $GDIR: not a name Docker Compose gives a project (lower case letters, digits, - and _). The owner column has the name to record: $G" && [ ! -e "$W/known-env.json" ]; }
 expect "record: a project name that no project can have is refused, with the name to record" t
+run record --known "$W/known-env.json" project shop.v2 keep --note 'a dot'
+t() { failed 'project shop.v2: not a name Docker Compose gives a project (lower case letters, digits, - and _). The owner column has the name to record: shopv2' && [ ! -e "$W/known-env.json" ]; }
+expect "record: a project name with a dot is refused" t
+run record --known "$W/known-env.json" project Shop keep --note 'an upper case letter'
+t() { failed 'project Shop: not a name Docker Compose gives a project (lower case letters, digits, - and _). The owner column has the name to record: shop' && [ ! -e "$W/known-env.json" ]; }
+expect "record: and so is one with an upper case letter" t
 DOCKER_CLEANUP_KNOWN="$W/known-env.json" run record database wordpress_test disposable --note 'the PHPUnit database'
 t() { status 0 && [ -f "$W/known-env.json" ] && LC_ALL=C grep -qF '"name": "wordpress_test"' "$W/known-env.json"; }
 expect "record: DOCKER_CLEANUP_KNOWN names the ledger" t

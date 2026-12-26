@@ -47,7 +47,8 @@ A project is a Docker Compose project. A wp-env environment is one, named by
 the md5 of its config file's path, or wp-env-<directory>[-<variant>]-<the first
 8 digits of that md5>. An image belongs to a project only by such a name
 (<environment>-wordpress and so on): any other image is kept while a container,
-a stopped one too, uses it, and is unknown when none does.
+a stopped one too, uses it. When none does, one with a tag is unknown, and one
+without a tag is disposable.
 
 Options: --known <file> is the ledger (default: $DOCKER_CLEANUP_KNOWN, else
 ~/.config/docker-cleanup/known.json; a missing file is an empty ledger, one that
@@ -543,7 +544,7 @@ def entry_problem(entry):
     if entry['kind'] == 'project' and name != compose_name(name):
         # Such a name matches no project, so a keep recorded under it would hold nothing.
         return ('not a name Docker Compose gives a project (lower case letters, digits, - and _). '
-                'Record the name in the owner column: %s' % (compose_name(name) or '?'))
+                'The owner column has the name to record: %s' % (compose_name(name) or '?'))
     if entry.get('verdict') not in VERDICTS:
         return 'verdict must be keep or disposable'
     if not isinstance(entry.get('note'), str) or not entry['note'].strip():
@@ -563,6 +564,10 @@ def dangling_link(path):
         if parent == part:
             return None
         part = parent
+
+
+# record reads the ledger before it writes, so it cannot put right an entry that stops the reading.
+LEDGER_BY_HAND = 'Correct that entry in the file, or take it out: no command runs before the ledger reads'
 
 
 def read_ledger(path):
@@ -590,10 +595,10 @@ def read_ledger(path):
     for number, entry in enumerate(entries, 1):
         problem = entry_problem(entry)
         if problem:
-            raise Fail('%s: entry %d: %s' % (path, number, problem))
+            raise Fail('%s: entry %d: %s. %s' % (path, number, problem, LEDGER_BY_HAND))
         key = (entry['kind'], entry['name'])
         if key in ledger:
-            raise Fail('%s: entry %d: %s %s is recorded twice' % (path, number, key[0], key[1]))
+            raise Fail('%s: entry %d: %s %s is recorded twice. %s' % (path, number, key[0], key[1], LEDGER_BY_HAND))
         ledger[key] = entry
     return data, ledger
 
