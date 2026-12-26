@@ -63,9 +63,18 @@ WordPress とプラグインのほかに、サイトにアップロードした�
 ファイルの大きさの合計。コンテナには無い（`-`）。`wpenv-dir` は、`repo`・`all` が一覧に出す行だけを測り、理由の末尾に
 `uploads: <件数> files, <大きさ>` か `no uploads` を足す（`all` は `--show-keep` を付けなければ `keep` の層を測らない。
 `recheck` は測らない）。読めないディレクトリやファイルがあると、理由に `could not read <N> of its directories or files` と
-出る（その分はサイズに入っていないので、空だと読まない）。数が多いと時間がかかる（この Mac の 24 個・計 16.9GB を同じ歩き方で測ると、約 13 秒）。
-uploads が少ないことは、手で入れたものが無いことを意味しない。24 個のうち、uploads が無いものが 7 個、1〜50 件が 6 個
-（14〜40 件・6KB〜4.1MB）、51 件以上が 11 個だった。少ない 6 個のファイルを何が作ったかは確かめていない。
+出る（その分はサイズに入っていないので、空だと読まない）。数が多いと時間がかかる（この Mac の 24 個・計 16.9GB で約 13 秒）。
+
+uploads の件数だけでは、手で入れたものがあるかは決まらない。少ないときは中を見る。
+
+```bash
+ls "$HOME/.wp-env/<名前>"/*/wp-content/uploads
+```
+
+`wc-logs/`・`woocommerce_uploads/` と、直下の `woocommerce-placeholder*` は WooCommerce のもの（ログ、置き場を守るファイル、
+プレースホルダー画像）。`<年>/<月>/` はメディアとして入れたもの。それ以外のフォルダーはプラグインの置き場で、取り直せない
+ファイルがありうる（この Mac の、uploads が 14〜40 件の 6 個を見た結果。1 個には `<年>/<月>/` の画像が 7 件、別の 1 個には
+決済プラグインの置き場に `.crt` があった）。
 
 wp-env の環境は Docker Compose のプロジェクトで、名前は設定ファイルのパスから決まる（2 つの形は `dev-env` の SKILL.md）。
 だから、同じリポジトリでも worktree や一時コピーから起動すると別の環境になり、ディレクトリを消すと持ち主が分からなくなる。
@@ -81,7 +90,11 @@ wp-env のコマンドがどちらを使うかは、同じ note に出る。
 | `wp-env does not use this one while <md5> has a directory in the wp-env home` | もう一方。リポジトリで流す wp-env のコマンドは、この環境には届かない |
 | `no directory of the md5 name in the wp-env home: wp-env 11.10 and later uses the name that starts with wp-env-, 11.4 and earlier the md5 name` | `~/.wp-env/<md5>` が無い。どちらを使うかは、そのリポジトリの wp-env の版で決まる |
 
-これは `lib/config/load-config.js` を読んで確かめたもので、片方を消してから `wp-env start` を流して確かめてはいない。
+md5 のほうのディレクトリ（`~/.wp-env/<md5>`）を消すと、11.10 以降の wp-env は次の `wp-env start` から `wp-env-…` の名前を
+使う。その環境が残っていれば、そこにある DB と uploads につながる。wp-env が使っているほうを消すときは、もう一方をどうするかも
+一緒に決める。
+
+ここまでは `lib/config/load-config.js` を読んで確かめたもので、片方を消してから `wp-env start` を流して確かめてはいない。
 読んだ版は compatibility の 8 つ（11.5〜11.9 と 12.2.0 より後は読んでいない）。そのリポジトリの版は
 `node_modules/@wordpress/env/package.json` の `version`。
 
