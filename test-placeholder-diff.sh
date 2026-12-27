@@ -452,8 +452,8 @@ cmd <eof>
 MD
 run --list t.md
 names() { out_has ": $1 outside quotes"; }
-# listed PLACEHOLDER: named, wherever it is. A line of ``` inside a block is three backquotes for a
-# shell, so what follows it in the block is in backquotes.
+# listed PLACEHOLDER: named as in backquotes. A line of ``` inside a block is three backquotes for
+# a shell, so what follows it in the block is in backquotes.
 listed() { out_has ": $1 in backquotes"; }
 expect "bash" names '<bash>'
 expect "sh" names '<sh>'
@@ -494,6 +494,25 @@ cmd <last>
 - ```
 cmd <inside>
 ```
+
+1) ```bash
+   cmd <paren>
+   ```
+
+* ```sh
+  cmd <star>
+  ```
+
++ ```sh
+  cmd <plus>
+  ```
+
+- 1. ```bash
+     cat <<'EOF'
+     literal <nested-doc>
+     EOF
+     cmd <nested>
+     ```
 MD
 run --list t.md
 expect "a fence on the line that begins a list item" names '<marker>'
@@ -502,7 +521,12 @@ expect "the block after it is a block of its own" names '<after>'
 expect "a fence after a - marker" names '<dash>'
 expect "a fence after a marker in a block quote" names '<quoted-item>'
 expect "a list marker before a fence does not close a block" listed '<inside>'
-expect "fences on the lines of list markers: 6 findings" total 6
+expect "a fence after a 1) marker" names '<paren>'
+expect "a fence after a * marker" names '<star>'
+expect "a fence after a + marker" names '<plus>'
+expect "a fence after two markers" names '<nested>'
+expect "the width of both markers is taken off its lines: the here-document ends" lacks '<nested-doc>'
+expect "fences on the lines of list markers: 10 findings" total 10
 
 echo "what a placeholder is"
 
@@ -932,6 +956,10 @@ ln -s "$W/c11/skills" "$W/c11/dirlink.md"
 run "$W/c11/dirlink.md"
 expect "a symbolic link to a directory, named: left out as a link, not refused as a directory" out_line 'dirlink.md: a symbolic link, left out'
 rm "$W/c11/dirlink.md"
+ln -s nowhere.md "$W/c11/dangling.md"
+run "$W/c11/dangling.md"
+expect "a symbolic link that leads nowhere, named: left out as a link, not refused as a missing file" out_line 'dangling.md: a symbolic link, left out'
+rm "$W/c11/dangling.md"
 if [ -e skill.md ]; then
 	run skill.md
 	expect "a name in another case (found by this file system, not by git): exit 2" refused 'no file is spelled like this: skill.md'
@@ -1016,6 +1044,10 @@ gone_reader stderr --base nope
 expect "nobody reads stderr: the message is lost, the exit status is 2 all the same" status 2
 gone_reader stderr --nope
 expect "a usage error with nobody reading stderr: exit 2, not 120" status 2
+gone_reader stdout --list "$W/one.md" "$W/gone.md"
+expect "a failure after a part of the report, and nobody reads stdout: exit 2, not 120" status 2
+only_its_own_line() { [ "$ERR" = "placeholder-diff.py: cannot read $W/gone.md: No such file or directory" ]; }
+expect "and stderr holds the failure alone, nothing of the interpreter's" only_its_own_line
 
 repo c13
 doc a.md <<'MD'

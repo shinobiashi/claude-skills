@@ -15,7 +15,12 @@ quotes.
 
 What is read: the fenced code blocks of a Markdown file whose language is bash, sh, shell or zsh,
 also in a block quote or a list item (a fence on the line that begins the item too: 1. ```bash).
-Blocks of another language or of none, and inline code spans, are not read.
+Blocks of another language or of none, and inline code spans, are not read. A block ends at its
+closing fence only, not where its list item ends: a fence that begins a list item and is never
+closed takes the lines after it as its own, up to the next fence line with nothing after the
+fence, and a shell block among them is not read. In a block quote, the lines of a block whose
+fence begins a list item keep the indentation of the marker: a here-document in it does not end,
+and its placeholders are unclear.
 
 What counts as a placeholder: "<", then text without "<", ">" or a line break, then ">". The text
 does not begin with white space or one of ( & " ' $ ` = and does not end with white space:
@@ -63,9 +68,10 @@ Exit status:
   0  no finding was added (--list: always, when the files could be read)
   1  findings were added: each is listed with its line number now
   2  usage error, git failed, a file could not be read, or anything else failed (never 1 for a
-     failure), also when stderr is closed or nobody reads it. One failure ends in 120, the
-     status Python gives when it cannot write what is left for stdout: a write to stdout that
-     fails for another reason than a reader that went away (seen with a file size limit).
+     failure), also when stderr is closed or nobody reads it, and when the reader of stdout
+     went away. 120, the status Python gives when it cannot write what is left for stdout as it
+     ends, can still happen when a write to stdout fails for another reason (seen with a file
+     size limit).
 """
 
 import argparse
@@ -626,22 +632,40 @@ def main(argv):
     return compare_mode(args.base, args.paths)
 
 
+def drop_stdout():
+    """The reader of stdout went away. What is still waiting for it is dropped: left there, it
+    makes the interpreter fail again when it ends, and the exit status 120."""
+    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
+def after_failure():
+    """A failure can come after a part of the report was written for stdout: that part goes out
+    now, or is dropped when nobody reads it."""
+    try:
+        sys.stdout.flush()
+    except BrokenPipeError:
+        drop_stdout()
+    except Exception:  # stdout is closed, or cannot be written for another reason
+        pass
+
+
 def run():
     try:
         status = main(sys.argv[1:])
         sys.stdout.flush()
     except Failure as failure:
         complain(str(failure))
+        after_failure()
         status = 2
     except BrokenPipeError:
-        # The reader went away: the verdict was not delivered. Keep the interpreter from
-        # reporting the same failure again when it closes stdout.
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        # The reader went away: the verdict was not delivered.
+        drop_stdout()
         status = 2
     except KeyboardInterrupt:
         status = 130
     except Exception as error:  # never 1 for a failure
         complain("%s: %s" % (type(error).__name__, error))
+        after_failure()
         status = 2
     return status
 
