@@ -7,9 +7,9 @@ regenerated for a while drops long-obsolete entries and rewraps the whole .po,
 so one new string becomes a diff of 1000+ lines. This script adds only the new
 entry instead:
 
-  * finds where the string is used (`git grep` in the PHP files, skipping
-    vendor/, node_modules/, test/ and tests/ like `wp i18n make-pot`), unless
-    --ref is given;
+  * finds where the string is used (in the PHP files, skipping vendor/,
+    node_modules/, test/ and tests/ like `wp i18n make-pot`), unless --ref is
+    given;
   * inserts the entry next to the entry with the nearest earlier reference in
     the same source file, in each file's own style: one `#:` line per
     reference and no wrapping for a WP-CLI .pot, gettext wrapping at 79
@@ -54,12 +54,12 @@ PLACEHOLDER_RE = re.compile(
 # ---- the entry -------------------------------------------------------------
 
 def po_string(keyword, text, wp_cli):
-    """`keyword "text"`, split after each line break as every tool writes it.
-    WP-CLI alone adds an empty piece after a break that ends the string."""
-    if "\n" not in text:
-        return [keyword + " " + quote(text)]
+    """`keyword "text"`, on a line of its own per line break as gettext and
+    WP-CLI write it. WP-CLI alone counts the empty piece after a last break."""
     *lines, last = text.split("\n")
     pieces = [line + "\n" for line in lines] + ([last] if last or wp_cli else [])
+    if len(pieces) < 2:
+        return [keyword + " " + quote(text)]
     return [keyword + ' ""'] + [quote(piece) for piece in pieces]
 
 
@@ -72,7 +72,7 @@ def entry_lines(args, refs, msgstrs, flag, wp_cli=False):
     if flag:
         out.append("#, php-format")
     if args.context is not None:
-        out += po_string("msgctxt", args.context, wp_cli)
+        out += ["msgctxt " + quote(args.context)] if wp_cli else po_string("msgctxt", args.context, wp_cli)
     out += po_string("msgid", args.msgid, wp_cli)
     if args.msgid_plural is not None:
         out += po_string("msgid_plural", args.msgid_plural, wp_cli)
@@ -125,7 +125,7 @@ def main(argv):
     p.add_argument("--context", help="msgctxt (_x / _nx)")
     p.add_argument("--comment", help='translator comment, e.g. "translators: %%s: order number"')
     p.add_argument("--ref", action="append", default=[], metavar="PATH:LINE",
-                   help="source reference; repeatable (default: git grep the PHP files)")
+                   help="source reference; repeatable (default: search the PHP files)")
     p.add_argument("--source-root", help="directory references are relative to (default: the git top level)")
     p.add_argument("--pot", help="template to add the entry to (left alone if it already has the entry)")
     p.add_argument("--po", help="translation to add the entry to (must not have it yet)")

@@ -108,10 +108,12 @@ python3 "$P" --msgid 'Payment failed. Please try again.' \
 # --after '<existing msgid>' to place it next to a related entry; --dry-run to only print
 ```
 
-- **References**: `git grep` finds the string as the first argument of a gettext call in the PHP files (untracked
+- **References**: the script finds the string as the first argument of a gettext call in the PHP files (untracked
   ones too), skipping `vendor/`, `node_modules/`, `test/` and `tests/` like `make-pot`. For `__(` alone on a line, the
-  reference is the call's line, as WP-CLI writes it. A string with line breaks is found as `"a\nb"` or with the breaks in
-  the source; pass real line breaks to `--msgid` and `--msgstr` (`$'a\nb'` in bash and zsh).
+  reference is the call's line, as WP-CLI writes it. Each literal is read as PHP reads it, so escapes, quotes and line
+  breaks do not matter: pass the string itself, with real line breaks (`$'a\nb'` in bash and zsh; a break inside a
+  literal of a CRLF file is `\r\n`). Strings joined with `.` are found too; a heredoc, a constant or a string in
+  parentheses is not: pass `--ref`.
 - **Placement and style**: next to the entry with the nearest earlier reference in the same source file, in each file's
   own style — one `#:` line per reference and no wrapping for a WP-CLI `.pot`, gettext wrapping at 79 columns (`msgcat`,
   which matches Poedit and `msgmerge`) for a wrapped `.po`. `#, php-format` is added the way `make-pot` decides it
@@ -127,7 +129,7 @@ python3 "$P" --msgid 'Payment failed. Please try again.' \
 - PHP strings only. A string used by a script also needs its `{domain}-{locale}-{md5}.json` entry (step 4).
 - A translation in the bundled `.po` / `.mo` reaches only sites without a WordPress.org language pack (the pack wins);
   also add it on translate.wordpress.org (step 8).
-- Tests: `bash scripts/test-po-add-entry.sh "$PWD/scripts/po-add-entry.py"` (68 scenarios, no network; the path must be
+- Tests: `bash scripts/test-po-add-entry.sh "$PWD/scripts/po-add-entry.py"` (79 scenarios, no network; the path must be
   absolute).
 
 ### 3c) Remove the strings of deleted code
@@ -144,13 +146,16 @@ python3 "$P" --msgid 'Payment failed. Please try again.' --msgid 'Retry' \
 # --dry-run to only print; --allow-used when a reported use is not one
 ```
 
-- **Still used**: refused while a gettext call in the PHP files still passes the string (`git grep`, skipping
+- **Still used**: refused while a gettext call in the PHP files still passes the string (read as PHP reads it, skipping
   `vendor/`, `node_modules/`, `test/` and `tests/` like `make-pot`), or while a referenced file that is not a PHP line
   (a built script, `block.json`, the plugin header) still has the text (JSON escapes too). A call of the other kind
-  (`_x()` for an entry without a context, `__()` for one with a context) or with no matching context literal within 4
-  lines is noted as another entry; a literal outside a gettext call is only noted. A referenced file that is not
+  (`_x()` for an entry without a context, `__()` for one with a context) or without that context among its arguments
+  is noted as another entry; a literal outside a gettext call is only noted. A referenced file that is not
   there is noted too: pass `--source-root` when the references are relative to a subdirectory (a plugin under
-  `plugins/<slug>/`). The check runs `git grep`, so outside a git repository it needs `--allow-used`.
+  `plugins/<slug>/`). git lists the files, so outside a git repository it needs `--allow-used`.
+- **What it cannot see**: a string passed as a heredoc, a constant or a variable, or in parentheses of its own (the
+  same for the context), counts as not used and is removed. WP-CLI 3.0.1 extracts a heredoc and parentheses, 2.12.0
+  neither, so such an entry can be in the `.pot`: search the code for part of the string first.
 - **Only those lines**: each entry and the blank line after it are deleted; wrapping, line ends and a missing final
   newline stay as they were. A block that holds two entries with no blank line between them is refused.
 - **The `.mo` check**: each `.po`'s `.mo` (or `--mo`, with one `--po`) is rebuilt and compared with the old one entry by
@@ -164,7 +169,7 @@ python3 "$P" --msgid 'Payment failed. Please try again.' --msgid 'Retry' \
   `.js` / `.ts` file, the script says to run `wp i18n make-json` or remove the key by hand.
 - Exit codes: `0` done (with `--dry-run`: would be done) / `1` refused or a check failed, nothing written / `2` usage or
   setup error.
-- Tests: `bash scripts/test-po-remove-entry.sh "$PWD/scripts/po-remove-entry.py"` (77 scenarios, no network; the path
+- Tests: `bash scripts/test-po-remove-entry.sh "$PWD/scripts/po-remove-entry.py"` (94 scenarios, no network; the path
   must be absolute). `scripts/po_common.py` holds the parser, the `.mo` reader and the gettext-call search both scripts
   use.
 

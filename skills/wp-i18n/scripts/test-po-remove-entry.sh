@@ -481,6 +481,20 @@ echo __( 'Real
 other', 'dom' );
 echo __( "Ends here\n", 'dom' );
 $label = "Loose\n\nend";
+echo __(
+	'Under
+the call', 'dom' );
+echo __( 'Same
+middle one
+end', 'dom' );
+echo __( 'Same
+middle two
+end', 'dom' );
+echo __( 'Short', 'dom' ) . 'Short
+and long';
+echo __( "Carriage\r\nreturn", 'dom' );
+echo __( 'Write _x( before
+the break', 'dom' );
 EOF
 ORDER=$'Order #%1$s\n\nLast\tline.'
 for f in lang/dom.pot lang/dom-ja.po; do
@@ -489,7 +503,8 @@ for f in lang/dom.pot lang/dom-ja.po; do
 		# shellcheck disable=SC2016  # %1$s is the placeholder, not a variable
 		printf '\n#: inc/class-c.php:2\n#, php-format\nmsgid ""\n"Order #%%1$s\\n"\n"\\n"\n"Last\\tline."\nmsgstr "%s%s"\n' "$T" "${T:+ %1\$s}"
 		printf '\n#: inc/class-c.php:3\nmsgid ""\n"Real\\n"\n"break"\nmsgstr "%s"\n' "$T"
-		printf '\n#: inc/class-c.php:20\nmsgid ""\n"Gone\\n"\n"\\n"\n"now"\nmsgstr "%s"\n' "$T"
+		printf '\n#: inc/class-c.php:23\nmsgid ""\n"Write _x( before\\n"\n"the break"\nmsgstr "%s"\n' "$T"
+		printf '\n#: inc/class-c.php:40\nmsgid ""\n"Gone\\n"\n"\\n"\n"now"\nmsgstr "%s"\n' "$T"
 	} >> "$f"
 done
 msgfmt -o lang/dom-ja.mo lang/dom-ja.po
@@ -499,11 +514,76 @@ run --msgid "$ORDER" "${POT[@]}" "${PO[@]}"
 check "a break written as \\n, still used: refused, names the call" $([ "$RC" -eq 1 ] && has 'inc/class-c.php:2: __()' && [ "$(sums)" = "$S" ]; echo $?)
 run --msgid $'Real\nbreak' "${POT[@]}" "${PO[@]}"
 check "a break in the source, still used: refused, names the call" $([ "$RC" -eq 1 ] && has 'inc/class-c.php:3: __()' && ! has 'class-c.php:7' && [ "$(sums)" = "$S" ]; echo $?)
+run --msgid $'Write _x( before\nthe break' "${POT[@]}" "${PO[@]}"
+check "a call's name inside the string is not taken for the call" $([ "$RC" -eq 1 ] && has 'inc/class-c.php:23: __()' && [ "$(sums)" = "$S" ]; echo $?)
 run --msgid $'Gone\n\nnow' "${POT[@]}" "${PO[@]}"
 check "a break, not in the source: removed, no line is named" $([ "$RC" -eq 0 ] && ! has 'the string, but not as' && only_deleted dom.pot && only_deleted dom-ja.po; echo $?)
 
-# ---- 14. argument errors ----------------------------------------------------------
-echo "14. argument errors"
+# ---- 14. calls that are easy to miss ---------------------------------------------
+# Missing one removes a translation in use.
+echo "14. calls that are easy to miss"
+fixtures
+cat > inc/class-d.php <<'EOF'
+<?php
+echo _x( 'Hi', 'greeting', 'dom' ) . __( "Hi\nthere", 'dom' );
+echo __( 'Hi', 'dom' ) . _x( "Hi\nyou", 'greeting', 'dom' );
+echo _x( 'Both', 'noun', 'dom' ) . __( 'Both', 'dom' );
+echo _x( 'Dear customer,
+
+thank you for your order.
+
+Regards', 'mail body', 'dom' );
+echo _nx( 'One line', '%d lines', max( 1, count( $rows ) /* :) */ ), 'table', 'dom' );
+echo __( "Total: $5\nThanks", 'dom' );
+echo __( 'Use App\Models here', 'dom' );
+echo __( "\x41 \u{3042} \xE3\x81\x84", 'dom' );
+echo '__(' . __( 'After a name in a string', 'dom' );
+echo __( 'Joined ' . /* it's */ "with\n"
+	. 'dots', 'dom' );
+echo _x( /* translators: it's a note */ 'After a comment', 'two ' . 'parts', 'dom' );
+echo __( "\u{D800}", 'dom' );
+echo '__(//' . __( 'After a slash in a string', 'dom' );
+'x';
+echo __( "Hello $name", 'dom' );
+echo _x( 'One', 'first', 'dom' ) . _x( 'Two', 'second', 'dom' );
+EOF
+printf "<?php\r\necho __( 'Real\r\nline', 'dom' );\r\n" > inc/class-e.php
+printf "<?php\necho __( 'In a\nnamed file', 'dom' );\n" > 'inc/メール.php'
+cp lang/dom.pot "$W/base.pot"
+# used NAME MSGID CONTEXT CALL: the entry is in the .pot and the string in the call.
+used() {
+	cp "$W/base.pot" lang/dom.pot
+	python3 "$(dirname "$SCRIPT")/po-add-entry.py" --msgid "$2" ${3:+--context "$3"} --ref inc/class-d.php:1 --pot lang/dom.pot > /dev/null 2>&1
+	run --msgid "$2" ${3:+--context "$3"} --pot lang/dom.pot
+	check "$1" $([ "$RC" -eq 1 ] && has 'refused: still used' && has "$4"; echo $?)
+}
+# unused NAME MSGID CONTEXT NOTE: no call passes the string (with that context).
+unused() {
+	cp "$W/base.pot" lang/dom.pot
+	python3 "$(dirname "$SCRIPT")/po-add-entry.py" --msgid "$2" ${3:+--context "$3"} --ref inc/class-d.php:1 --pot lang/dom.pot > /dev/null 2>&1
+	run --msgid "$2" ${3:+--context "$3"} --pot lang/dom.pot
+	check "$1" $([ "$RC" -eq 0 ] && has "$4" && cmp -s "$W/base.pot" lang/dom.pot; echo $?)
+}
+used "after _x() with the first line of the string" $'Hi\nthere' '' 'inc/class-d.php:2: __()'
+used "_x() after __() with the first line of the string" $'Hi\nyou' greeting 'inc/class-d.php:3: _x()'
+used "_x() and __() with the same string on one line" 'Both' '' 'inc/class-d.php:4: __()'
+used "the context after a string of five lines" $'Dear customer,\n\nthank you for your order.\n\nRegards' 'mail body' 'inc/class-d.php:5: _x()'
+used "the context after parentheses and a comment" 'One line' table 'inc/class-d.php:10: _nx()'
+used "a dollar sign that is not a variable" $'Total: $5\nThanks' '' 'inc/class-d.php:11: __()'
+used "one backslash in single quotes" 'Use App\Models here' '' 'inc/class-d.php:12: __()'
+used "characters written as numbers" 'A あ い' '' 'inc/class-d.php:13: __()'
+used "a function's name at the end of a string before the call" 'After a name in a string' '' 'inc/class-d.php:14: __()'
+used "strings joined with dots, over two lines" $'Joined with\ndots' '' 'inc/class-d.php:15: __()'
+used "a comment before the string, a context joined with dots" 'After a comment' 'two parts' 'inc/class-d.php:17: _x()'
+used "a call and a comment that begin inside a string" 'After a slash in a string' '' 'inc/class-d.php:19: __()'
+# shellcheck disable=SC2016  # the name of a variable, as the source has it
+unused "a string with a variable is not that text" 'Hello $name' '' 'Hello'
+unused "the context of the next call is not this call's" 'One' second 'without the context "second"'
+used "a break in a CRLF file" $'Real\r\nline' '' 'inc/class-e.php:2: __()'
+used "a file name that is not ASCII" $'In a\nnamed file' '' 'inc/メール.php:2: __()'
+
+# ---- 15. argument errors ----------------------------------------------------------
+echo "15. argument errors"
 fixtures
 run --msgid 'Gamma %s'
 check "neither --pot nor --po: exit 2" $([ "$RC" -eq 2 ]; echo $?)

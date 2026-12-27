@@ -323,6 +323,20 @@ echo __( 'Real
 other', 'dom' );
 echo __( "Ends here\n", 'dom' );
 $label = "Loose\n\nend";
+echo __(
+	'Under
+the call', 'dom' );
+echo __( 'Same
+middle one
+end', 'dom' );
+echo __( 'Same
+middle two
+end', 'dom' );
+echo __( 'Short', 'dom' ) . 'Short
+and long';
+echo __( "Carriage\r\nreturn", 'dom' );
+echo __( 'Write _x( before
+the break', 'dom' );
 EOF
 ORDER=$'Order #%1$s\n\nLast\tline.'
 run --msgid "$ORDER" "${POT[@]}" "${PO[@]}" --msgstr $'注文 #%1$s\n\n最後\tの行。'
@@ -340,15 +354,78 @@ run --msgid $'Real\nbreak' "${POT[@]}" "${PO[@]}" --msgstr $'実際の\n改行'
 check "a break in the source: the literal's first line, not the other string's" $([ "$RC" -eq 0 ] && has 'references: inc/class-c.php:3' && ! has 'class-c.php:7' && ! has 'note:'; echo $?)
 run --msgid $'Below\nthe call' "${POT[@]}" "${PO[@]}" --msgstr $'呼び出しの\n下'
 check "a break, below its call: the call's line" $([ "$RC" -eq 0 ] && has 'references: inc/class-c.php:5'; echo $?)
+run --msgid $'Under\nthe call' "${POT[@]}" "${PO[@]}" --msgstr $'呼び出しの\n下 2'
+check "a break in the source, below its call: the call's line" $([ "$RC" -eq 0 ] && has 'references: inc/class-c.php:11'; echo $?)
+run --msgid $'Same\nmiddle two\nend' "${POT[@]}" "${PO[@]}" --msgstr $'同じ\n2 つ目\n終わり'
+check "same first and last lines: only the one with the same middle" $([ "$RC" -eq 0 ] && has 'references: inc/class-c.php:17' && ! has 'class-c.php:14'; echo $?)
+run --msgid $'Short\nand long' "${POT[@]}" "${PO[@]}" --msgstr $'短い\nと長い'
+check "a call with the first line alone, before the literal: not a call with the string" $([ "$RC" -eq 2 ] && has 'note: inc/class-c.php:20 '; echo $?)
+run --msgid $'Carriage\r\nreturn' "${POT[@]}" "${PO[@]}" --msgstr $'復帰\r\n改行' --dry-run
+check "a carriage return written as \\r: found" $([ "$RC" -eq 0 ] && has 'references: inc/class-c.php:22'; echo $?)
 run --msgid $'Ends here\n' "${POT[@]}" "${PO[@]}" --msgstr $'ここで終わり\n'
 check ".pot: an empty piece after a break at the end, as WP-CLI writes it" $([ "$RC" -eq 0 ] && grep -qx '""' <<<"$(entry '"Ends here' lang/dom.pot)"; echo $?)
+msgcat --no-wrap -o lang/plain.po lang/dom-ja.po
+run --msgid $'Trailing\n' --po lang/plain.po --msgstr $'末尾\nの\n' --ref inc/class-c.php:22 --no-mo
+check "an unwrapped .po: split as msgcat does, without the empty piece" $([ "$RC" -eq 0 ] && msgcat --no-wrap -o "$W/plain.po" lang/plain.po && cmp -s "$W/plain.po" lang/plain.po && grep -qxF 'msgid "Trailing\n"' lang/plain.po && grep -qxF '"の\n"' lang/plain.po; echo $?)
 run --msgid $'Loose\n\nend' "${POT[@]}" "${PO[@]}" --msgstr $'離れた\n\n文字列'
 check "a break, outside a gettext call: exit 2, only that line is named" $([ "$RC" -eq 2 ] && [ "$(grep -c '^note:' <<<"$OUT")" -eq 1 ] && has 'note: inc/class-c.php:10 '; echo $?)
 run --msgid $'Not\n\nthere' "${POT[@]}" "${PO[@]}" --msgstr $'どこにも\n\n無い'
 check "a break, not in the source: exit 2, no line is named" $([ "$RC" -eq 2 ] && has 'could not find' && ! has 'note:'; echo $?)
 
-# ---- 15. argument errors ----------------------------------------------------
-echo "15. argument errors"
+# ---- 15. a CRLF source, a context with a break --------------------------------------
+echo "15. CRLF, context"
+fixtures
+cat > inc/class-d.php <<'EOF'
+<?php
+echo _x( 'Hi', 'greeting', 'dom' ) . __( "Hi\nthere", 'dom' );
+echo __( 'Hi', 'dom' ) . _x( "Hi\nyou", 'greeting', 'dom' );
+echo _x( 'Both', 'noun', 'dom' ) . __( 'Both', 'dom' );
+echo _x( 'Dear customer,
+
+thank you for your order.
+
+Regards', 'mail body', 'dom' );
+echo _nx( 'One line', '%d lines', max( 1, count( $rows ) /* :) */ ), 'table', 'dom' );
+echo __( "Total: $5\nThanks", 'dom' );
+echo __( 'Use App\Models here', 'dom' );
+echo __( "\x41 \u{3042} \xE3\x81\x84", 'dom' );
+echo '__(' . __( 'After a name in a string', 'dom' );
+echo __( 'Joined ' . /* it's */ "with\n"
+	. 'dots', 'dom' );
+echo _x( /* translators: it's a note */ 'After a comment', 'two ' . 'parts', 'dom' );
+echo __( "\u{D800}", 'dom' );
+echo '__(//' . __( 'After a slash in a string', 'dom' );
+'x';
+echo __( "Hello $name", 'dom' );
+echo _x( 'One', 'first', 'dom' ) . _x( 'Two', 'second', 'dom' );
+EOF
+printf "<?php\r\necho __( 'Real\r\nline', 'dom' );\r\n" > inc/class-e.php
+printf "<?php\necho __( 'In a\nnamed file', 'dom' );\n" > 'inc/メール.php'
+run --msgid $'Real\r\nline' "${POT[@]}" "${PO[@]}" --msgstr $'実際の\r\n行'
+check "a break in a CRLF file is \\r\\n: found" $([ "$RC" -eq 0 ] && has 'references: inc/class-e.php:2'; echo $?)
+run --msgid $'Real\nline' "${POT[@]}" "${PO[@]}" --msgstr $'実際の\n行'
+check "and \\n alone is not that string: exit 2" $([ "$RC" -eq 2 ] && has 'could not find'; echo $?)
+run --msgid $'Joined with\ndots' "${POT[@]}" "${PO[@]}" --msgstr $'点で\nつないだ'
+check "strings joined with dots: found" $([ "$RC" -eq 0 ] && has 'references: inc/class-d.php:15'; echo $?)
+printf "<?php\n" > inc/gone.php
+git add inc/gone.php
+rm inc/gone.php
+run --msgid 'Two' --context second "${POT[@]}" "${PO[@]}" --msgstr '二' --dry-run
+check "a tracked file that was deleted: skipped" $([ "$RC" -eq 0 ] && has 'references: inc/class-d.php:22'; echo $?)
+HASHES="$(printf '#%.0s' {1..60})"
+{
+	printf '<?php\necho __( // %s\n\tlabel(), "dom" );\n' "$HASHES"
+	printf 'echo __( %s label(), "dom" );\n' "${HASHES//#//* a */ }"
+	printf 'echo __( // %s\n\t"After a ruler", "dom" );\n' "$HASHES"
+} > inc/class-f.php
+OUT="$(perl -e 'alarm 20; exec @ARGV' python3 "$SCRIPT" --msgid 'After a ruler' "${POT[@]}" --dry-run 2>&1)"
+RC=$?
+check "rows of #### and of comments after the parenthesis: read in no time" $([ "$RC" -eq 0 ] && has 'references: inc/class-f.php:5'; echo $?)
+run --msgid 'With context' --context $'two\nlines' "${POT[@]}" "${PO[@]}" --msgstr '文脈つき' --ref inc/class-d.php:1
+check ".pot: a context with a break stays on one line, as WP-CLI writes it" $([ "$RC" -eq 0 ] && grep -qxF 'msgctxt "two\nlines"' lang/dom.pot; echo $?)
+
+# ---- 16. argument errors ----------------------------------------------------
+echo "16. argument errors"
 fixtures
 run --msgid 'Gamma %s' "${PO[@]}"
 check "--po without --msgstr: exit 2" $([ "$RC" -eq 2 ]; echo $?)

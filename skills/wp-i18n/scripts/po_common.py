@@ -18,7 +18,23 @@ GETTEXT_CALLS = (
 )
 # The calls whose entry has a msgctxt.
 CONTEXT_CALLS = ("_x", "_ex", "_nx", "_nx_noop", "esc_html_x", "esc_attr_x")
-CALL_RE = r"\b(?:" + "|".join(GETTEXT_CALLS) + r")\s*\(\s*"
+PHP_STRING = r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
+# Each comment can be read in one way only: with `.*?` or without the line's end, a row of
+# #### in a comment takes the search twice as long per character.
+PHP_COMMENT = r"(?:/\*(?:[^*]|\*(?!/))*\*/|(?://|#)[^\n]*\n)"
+PHP_GAP = r"(?:\s|" + PHP_COMMENT + ")*"
+# One string, or several joined with dots.
+PHP_STRINGS = PHP_STRING + "(?:" + PHP_GAP + r"\." + PHP_GAP + PHP_STRING + ")*"
+# A call and its first argument. What follows the parenthesis is only looked at, not
+# consumed: text like "__('" or "__(//" in a string must not hide the call after it.
+CALL_RE = re.compile(r"\b(" + "|".join(GETTEXT_CALLS) + r")\s*\((?=" + PHP_GAP + "(" + PHP_STRINGS + "))", re.S)
+# What has to be told apart to find the end of a call.
+CALL_TOKEN_RE = re.compile(PHP_STRINGS + "|" + PHP_COMMENT + "|[()]", re.S)
+PHP_PIECE_RE = re.compile(PHP_STRING + "|" + PHP_COMMENT, re.S)
+
+PHP_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "v": "\v", "e": "\x1b", "f": "\f", "\\": "\\", "$": "$", '"': '"'}
+# Any other backslash stays in the string.
+PHP_ESCAPE_RE = re.compile(r'\\([ntrvef\\$"]|[0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u\{[0-9A-Fa-f]+\})')
 
 EXCLUDED_DIRS = ("vendor", "node_modules", "test", "tests")
 
@@ -290,84 +306,102 @@ def mo_drift(before, after, added=(), removed=()):
 
 # ---- references ------------------------------------------------------------
 
+def php_value(strings):
+    """What PHP makes of one string or several joined with dots, or None when a
+    variable is in it."""
+    values = [literal_value(p) for p in PHP_PIECE_RE.findall(strings) if p[0] in "'\""]
+    return None if None in values else "".join(values)
+
+
+def literal_value(literal):
+    body = literal[1:-1]
+    if literal[0] == "'":
+        return re.sub(r"\\([\\'])", r"\1", body)
+    if re.search(r"(?<!\\)(?:\\\\)*(?:\$[A-Za-z_{\x80-\U0010ffff]|\{\$)", body):
+        return None
+    value = PHP_ESCAPE_RE.sub(php_escape, body)
+    return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def php_escape(match):
+    seq = match.group(1)
+    if seq[0] in PHP_ESCAPES:
+        return PHP_ESCAPES[seq[0]]
+    if seq[0] == "u":
+        code = int(seq[2:-1], 16)
+        return "\ufffd" if 0xD800 <= code < 0xE000 or code > 0x10FFFF else chr(code)
+    byte = int(seq[1:], 16) if seq[0] == "x" else int(seq, 8) & 0xFF
+    return chr(byte) if byte < 0x80 else chr(0xDC00 + byte)  # one byte of a UTF-8 character
+
+
 def php_literals(text):
-    """The ways PHP source spells the string. One with a line break is usually
-    "a\\nb" in double quotes; a break in the source itself is one too."""
+    """The common ways PHP source spells a string, to look for it outside the
+    gettext calls. The calls themselves are compared by php_value()."""
     single = "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
     double = '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
     escaped = double.replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
-    return [single, double] if escaped == double else [escaped, single, double]
+    return {single, double, escaped}
 
 
-def first_line(literal):
-    return literal.split("\n", 1)[0]
+def php_sources(root):
+    """(path, text) of the PHP files, untracked ones too. Line ends are kept: a
+    line break inside a literal is part of the string."""
+    proc = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                           "--", "*.php"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        raise SetupError("git ls-files failed in %s: %s (pass --ref)" % (root, proc.stderr.decode("utf-8", "replace").strip()))
+    for path in sorted({os.fsdecode(p) for p in proc.stdout.split(b"\0") if p}):
+        if any(part in EXCLUDED_DIRS for part in path.split("/")[:-1]):
+            continue
+        try:
+            with open(os.path.join(root, path), encoding="utf-8", errors="replace", newline="") as fh:
+                yield path, fh.read()
+        except OSError:
+            continue  # deleted but not staged yet
+
+
+def find_calls(root, msgid):
+    """(calls, loose). A call is (path, line, function, the strings among its
+    other arguments); its line is that of the function's name, as WP-CLI
+    reports it. loose: where else the string is, as "path:line"."""
+    calls = []
+    loose = []
+    for path, text in php_sources(root):
+        found = [m for m in CALL_RE.finditer(text) if php_value(m.group(2)) == msgid]
+        for m in found:
+            calls.append((path, line_at(text, m.start()), m.group(1), call_strings(text, m.end(2))))
+        in_calls = {m.start(2) for m in found}
+        for literal in php_literals(msgid):
+            at = text.find(literal)
+            while at != -1:
+                if at not in in_calls:
+                    loose.append((path, line_at(text, at)))
+                at = text.find(literal, at + 1)
+    return calls, ["%s:%d" % where for where in sorted(set(loose))]
+
+
+def call_strings(text, at):
+    """The strings from `at`, inside a call, to the parenthesis that closes it."""
+    depth = 1
+    out = []
+    for m in CALL_TOKEN_RE.finditer(text, at):
+        token = m.group()
+        if token[0] in "'\"":
+            out.append(php_value(token))
+        elif token in "()":
+            depth += 1 if token == "(" else -1
+            if depth == 0:
+                break
+    return out
+
+
+def line_at(text, at):
+    return text.count("\n", 0, at) + 1
 
 
 def find_refs(root, msgid):
-    hits = []
-    loose = []
-    for literal in php_literals(msgid):
-        # git grep -F takes each line of a pattern as a pattern of its own, and
-        # an empty one matches every line: search the first line only, then
-        # compare the rest with the file.
-        head = first_line(literal)
-        proc = subprocess.run(
-            # --untracked: the string is often in a file not added yet.
-            ["git", "-C", root, "grep", "--untracked", "-n", "-F", "-e", head, "--", "*.php"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
-        )
-        if proc.returncode not in (0, 1):
-            raise SetupError("git grep failed in %s: %s (pass --ref)" % (root, proc.stderr.strip()))
-        for row in proc.stdout.splitlines():
-            path, _, rest = row.partition(":")
-            num, _, code = rest.partition(":")
-            if any(part in EXCLUDED_DIRS for part in path.split("/")[:-1]):
-                continue
-            line = int(num)
-            if head != literal and not literal_starts_on(os.path.join(root, path), line, literal):
-                continue
-            if re.search(CALL_RE + re.escape(head) + ("$" if head != literal else ""), code):
-                hits.append((path, line))
-                continue
-            # `__(` alone on an earlier line: WP-CLI reports the call's line.
-            call_line = call_line_above(os.path.join(root, path), line, literal)
-            if call_line is not None:
-                hits.append((path, call_line))
-            else:
-                loose.append("%s:%d" % (path, line))
-    return sorted(set(hits)), loose
-
-
-def source_lines(path):
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            return fh.read().split("\n")
-    except OSError:
-        return None
-
-
-def literal_starts_on(path, line, literal):
-    """Whether a literal with line breaks in it starts on `line` (1-based)."""
-    lines = source_lines(path) or []
-    want = literal.split("\n")
-    have = lines[line - 1:line - 1 + len(want)]
-    return (len(have) == len(want) and have[0].endswith(want[0]) and
-            have[1:-1] == want[1:-1] and have[-1].startswith(want[-1]))
-
-
-def call_line_above(path, line, literal):
-    lines = source_lines(path)
-    if lines is None:
-        return None
-    if not lines[line - 1].lstrip().startswith(first_line(literal)):
-        return None
-    for back in range(line - 1, max(0, line - 4), -1):
-        above = lines[back - 1]
-        if re.search(CALL_RE + r"$", above.rstrip()):
-            return back
-        if above.strip():
-            return None
-    return None
+    calls, loose = find_calls(root, msgid)
+    return sorted({(path, line) for path, line, _, _ in calls}), loose
 
 
 def parse_ref(text):
