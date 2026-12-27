@@ -7,7 +7,7 @@
 
 次の作業の前に、スキルを使わないときも、`.claude/skills/skill-cycle/references/` の該当するファイルを Read する。自動では読み込まれない（`.claude/rules/` は使わない。`main` で始めたセッションが worktree のファイルを読んでも、パス指定のルールは届かなかった。issue #100）。
 - スクリプト・テスト・SKILL.md のコマンドを書く、直す、レビューする: `writing-scripts.md`
-- 品質チェックを流す（`install.sh`・シェル・Python を変えた、テストを足した、変異を当てる）: `quality-checks.md`
+- 品質チェックを流す（`install.sh`・シェル・Python・`*.md` のコマンドを変えた、テストを足した、変異を当てる）: `quality-checks.md`
 - レビューとゲートを回す、PR 本文・報告を書く: `review-and-gates.md`
 
 学びの追記先（post-merge の手順 5）も同じ分け方にする。この `CLAUDE.md` に足すのは、どの作業でも要る決まりだけ。`skill-cycle` の手順が変わるときは、その SKILL.md を直す。
@@ -21,7 +21,7 @@
 
 ## PR とレビュー
 - コミットは `<type>(<skill>): ...`（例: `fix(dev-cycle): ...`）。変更は `CHANGELOG.md` の `[Unreleased]` に、新しいスキルは `README.md` の一覧にも足す
-- `CHANGELOG.md` に書くのは、マージされる版が何をするか（できないこと・確かめていない場面を含む）。テスト・変異の件数と、レビューのラウンドごとの経過（どの指摘で何を直したか）は書かず、PR 本文と最終報告に書く。レビューの修正で `CHANGELOG.md` を直すのは、書いた挙動が変わるときだけ（PR #114 では、ゲートの修正のたびに経過を足し、`CHANGELOG.md` だけのコミットが 5 本あった。PR #95 では、件数を直す前の PR 本文を読んだ Copilot が、`CHANGELOG.md` との件数の食い違いを 2 回指摘した）。前からあるエントリーは書き換えない
+- `CHANGELOG.md` に書くのは、マージされる版が何をするか（できないこと・確かめていない場面を含む）。テスト・変異の件数と、レビューのラウンドごとの経過（どの指摘で何を直したか）は書かず、PR 本文と最終報告に書く。レビューの修正で `CHANGELOG.md` を直すのは、書いた挙動が変わるときだけ（PR #114 では、ゲートの修正のたびに経過を足し、`CHANGELOG.md` だけのコミットが 5 本あった。PR #95 では、件数を直す前の PR 本文を読んだ Copilot が、`CHANGELOG.md` との件数の食い違いを 1 件指摘した）。前からあるエントリーは書き換えない
 - `docs/` は無い。dev-cycle・review-loop の記録（`R*.md`・`G*.md`）は既定の `.git/dev-cycle/<ブランチ>/` に置き（コミットしない）、要約を PR 本文とラウンドのコメントに書く
 - CI が無いので、dev-cycle の CI 待ち（`--wait-ci`・`--ci-only`）は使わない（`CI=none` で止まる）
 - マージしたスキルは、post-merge で `bash install.sh <name>` を実行して配置する（レビュー中は配置しない）。名前はいくつでも渡せる（`skills/` に無い名前が 1 つでもあれば、何も配置せずに exit 1）。配置の後は `bash install.sh --check` で差が 0 件になったことを確かめる。`install.sh` は自分のディレクトリの `skills/` を配置するので、`main` の作業ツリーが別の PR のブランチにいるときは、マージした内容と同じツリーの worktree の `install.sh` を使う

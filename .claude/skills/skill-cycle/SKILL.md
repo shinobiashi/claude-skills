@@ -34,7 +34,7 @@ description: >
 
 - `gate-round.sh`・`request-gate-review.sh`: `~/.claude/skills/dev-cycle/scripts/`
 - `gate-threads.sh`: `~/.claude/skills/fix-copilot-review/scripts/`
-- `test-all.sh`・`shellcheck-diff.sh`: 作業している worktree の直下（配置されない）
+- `test-all.sh`・`shellcheck-diff.sh`・`placeholder-diff.py`: 作業している worktree の直下（配置されない）
 
 ## 使わないもの
 
@@ -88,18 +88,22 @@ find "$(git rev-parse --path-format=absolute --git-common-dir)/dev-cycle" -name 
 
 その間（Step 2 の実装、review-loop とゲートの修正）は、コミットの前に、変えたスキルの名前を渡して 1 回流す。
 コミットの後には流し直さない（PR #113 は 77 行の文面の変更で、状態ファイルに残る全スイートの実行が 6 回あった）。
-リポジトリ直下のファイル（`install.sh`・`test-all.sh`・`shellcheck-diff.sh` と、直下の `test-*.sh`）を変えたときは、
+リポジトリ直下のファイル（`install.sh`・`test-all.sh`・`shellcheck-diff.sh`・`placeholder-diff.py` と、直下の `test-*.sh`）を変えたときは、
 その間も名前を渡さずに流す（名前を渡すと、直下の `test-*.sh` は流れない）。テストの無いスキル（`test-all.sh` は
 その名前を exit 2 で断る）と `.claude/skills/` だけを変えたときは、その間に流すスイートは無い。
 
-出力は作業ツリーの外のファイルに書く。全スイートは `run_in_background` で流す。スキルの名前は、いくつでも並べられる。
+出力は作業ツリーの外のファイルに書く。全スイートは `run_in_background` で流す。スキルの名前は、1 つずつ単一引用符で囲んで、
+いくつでも並べられる（`'dev-cycle' 'review-loop'`。1 組の引用符に 2 つ入れると、`test-all.sh` は 1 つの名前として読み、exit 2 で断る）。
 
 ```bash
 cd '<worktree の絶対パス>' && bash test-all.sh --matrix '<変えたスキル>' > '<ログ>' 2>&1; echo "EXIT=$?" >> '<ログ>'   # その間。コミットの前に 1 回
 cd '<worktree の絶対パス>' && bash test-all.sh --matrix > '<ログ>' 2>&1; echo "EXIT=$?" >> '<ログ>'                    # 2 回の全スイート。commit: の行まで読む
 cd '<worktree の絶対パス>' && bash shellcheck-diff.sh '<変えたスキル>'                                               # スキルの *.sh を変えたとき
+cd '<worktree の絶対パス>' && python3 placeholder-diff.py                                                           # *.md を変えたとき。コミットの前に
 ```
 
+- `*.md` のコマンドを足した・直したときは、`placeholder-diff.py` が exit 0 で終わることを確かめる。exit 1 は、単一引用符の外か、バッククォートの中の `<…>` が
+  旧版より増えたという意味で、行を挙げる（見るものと見ないものは `references/quality-checks.md`）
 - 足したテストは旧版にも当て、足した守りには変異を当てる（どちらも `references/quality-checks.md`）
 - review-loop とゲートの修正の後は、変異の一覧を最終の HEAD で流し直す
 - `CHANGELOG.md` の `[Unreleased]` に書く。新しいスキルは `README.md` の一覧にも足す
