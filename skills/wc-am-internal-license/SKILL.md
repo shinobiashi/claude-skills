@@ -209,12 +209,13 @@ bash "$S/verify-wp-env.sh" --mu-plugin tools/mu-plugins/<slug>-internal-license.
 
 `code_only` は PHP のコメント・文字列・heredoc を手で読むので、直すたびに 1 段奥の読み違いが出やすい（PR #60 では 3 ラウンド続いた）。
 直したら、`test-generate.sh` に加えて `compare-code-only.py` を流し、PHP 自身の読み（`token_get_all`）と比べる。PHP 8.0 以上が要る。
+直すのは配置先（`~/.claude/skills/`）ではなく claude-skills の作業ツリーなので、スクリプトもそこのものを流す（隣の `generate.py` を読む）。
 
 ```bash
-S=~/.claude/skills/wc-am-internal-license/scripts
-python3 -I "$S/compare-code-only.py" combos --new '<直した generate.py>' --old '<直す前の generate.py>'                          # 読み違えやすい部品の総当たり
-python3 -I "$S/compare-code-only.py" combos --random 30000 --new '<直した generate.py>' --old '<直す前の generate.py>'           # 部品 3〜4 個の無作為
-python3 -I "$S/compare-code-only.py" files '<プラグインのディレクトリ>' --new '<直した generate.py>' --old '<直す前の generate.py>'   # 実物の .php
+S='<claude-skills の作業ツリー>/skills/wc-am-internal-license/scripts'
+python3 -I "$S/compare-code-only.py" combos --old '<直す前の generate.py>'                   # 読み違えやすい部品の総当たり
+python3 -I "$S/compare-code-only.py" combos --random 30000 --old '<直す前の generate.py>'    # 部品 3〜4 個の無作為
+python3 -I "$S/compare-code-only.py" files '<プラグインのディレクトリ>' --old '<直す前の generate.py>'   # 実物の .php
 ```
 
 値の中の `'` は `'\''` と書く。exit 0 だけが「比べたものはすべて PHP と同じ」。1 は直した版に違うところがある（`broken` は直した版で壊れた分）、

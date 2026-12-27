@@ -7,7 +7,8 @@
  *
  * The mask is the source with all but the code turned into spaces (newlines kept): inline HTML, comments, strings and
  * heredocs, with the code of a `{$...}` in them, as code_only() does. One space stands for one character when the
- * source is valid UTF-8, and for one byte when it is not.
+ * source is valid UTF-8, and for one byte when it is not. The `b` of a binary string (b"...", b'...', b<<<E) that is not
+ * inside another one stays, as code_only() leaves it: PHP has it in the token of the string.
  *
  * @package wc-am-internal-license
  */
@@ -34,11 +35,16 @@ function php_mask( $source ) {
 		$last = count( $open ) - 1;
 		$top  = $last >= 0 ? $open[ $last ][0] : '';
 		$skip = $last >= 0 || in_array( $id, $blank, true );
-		if ( null === $id && ( '"' === $text || '`' === $text ) ) {
+		$keep = '';
+		if ( $last < 0 && preg_match( '/^[bB](?=[\'"]|<<<)/', $text ) && T_INLINE_HTML !== $id ) {
+			$keep = $text[0];
+		}
+		// PHP gives the opening quote of an interpolated b"..." as one token: b".
+		if ( null === $id && in_array( $text, array( '"', '`', 'b"', 'B"' ), true ) ) {
 			if ( 's' === $top && $open[ $last ][1] === $text ) {
 				array_pop( $open );
 			} else {
-				$open[] = array( 's', $text );
+				$open[] = array( 's', substr( $text, -1 ) );
 			}
 			$skip = true;
 		} elseif ( T_START_HEREDOC === $id ) {
@@ -56,13 +62,13 @@ function php_mask( $source ) {
 			}
 		}
 		if ( $skip ) {
-			$text = preg_replace( $any, ' ', $text );
+			$text = preg_replace( $any, ' ', substr( $text, strlen( $keep ) ) );
 			if ( null === $text ) {
 				fwrite( STDERR, 'php-mask: preg_replace failed: ' . preg_last_error_msg() . "\n" );
 				exit( 3 );
 			}
 		}
-		$mask .= $text;
+		$mask .= $skip ? $keep . $text : $text;
 	}
 	return $mask;
 }

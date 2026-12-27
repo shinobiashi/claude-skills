@@ -64,6 +64,9 @@ PY
 }
 fake php85 8.5.0
 fake php74 7.4.33
+# hangs: a version that never ends.
+printf 'import time\ndef code_only(source):\n    time.sleep(600)\n' >"$W/hangs.py"
+printf 'raise SystemExit(0)\n' >"$W/exits.py"
 printf '#!/bin/sh\necho "Could not open input file"\nexit 1\n' >"$W/notphp"
 chmod +x "$W/notphp"
 
@@ -112,6 +115,8 @@ has "by its name" "$W/missing is not a directory or a file"
 run combos --new "$W/one/a.php" --php "$W/php85"
 status "a --new without code_only() is refused" 2
 has "by its name too" "cannot read code_only() from $W/one/a.php"
+run combos --new "$W/exits.py" --php "$W/php85"
+status "a --new that exits by itself is refused, not taken for a pass" 2
 run combos --jobs 0
 status "--jobs 0 is refused" 2
 run
@@ -121,11 +126,17 @@ status "no mode is refused" 2
 
 PHP="$(command -v php || true)"
 if [ -z "$PHP" ] || ! "$PHP" -r 'exit( PHP_VERSION_ID >= 80000 && function_exists( "token_get_all" ) ? 0 : 1 );' >/dev/null 2>&1; then
+	PHP=
 	echo "  skip - the comparisons with PHP (no PHP 8.0 or later with the tokenizer)"
 else
-	run combos --pieces 1
+	run combos
 	status "the current generate.py reads the pieces as PHP does" 0
-	has "and it says so" "OK: code_only() reads all of them as PHP does"
+	has "and it says so" "OK: code_only() reads all that was compared as PHP does"
+	has "every sequence of up to 2 of the 60 pieces is tried in 30 places" "sources: 109830, "
+	run combos --pieces 0
+	has "the 30 places" "sources: 30, not valid PHP: 0, not compared: 0, compared: 30"
+	run combos --pieces 1
+	has "up to 1 piece" "sources: 1830, "
 	line "nothing differs" "$(sed -n 's/^sources: .*, compared: \([1-9][0-9]*\)$/same: \1, differs: 0/p' <<<"$OUT")"
 
 	# A piece with a typo is in no valid PHP: without this check it would look compared.
@@ -137,11 +148,18 @@ else
 	status "a piece that is never valid PHP is not a pass" 2
 	has "and it is named" "were in no valid PHP, so they were not compared: shift"
 
-	run combos --random 40 --seed 3 --jobs 2
+	run combos --random 40 --seed 3
 	status "and random sequences of them" 0
+	has "each in 30 places" "sources: 1200, "
+
+	run combos --random 60 --seed 3 --jobs 2 --show 100000 --new "$W/ascii.py"
 	FIRST="$OUT"
-	run combos --random 40 --seed 3 --jobs 1
-	if [ "$OUT" = "$FIRST" ]; then ok "the same seed gives the same report with 1 and 2 processes"; else bad "the same seed gives the same report with 1 and 2 processes"; show; fi
+	has "the random run finds the misreading" "differs: "
+	if grep -q '^  [a-z_]*\(+[a-z_]*\)\{0,1\} after ' <<<"$OUT"; then bad "a random sequence has 3 or 4 pieces"; else ok "a random sequence has 3 or 4 pieces"; fi
+	run combos --random 60 --seed 3 --jobs 1 --show 100000 --new "$W/ascii.py"
+	if [ "$OUT" = "$FIRST" ]; then ok "the same seed gives the same report with 1 and 2 processes"; else bad "the same seed gives the same report with 1 and 2 processes"; fi
+	run combos --random 60 --seed 4 --jobs 1 --show 100000 --new "$W/ascii.py"
+	if [ "$OUT" != "$FIRST" ]; then ok "another seed gives other sequences"; else bad "another seed gives other sequences"; fi
 
 	run combos --pieces 1 --new "$W/ascii.py"
 	status "a version that misreads non-ASCII labels is caught" 1
@@ -186,11 +204,24 @@ else
 	run files "$F" "$F/sub" "$F/label.php"
 	line "each file is read once, by link or by two roots" "sources: 2, not valid PHP: 0, not compared: 0, compared: 2"
 	rm "$F/again.php"
+	if [ -e "$W/FILES" ]; then
+		run files "$F" "$W/FILES"
+		line "and in another spelling where case is ignored" "sources: 2, not valid PHP: 0, not compared: 0, compared: 2"
+	else
+		echo "  skip - another spelling of a path (this file system tells case apart)"
+	fi
+
+	mkdir "$W/odd"
+	cp "$F/label.php" "$W/odd/a
+OK: b.php"
+	run files "$W/odd" --new "$W/ascii.py"
+	has "a path with a newline is quoted, on one line" "a\\nOK: b.php':6: code_only() skips code: "
 
 	printf '<?php\n$a = ;\n' >"$F/invalid.php"
 	run files "$F"
 	status "a file that is not valid PHP does not fail" 0
 	line "and is not counted as compared" "sources: 3, not valid PHP: 1, not compared: 0, compared: 2"
+	line "it is named" "  $F/invalid.php"
 	rm "$F/invalid.php"
 
 	# How a source is read: newlines, bytes and characters.
@@ -203,6 +234,25 @@ else
 	run files "$R"
 	status "CRLF, CR, UTF-8 and other bytes are read alike on both sides" 0
 	line "all four are compared" "sources: 4, not valid PHP: 0, not compared: 0, compared: 4"
+	mkdir "$W/crlf"
+	awk '{ printf "%s\r\n", $0 }' "$F/label.php" >"$W/crlf/label.php"
+	run files "$W/crlf" --new "$W/ascii.py"
+	has "a line number counts CRLF once" "/label.php:6: code_only() skips code: "
+
+	# generate.py reads every byte that is not UTF-8 as U+FFFD, so it takes the label \350 for \351.
+	mkdir "$W/merged"
+	printf "<?php\n\$a = <<<\351\n\350 it's\n\351;\n\$b = 'x';\n" >"$W/merged/label.php"
+	run files "$W/merged"
+	status "bytes that generate.py cannot tell apart are read as it reads them" 1
+
+	# What PHP's tokens look like outside a {$...}: comments, and the b of a binary string.
+	mkdir "$W/tokens"
+	printf "<?php\n/** it's */\n\$a = 1; /* it's */ # it's\n\$b = 'x';\n" >"$W/tokens/comments.php"
+	printf '<?php\n$a = b"x {$b[b"y {$c} z"]} w"; $d = 1;\n$a = B"x $b"; $d = b"x" . b%sy%s . B<<<E\nit is {$b["it%ss"]}\nE . "z";\n$d = 1;\n' "'" "'" "'" >"$W/tokens/binary.php"
+	printf 'b"x" <?php $a = 1;\n' >"$W/tokens/html.php"
+	run files "$W/tokens"
+	status "comments, binary strings and HTML outside a {\$...} are read alike" 0
+	line "all three are compared" "sources: 3, not valid PHP: 0, not compared: 0, compared: 3"
 
 	# A label outside Latin-1: read as characters, as generate.py does, not as bytes.
 	mkdir "$W/wide"
@@ -211,24 +261,37 @@ else
 	run files "$W/wide" --new "$W/latin1.py"
 	status "a version that takes labels up to U+00FF only is caught" 1
 
-	# Files that cannot be read.
+	# Files that cannot be read, each beside one that can.
 	U="$W/unread"
-	mkdir -p "$U/locked"
-	printf '<?php\n$a = 1;\n' | tee "$U/ok.php" >"$U/secret.php"
-	ln -s "$U/gone" "$U/broken.php"
-	mkfifo "$U/pipe.php"
-	chmod 000 "$U/secret.php" "$U/locked"
-	if [ -r "$U/secret.php" ]; then
-		echo "  skip - unreadable files (running as root)"
+	mkdir -p "$U/link" "$U/fifo" "$U/secret" "$U/folder/locked"
+	for folder in "$U"/*; do printf '<?php\n$a = 1;\n' >"$folder/ok.php"; done
+	ln -s "$U/gone" "$U/link/broken.php"
+	run files "$U/link"
+	status "a broken link is not a pass" 2
+	line "it is named, not what it leads to" "  $U/link/broken.php: cannot be read"
+	mkfifo "$U/fifo/pipe.php"
+	# A writer, so that a version that opens the FIFO does not wait for one without end.
+	: >"$U/fifo/pipe.php" &
+	WRITER=$!
+	run files "$U/fifo"
+	kill "$WRITER" 2>/dev/null
+	wait "$WRITER" 2>/dev/null
+	status "a FIFO is not a pass" 2
+	line "it is not opened" "  $U/fifo/pipe.php: cannot be read"
+	printf '<?php\n' >"$U/secret/secret.php"
+	chmod 000 "$U/secret/secret.php" "$U/folder/locked"
+	if [ -r "$U/secret/secret.php" ]; then
+		echo "  skip - files without permission (running as root)"
 	else
-		run files "$U"
-		status "files that cannot be read are not a pass" 2
-		line "they are counted" "sources: 4, not valid PHP: 0, not compared: 3, compared: 1"
-		line "a file without permission is named" "  $U/secret.php: cannot be read"
-		line "a FIFO is not opened" "  $U/pipe.php: cannot be read"
-		line "a directory that cannot be listed is named" "  $U/locked"
+		run files "$U/secret"
+		status "a file without permission is not a pass" 2
+		line "it is named" "  $U/secret/secret.php: cannot be read"
+		line "and counted" "sources: 2, not valid PHP: 0, not compared: 1, compared: 1"
+		run files "$U/folder"
+		status "a directory that cannot be listed is not a pass" 2
+		line "it is named too" "  $U/folder/locked"
 	fi
-	chmod 700 "$U/locked"
+	chmod 700 "$U/folder/locked"
 
 	# The settings PHP gets, on top of its own: a wrapper sets the opposite first.
 	printf '#!/bin/sh\nexec "%s" -d short_open_tag=0 -d memory_limit=3M "$@"\n' "$PHP" >"$W/php-other"
@@ -257,6 +320,46 @@ else
 	RC="$(cat "$W/rc")"
 	OUT=
 	case "$RC" in 1 | 2) ok "a reader that leaves early does not make it pass" ;; *) bad "a reader that leaves early does not make it pass (exit $RC)" ;; esac
+fi
+
+# A signal to the script alone: its processes must end too, even in a version that never ends.
+if [ -n "$PHP" ]; then
+	for name in TERM HUP INT; do
+		OUT="$("$PY" -I - "$PY" "$SCRIPT" "$W/hangs.py" "$W/one" "$name" 2>&1 <<'PY'
+import os, signal, subprocess, sys, time
+python, script, hangs, folder, name = sys.argv[1:]
+number = getattr(signal, "SIG" + name)
+def usual():
+    for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(each, signal.SIG_DFL)
+# A session of its own: what is left in it afterwards was left by the script.
+p = subprocess.Popen([python, "-I", script, "files", folder, "--new", hangs, "--jobs", "2"], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=usual)
+def members():
+    rows = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="], stdout=subprocess.PIPE).stdout.split(b"\n")
+    rows = [row.split() for row in rows if row.strip()]
+    return [int(r[0]) for r in rows if int(r[1]) == p.pid and not r[2].startswith(b"Z")]
+end = time.time() + 20
+while len(members()) < 3 and time.time() < end:
+    time.sleep(0.1)
+started = len(members())
+time.sleep(0.5)
+p.send_signal(number)
+try:
+    code = p.wait(20)
+except subprocess.TimeoutExpired:
+    code = "none"
+end = time.time() + 5
+while members() and time.time() < end:
+    time.sleep(0.1)
+left = members()
+print("started" if started >= 3 else "not started", "exit", code, "as it should" if code == 128 + number else "", "left", len(left))
+if left:
+    os.killpg(p.pid, signal.SIGKILL)
+PY
+)"
+		line "SIG$name to the script alone ends its processes too" "started exit $((128 + $(kill -l "$name"))) as it should left 0"
+	done
 fi
 
 if [ "$(listing)" = "$BEFORE" ]; then ok "nothing is left in the skill's directory"; else bad "nothing is left in the skill's directory"; fi

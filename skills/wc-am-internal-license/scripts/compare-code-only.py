@@ -8,7 +8,7 @@ Usage:
 combos builds PHP from pieces that are easy to misread (nested strings, comments, heredocs, non-ASCII labels, ...) in
 a `{$...}` or `${...}` of a string or heredoc: every sequence of up to N pieces (--pieces, 2 by default), or N random
 sequences of 3 or 4 pieces (--random; the same --seed gives the same ones). Each sequence is tried in 30 places.
-files compares every .php file under the directories (links to directories are not followed; each file once).
+files compares every .php file under the directories (links to directories are not followed; each file once, whatever its names).
 
 Options:
   --new FILE   the generate.py to check (default: the one beside this script)
@@ -17,24 +17,28 @@ Options:
   --jobs N     processes at the same time (default: CPUs - 2, 1 to 8)
   --show N     differences to print of each kind (default: 10)
 
-Only valid PHP is compared (token_get_all with TOKEN_PARSE, short_open_tag=1). A source is read as generate.py reads
-it: CRLF and CR as LF, and as UTF-8 characters; one that is not valid UTF-8 is compared by bytes.
+Only valid PHP is compared (token_get_all with TOKEN_PARSE, short_open_tag=1); files lists what is not. code_only() gets
+a source as generate.py reads it: CRLF and CR as LF, and U+FFFD for bytes that are not UTF-8. PHP gets its bytes.
 
 Not in the pieces, since code_only() is known to misread them (PR #60): `<?` without a space or `php` after it, data
 after `__halt_compiler();`, and in the `{$...}` of a heredoc's own text, a line that starts with the heredoc's label.
 
 Exit status: 0 the new version agrees with PHP everywhere, 1 it differs somewhere, 2 anything else: bad usage, no PHP,
-nothing to compare, or no difference found but a source could not be read or PHP failed on it.
+nothing to compare, or no difference found but a source could not be read or PHP failed on it. 129, 130 and 143: stopped
+by SIGHUP, SIGINT and SIGTERM.
 """
 
 import argparse
+import codecs
 import collections
 import concurrent.futures
 import importlib.util
 import itertools
+import multiprocessing
 import os
 import random
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -128,6 +132,10 @@ class InputError(Exception):
     pass
 
 
+class Stopped(BaseException):
+    """A signal that ends the script. Not an Exception: a version under test must not swallow it."""
+
+
 # The sources ------------------------------------------------------------------------------------
 
 
@@ -151,19 +159,31 @@ def combo_items(pieces_max, random_count, seed):
 
 
 def file_items(roots):
-    """Return (sorted real paths of the .php files under the roots, the directories that could not be listed)."""
+    """Return (the sorted paths of the .php files under the roots, the directories that could not be listed)."""
     paths, unlisted = set(), []
     for root in roots:
         if os.path.isfile(root):
-            paths.add(os.path.realpath(root))
+            paths.add(root)
             continue
         if not os.path.isdir(root):
             raise InputError(f"{root} is not a directory or a file")
-        # Below a real path only a link has another one: realpath() of every file takes minutes on a large tree.
-        for folder, _, names in os.walk(os.path.realpath(root), onerror=lambda error: unlisted.append(error.filename)):
-            for path in (os.path.join(folder, name) for name in names if name.endswith(".php")):
-                paths.add(os.path.realpath(path) if os.path.islink(path) else path)
+        for folder, _, names in os.walk(root, onerror=lambda error: unlisted.append(error.filename)):
+            paths.update(os.path.join(folder, name) for name in names if name.endswith(".php"))
     return sorted(paths), sorted(set(unlisted))
+
+
+def once(paths):
+    """Yield (path, size) for each file once: a link, or another spelling where case is ignored, is the same file."""
+    seen = set()
+    for path in paths:
+        try:
+            info = os.stat(path)
+        except OSError:
+            yield path, 0  # read_source() cannot read it either, and it is reported.
+            continue
+        if (info.st_dev, info.st_ino) not in seen:
+            seen.add((info.st_dev, info.st_ino))
+            yield path, info.st_size
 
 
 def read_source(path):
@@ -178,13 +198,27 @@ def read_source(path):
         return None
 
 
-def decode(source, like=None):
-    """Return bytes as characters when they (or `like`, the source of a mask) are valid UTF-8, else one per byte."""
+def characters(source, mask):
+    """Return (the source as generate.py reads it, the mask in the same characters). php-mask.php counts characters
+    in valid UTF-8; in anything else it counts bytes, and errors="replace" makes one U+FFFD of one or more of them."""
     try:
-        (source if like is None else like).decode("utf-8")
+        return source.decode("utf-8"), mask.decode("utf-8")
     except UnicodeDecodeError:
-        return source.decode("latin-1")
-    return source.decode("utf-8")
+        pass
+    replaced = []
+
+    def replace(error):
+        replaced.append((error.start, error.end))
+        return "\ufffd", error.end
+
+    codecs.register_error("compare-code-only", replace)
+    text = source.decode("utf-8", "compare-code-only")
+    ends, kept, at = dict(replaced), [], 0
+    for char in text:
+        end = ends.get(at) or at + len(char.encode("utf-8"))
+        kept.append(char if mask[at:end] == source[at:end] else " ")
+        at = end
+    return text, "".join(kept)
 
 
 # PHP --------------------------------------------------------------------------------------------
@@ -274,8 +308,9 @@ def difference(code_only, text, mask):
 
 def compare_part(part, new, old, php):
     """Compare one part: a list of (label, pieces, source bytes or None to read the file named by the label). Return
-    the counts, the differences as (kind, label, line, what, length), the failures, and the pieces in valid PHP."""
-    counts, found, failed, parsed = collections.Counter(), [], [], set()
+    the counts, the differences as (kind, label, line, what, length, pieces), the failures as (label, why), the labels
+    that are not valid PHP, and the pieces in valid PHP."""
+    counts, found, failed, invalid, parsed = collections.Counter(), [], [], [], set()
     sources = []
     for label, pieces, source in part:
         source = read_source(label) if source is None else source
@@ -289,10 +324,12 @@ def compare_part(part, new, old, php):
             continue
         if mask is None:
             counts["invalid"] += 1
+            if not pieces:
+                invalid.append(label)
             continue
         counts["compared"] += 1
         parsed.update(pieces)
-        text, mask = decode(source), decode(mask, like=source)
+        text, mask = characters(source, mask)
         now = difference(load_code_only(new), text, mask)
         before = difference(load_code_only(old), text, mask) if old else None
         if now is None and before is None:
@@ -302,7 +339,7 @@ def compare_part(part, new, old, php):
         counts[kind] += 1
         line, what = now or before
         found.append((kind, label, line, what if now else f"the old {what}", len(source), pieces))
-    return counts, found, failed, parsed
+    return counts, found, failed, invalid, parsed
 
 
 def parts(items):
@@ -319,19 +356,20 @@ def parts(items):
 
 
 def compare(items, opts):
-    """Compare all the items and return the four results of compare_part() for them together."""
-    counts, found, failed, parsed = collections.Counter(), [], [], set()
+    """Compare all the items and return the results of compare_part() for them together."""
+    counts, found, failed, invalid, parsed = collections.Counter(), [], [], [], set()
 
     def add(result):
         counts.update(result[0])
         found.extend(result[1])
         failed.extend(result[2])
-        parsed.update(result[3])
+        invalid.extend(result[3])
+        parsed.update(result[4])
 
     if opts.jobs == 1:
         for part in parts(items):
             add(compare_part(part, opts.new, opts.old, opts.php))
-        return counts, found, failed, parsed
+        return counts, found, failed, invalid, parsed
     with concurrent.futures.ProcessPoolExecutor(opts.jobs) as pool:
         # Only a few parts wait at a time, so that the sources of all of them are never in memory together.
         waiting = set()
@@ -345,10 +383,11 @@ def compare(items, opts):
             for future in concurrent.futures.as_completed(waiting):
                 add(future.result())
         except BaseException:
-            for future in waiting:
-                future.cancel()
+            # The rest is not wanted, and a version under test may never end.
+            for child in multiprocessing.active_children():
+                child.terminate()
             raise
-    return counts, found, failed, parsed
+    return counts, found, failed, invalid, parsed
 
 
 # The command ------------------------------------------------------------------------------------
@@ -382,31 +421,38 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
+def shown(label):
+    """Return a label for a line of the report: a path with a newline or another control character is quoted."""
+    return label if label.isprintable() else repr(label)
+
+
 def report(opts, total, result, unlisted):
     """Print the differences and the counts; return the exit status."""
-    counts, found, failed, _ = result
+    counts, found, failed, invalid, _ = result
     # The shortest combination shows a misreading best; files go by path.
     found.sort(key=(lambda d: (d[4], d[1])) if opts.mode == "combos" else (lambda d: d[1]))
-    for kind in KINDS:
-        of_kind = [d for d in found if d[0] == kind]
-        if not of_kind:
-            continue
-        print(f"{kind}: {len(of_kind)}")
-        for _, label, line, what, _, _ in of_kind[: opts.show]:
-            print(f"  {label}:{line}: {what}" if opts.mode == "files" else f"  {label}, line {line}: {what}")
-        if len(of_kind) > opts.show:
-            print(f"  ... and {len(of_kind) - opts.show} more (--show)")
-        if opts.mode == "combos":
-            common = collections.Counter(piece for d in of_kind for piece in set(d[5])).most_common(8)
-            print("  most in: " + ", ".join(f"{piece} {count}" for piece, count in common))
-    lost = [("not compared", sorted(f"{label}: {why}" for label, why in failed)), ("directories not listed", unlisted)]
-    for title, rows in lost:
+
+    def listed(title, rows):
         if rows:
             print(f"{title}: {len(rows)}")
             for row in rows[: opts.show]:
                 print(f"  {row}")
             if len(rows) > opts.show:
                 print(f"  ... and {len(rows) - opts.show} more (--show)")
+
+    for kind in KINDS:
+        of_kind = [d for d in found if d[0] == kind]
+        if not of_kind:
+            continue
+        place = "{}:{}: {}" if opts.mode == "files" else "{}, line {}: {}"
+        listed(kind, [place.format(shown(label), line, what) for _, label, line, what, _, _ in of_kind])
+        if opts.mode == "combos":
+            common = collections.Counter(piece for d in of_kind for piece in sorted(set(d[5]))).most_common(8)
+            print("  most in: " + ", ".join(f"{piece} {count}" for piece, count in common))
+    if opts.mode == "files":
+        listed("not valid PHP", sorted(map(shown, invalid)))
+    listed("not compared", sorted(f"{shown(label)}: {why}" for label, why in failed))
+    listed("directories not listed", [shown(folder) for folder in unlisted])
     line = f"sources: {total}, not valid PHP: {counts['invalid']}, not compared: {len(failed)}, compared: {counts['compared']}"
     print(line)
     if opts.old:
@@ -418,8 +464,7 @@ def report(opts, total, result, unlisted):
         print("DIFFERENT: code_only() does not read everything as PHP does")
         return 1
     if failed or unlisted:
-        what = " and ".join(f"{len(rows)} {title}" for title, rows in lost if rows)
-        raise InputError(f"no difference found, but not everything was read ({what})")
+        raise InputError("no difference found, but not everything was compared")
     if not counts["compared"]:
         raise InputError("nothing was compared")
     return 0
@@ -447,12 +492,8 @@ def main(argv):
     def items():
         nonlocal total
         if opts.mode == "files":
-            for path in paths:
+            for path, size in once(paths):
                 total += 1
-                try:
-                    size = os.path.getsize(path)
-                except OSError:
-                    size = 0
                 yield path, (), None, size
             return
         for label, pieces, source in combo_items(opts.pieces, opts.random, opts.seed):
@@ -465,25 +506,38 @@ def main(argv):
     result = compare(items(), opts)
     status = report(opts, total, result, unlisted)
     if status == 0 and opts.mode == "combos" and opts.random is None and opts.pieces:
-        never = [name for name in PIECES if name not in result[3]]
+        never = [name for name in PIECES if name not in result[4]]
         if never:
             raise InputError("these pieces were in no valid PHP, so they were not compared: " + ", ".join(never))
     if status == 0:
-        print("OK: code_only() reads all of them as PHP does")
+        print("OK: code_only() reads all that was compared as PHP does")
     return status
 
 
+def stop(number, _):
+    for name in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(name, signal.SIG_IGN)
+    raise Stopped(number)
+
+
 def run():
+    # Without a handler these end the script at once, and its processes stay. One that is ignored stays ignored (nohup).
+    for name in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        if signal.getsignal(name) != signal.SIG_IGN:
+            signal.signal(name, stop)
     # Never 1 for a failure of this script: 1 says that a difference was found.
     try:
         # A path that is not valid UTF-8 is printed with escapes.
         sys.stdout.reconfigure(errors="backslashreplace")
         sys.stderr.reconfigure(errors="backslashreplace")
-        status = main(sys.argv[1:])
+        try:
+            status = main(sys.argv[1:])
+        except SystemExit as error:  # argparse: --help or bad usage.
+            status = error.code
         sys.stdout.flush()
         return status
-    except KeyboardInterrupt:
-        return 130
+    except Stopped as error:
+        return 128 + error.args[0]
     except Exception as error:
         try:
             sys.stdout.flush()
