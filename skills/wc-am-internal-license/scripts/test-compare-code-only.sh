@@ -325,19 +325,33 @@ OK: b.php"
 	case "$RC" in 1 | 2) ok "a reader that leaves early does not make it pass" ;; *) bad "a reader that leaves early does not make it pass (exit $RC)" ;; esac
 fi
 
-# A signal to the script alone: its processes must end too, even in a version that never ends.
-if [ -n "$PHP" ]; then
-	# fork is how Linux starts them before Python 3.14, and spawn is how macOS does.
-	for how in "TERM spawn" "HUP spawn" "INT spawn" "TERM fork" "INT fork"; do
-		name="${how% *}"
-		OUT="$("$PY" -I - "$PY" "$SCRIPT" "$W/hangs.py" "$W/one" "$name" "${how#* }" 2>&1 <<'PY'
+# A signal to the script alone: the processes it started must end too, even when code_only() or PHP never ends.
+# Many files, so that more parts wait than there are processes.
+mkdir "$W/many"
+for ((i = 0; i < 1700; i++)); do printf '<?php\n$a = %s;\n' "$i" >"$W/many/$i.php"; done
+{
+	printf '#!%s -I\n' "$PY"
+	cat <<'PY'
+import sys, time
+if not sys.stdin.buffer.read(1):
+    print("php-mask 8.5.0")
+    sys.exit()
+open(__file__ + ".called", "w").close()
+time.sleep(600)
+PY
+} >"$W/php-hangs"
+chmod +x "$W/php-hangs"
+# stopped NAME HOW JOBS WHAT ARGS...: WHAT is the program that never ends; it writes WHAT.called when it is called.
+stopped() {
+	local name="$1" how="$2" jobs="$3" what="$4"
+	shift 4
+	OUT="$("$PY" -I - "$name" "$how" "$what" "$PY" "$SCRIPT" files "$W/many" --jobs "$jobs" "$@" 2>&1 <<'PY'
 import os, signal, subprocess, sys, time
-python, script, hangs, folder, name, method = sys.argv[1:]
+name, method, what, python, script, *rest = sys.argv[1:]
 number = getattr(signal, "SIG" + name)
 def usual():
     for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(each, signal.SIG_DFL)
-# A session of its own: what is left in it afterwards was left by the script.
 start = """import multiprocessing, runpy, sys
 if __name__ == "__main__":
     multiprocessing.set_start_method(sys.argv.pop(1))
@@ -345,35 +359,51 @@ if __name__ == "__main__":
     runpy.run_path(sys.argv[0], run_name="__main__")
 """
 command = [python, "-I", script] if method == "spawn" else [python, "-I", "-c", start, method, script]
-p = subprocess.Popen(command + ["files", folder, "--new", hangs, "--jobs", "2"], start_new_session=True,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=usual)
+# A session of its own: what is left in it afterwards was left by the script.
+p = subprocess.Popen(command + rest, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     preexec_fn=usual)
+def session(pid):
+    try:
+        return os.getsid(pid)
+    except OSError:
+        return None
 def members():
-    rows = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="], stdout=subprocess.PIPE).stdout.split(b"\n")
+    rows = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "stat="], stdout=subprocess.PIPE).stdout.split(b"\n")
     rows = [row.split() for row in rows if row.strip()]
-    return [int(r[0]) for r in rows if int(r[1]) == p.pid and not r[2].startswith(b"Z")]
-called = hangs + ".called"
+    return [int(r[0]) for r in rows if not r[1].startswith(b"Z") and session(int(r[0])) == p.pid]
+called = what + ".called"
 end = time.time() + 20
 while not os.path.exists(called) and time.time() < end:
-    time.sleep(0.1)
+    time.sleep(0.05)
 started = os.path.exists(called)
 p.send_signal(number)
 try:
-    code = p.wait(20)
+    code = p.wait(10)
 except subprocess.TimeoutExpired:
     code = "none"
-end = time.time() + 5
+end = time.time() + 2
 while members() and time.time() < end:
-    time.sleep(0.1)
+    time.sleep(0.05)
 left = members()
 print("started" if started else "not started", "exit", code, "as it should" if code == 128 + number else "", "left", len(left))
-if left:
-    os.killpg(p.pid, signal.SIGKILL)
+for pid in left:
+    os.kill(pid, signal.SIGKILL)
 if started:
     os.remove(called)
 PY
 )"
-		line "SIG$name to the script alone ends its processes too (${how#* })" "started exit $((128 + $(kill -l "$name"))) as it should left 0"
-	done
+	line "SIG$name ends all of it: ${what##*/} never ends, --jobs $jobs, $how" "started exit $((128 + $(kill -l "$name"))) as it should left 0"
+}
+# fork is how Linux starts them before Python 3.14, and spawn is how macOS does.
+stopped TERM spawn 2 "$W/php-hangs" --php "$W/php-hangs"
+stopped HUP spawn 2 "$W/php-hangs" --php "$W/php-hangs"
+stopped INT fork 2 "$W/php-hangs" --php "$W/php-hangs"
+stopped TERM spawn 1 "$W/php-hangs" --php "$W/php-hangs"
+if [ -n "$PHP" ]; then
+	stopped TERM spawn 2 "$W/hangs.py" --new "$W/hangs.py"
+	stopped INT spawn 2 "$W/hangs.py" --new "$W/hangs.py"
+	stopped TERM fork 2 "$W/hangs.py" --new "$W/hangs.py"
+	stopped HUP fork 2 "$W/hangs.py" --new "$W/hangs.py"
 fi
 
 if [ "$(listing)" = "$BEFORE" ]; then ok "nothing is left in the skill's directory"; else bad "nothing is left in the skill's directory"; fi

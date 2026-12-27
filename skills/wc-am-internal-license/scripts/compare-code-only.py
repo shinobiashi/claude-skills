@@ -371,7 +371,8 @@ def compare(items, opts):
         for part in parts(items):
             add(compare_part(part, opts.new, opts.old, opts.php))
         return counts, found, failed, invalid, parsed
-    with concurrent.futures.ProcessPoolExecutor(opts.jobs) as pool:
+    # Each process leads a group of its own, which its PHP is in too: both can be ended together.
+    with concurrent.futures.ProcessPoolExecutor(opts.jobs, initializer=os.setpgrp) as pool:
         # Only a few parts wait at a time, so that the sources of all of them are never in memory together.
         waiting = set()
         try:
@@ -387,7 +388,11 @@ def compare(items, opts):
             # The rest is not wanted, and a version under test may never end. Not terminate(): a forked process has this
             # one's handler for SIGTERM, or its SIG_IGN.
             for child in multiprocessing.active_children():
-                child.kill()
+                child.kill()  # First, so that it starts no other PHP.
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except OSError:
+                    pass  # It ran no PHP, or had not come to os.setpgrp() yet.
             raise
     return counts, found, failed, invalid, parsed
 
