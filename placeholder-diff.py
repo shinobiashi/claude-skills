@@ -20,7 +20,10 @@ closing fence only, not where its list item ends: a fence that begins a list ite
 closed takes the lines after it as its own, up to the next fence line with nothing after the
 fence, and a shell block among them is not read. In a block quote, the lines of a block whose
 fence begins a list item keep the indentation of the marker: a here-document in it does not end,
-and its placeholders are unclear.
+and its placeholders are unclear. A fence line is taken for one however far it is indented, and
+inside an HTML block or comment: where Markdown reads an indented code block or the text of a
+paragraph (a fence 4 columns or more from the margin outside a list item, or from the text of
+its list item), a shell block is read all the same.
 
 What counts as a placeholder: "<", then text without "<", ">" or a line break, then ">". The text
 does not begin with white space or one of ( & " ' $ ` = and does not end with white space:
@@ -51,15 +54,16 @@ of several lines: one of its lines that is the delimiter ends a here-document, q
 
 What is compared: the old version of a file is the one in the merge-base of origin/main (or of
 --base) and HEAD; the new one is the file in the working tree (uncommitted changes included). A
-finding is its line without the indentation, plus the placeholder; line numbers are not compared.
-Findings are counted as a multiset, so a line that is there twice where it was there once has one
-added. Where a finding is does not count: one that was unclear and is in double quotes now, on a
-line that did not change, is not added. A line that was changed in any way counts as added, and so
-does every finding of a file that is new under its path (a renamed file too, and a path that was a
-symbolic link or a directory in the old version). Without paths, the files are the *.md that git
-reports as different from the old version, and the untracked ones that git does not ignore; a file
-that git was told not to look at (git update-index --assume-unchanged or --skip-worktree) is not
-among them. A file that is a symbolic link now is left out.
+finding is its line without the spaces and tabs at its two ends (the indentation, and blanks at the
+end of the line), plus the placeholder; line numbers are not compared. Findings are counted as a
+multiset, so a line that is there twice where it was there once has one added. Where a finding is
+does not count: one that was unclear and is in double quotes now, on a line that did not change, is
+not added. A line that was changed in any other way counts as added, and so does every finding of a
+file that is new under its path (a renamed file too, and a path that was a symbolic link or a
+directory in the old version). Without paths, the files are the *.md that git reports as different
+from the old version, and the untracked ones that git does not ignore; a file that git was told not
+to look at (git update-index --assume-unchanged or --skip-worktree) is not among them. A file that
+is a symbolic link now is left out.
 
 Run it anywhere in the working tree to check: paths are relative to the current directory. Run
 `git fetch` first if origin/main may be behind.
@@ -391,7 +395,7 @@ def findings_of(text):
             if where is None:
                 continue
             number, line = lines[bisect.bisect_right(starts, position) - 1]
-            findings.append((number, line.strip(), placeholder, where))
+            findings.append((number, line.strip(" \t"), placeholder, where))
     return findings, notes
 
 

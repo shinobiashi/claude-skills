@@ -691,6 +691,13 @@ expect "line numbers and indentation are not compared" none 1 2
 printf '# t\r\n\r\n```bash\r\ngh pr view <N> --json body\r\ncp '\''<backlog>'\'' <copy>\r\n```\r\n' >skills/a/SKILL.md
 run
 expect "line endings are not compared: the same lines with CRLF" none 1 2
+printf '# t\n\n```bash\ngh pr view <N> --json body  \ncp '\''<backlog>'\'' <copy>\t\n```\n' >skills/a/SKILL.md
+run
+expect "blanks at the end of a line are not compared" none 1 2
+# A full-width space is no blank for a shell: it is a part of the word.
+printf '# t\n\n```bash\n\343\200\200gh pr view <N> --json body\ncp '\''<backlog>'\'' <copy>\n```\n' >skills/a/SKILL.md
+run
+expect "a full-width space before a line is compared: the line was changed, its finding is added" added 1 1
 
 repo c3
 doc a.md <<'MD'
