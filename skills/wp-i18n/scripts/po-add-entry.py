@@ -53,7 +53,17 @@ PLACEHOLDER_RE = re.compile(
 
 # ---- the entry -------------------------------------------------------------
 
-def entry_lines(args, refs, msgstrs, flag):
+def po_string(keyword, text, wp_cli):
+    """`keyword "text"`, split after each line break as every tool writes it.
+    WP-CLI alone adds an empty piece after a break that ends the string."""
+    if "\n" not in text:
+        return [keyword + " " + quote(text)]
+    *lines, last = text.split("\n")
+    pieces = [line + "\n" for line in lines] + ([last] if last or wp_cli else [])
+    return [keyword + ' ""'] + [quote(piece) for piece in pieces]
+
+
+def entry_lines(args, refs, msgstrs, flag, wp_cli=False):
     out = []
     if args.comment:
         out += ["#. " + c for c in args.comment.split("\n")]
@@ -62,14 +72,14 @@ def entry_lines(args, refs, msgstrs, flag):
     if flag:
         out.append("#, php-format")
     if args.context is not None:
-        out.append("msgctxt " + quote(args.context))
-    out.append("msgid " + quote(args.msgid))
+        out += po_string("msgctxt", args.context, wp_cli)
+    out += po_string("msgid", args.msgid, wp_cli)
     if args.msgid_plural is not None:
-        out.append("msgid_plural " + quote(args.msgid_plural))
+        out += po_string("msgid_plural", args.msgid_plural, wp_cli)
         for i, s in enumerate(msgstrs):
-            out.append("msgstr[%d] %s" % (i, quote(s)))
+            out += po_string("msgstr[%d]" % i, s, wp_cli)
     else:
-        out.append("msgstr " + quote(msgstrs[0]))
+        out += po_string("msgstr", msgstrs[0], wp_cli)
     return out
 
 
@@ -175,7 +185,7 @@ def main(argv):
                 report.append("pot: %s already has this entry; left alone" % args.pot)
             else:
                 n = 2 if args.msgid_plural is not None else 1
-                lines = entry_lines(args, refs, [""] * n, flag)
+                lines = entry_lines(args, refs, [""] * n, flag, wp_cli=True)
                 if pot.is_width_wrapped():
                     lines = gettext_wrap(lines, tmp)
                 index, near, how = pot.position_for(refs, args.after)

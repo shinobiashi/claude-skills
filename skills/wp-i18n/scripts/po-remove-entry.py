@@ -37,7 +37,7 @@ sys.dont_write_bytecode = True  # no __pycache__ next to the skill
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from po_common import (  # noqa: E402
     CONTEXT_CALLS, GETTEXT_CALLS, PoFile, Refused, SetupError, check_syntax, find_refs,
-    git_toplevel, mo_drift, mo_key_of, php_literals, quote, read_mo, run, short,
+    first_line, git_toplevel, mo_drift, mo_key_of, php_literals, quote, read_mo, run, short,
 )
 
 # How many lines from a call's line its context argument is looked for in.
@@ -81,7 +81,8 @@ def without_entries(po, entries):
 def call_name(lines, line, msgid):
     """The gettext function of the call reported at `line` (1-based), or None."""
     text = lines[line - 1] if 0 < line <= len(lines) else ""
-    at = min([text.find(l) for l in php_literals(msgid) if l in text] or [len(text)])
+    heads = [first_line(l) for l in php_literals(msgid)]
+    at = min([text.find(h) for h in heads if h in text] or [len(text)])
     names = [m.group(1) for m in NAME_RE.finditer(text) if m.start() < at]
     return names[-1] if names else None
 

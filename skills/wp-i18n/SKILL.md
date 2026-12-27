@@ -1,6 +1,6 @@
 ---
 name: wp-i18n
-version: "1.2.0"
+version: "1.2.1"
 description: "Use when setting up internationalization (i18n/l10n) for WordPress plugins or themes: text domain configuration, POT file generation, block JSON translations (make-json), wp_set_script_translations, adding or removing a string in the bundled .pot/.po/.mo by hand, and submitting to translate.wordpress.org."
 compatibility: "Targets WordPress 6.6+. Requires WP-CLI 2.x. Node.js / @wordpress/scripts required for JS/block translation workflows."
 ---
@@ -110,7 +110,8 @@ python3 "$P" --msgid 'Payment failed. Please try again.' \
 
 - **References**: `git grep` finds the string as the first argument of a gettext call in the PHP files (untracked
   ones too), skipping `vendor/`, `node_modules/`, `test/` and `tests/` like `make-pot`. For `__(` alone on a line, the
-  reference is the call's line, as WP-CLI writes it.
+  reference is the call's line, as WP-CLI writes it. A string with line breaks is found as `"a\nb"` or with the breaks in
+  the source; pass real line breaks to `--msgid` and `--msgstr` (`$'a\nb'` in bash and zsh).
 - **Placement and style**: next to the entry with the nearest earlier reference in the same source file, in each file's
   own style — one `#:` line per reference and no wrapping for a WP-CLI `.pot`, gettext wrapping at 79 columns (`msgcat`,
   which matches Poedit and `msgmerge`) for a wrapped `.po`. `#, php-format` is added the way `make-pot` decides it
@@ -126,7 +127,7 @@ python3 "$P" --msgid 'Payment failed. Please try again.' \
 - PHP strings only. A string used by a script also needs its `{domain}-{locale}-{md5}.json` entry (step 4).
 - A translation in the bundled `.po` / `.mo` reaches only sites without a WordPress.org language pack (the pack wins);
   also add it on translate.wordpress.org (step 8).
-- Tests: `bash scripts/test-po-add-entry.sh "$PWD/scripts/po-add-entry.py"` (60 scenarios, no network; the path must be
+- Tests: `bash scripts/test-po-add-entry.sh "$PWD/scripts/po-add-entry.py"` (68 scenarios, no network; the path must be
   absolute).
 
 ### 3c) Remove the strings of deleted code
@@ -163,7 +164,7 @@ python3 "$P" --msgid 'Payment failed. Please try again.' --msgid 'Retry' \
   `.js` / `.ts` file, the script says to run `wp i18n make-json` or remove the key by hand.
 - Exit codes: `0` done (with `--dry-run`: would be done) / `1` refused or a check failed, nothing written / `2` usage or
   setup error.
-- Tests: `bash scripts/test-po-remove-entry.sh "$PWD/scripts/po-remove-entry.py"` (74 scenarios, no network; the path
+- Tests: `bash scripts/test-po-remove-entry.sh "$PWD/scripts/po-remove-entry.py"` (77 scenarios, no network; the path
   must be absolute). `scripts/po_common.py` holds the parser, the `.mo` reader and the gettext-call search both scripts
   use.
 

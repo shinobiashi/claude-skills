@@ -309,8 +309,46 @@ run --msgid 'Gamma %s' "${POT[@]}" "${PO[@]}" --msgstr 'ガンマ %s' --after 'O
 check "--after Omega: placed after it" $([ "$RC" -eq 0 ] && [ "$(line_of '"Gamma %s"' lang/dom.pot)" -gt "$(line_of '"Omega"' lang/dom.pot)" ]; echo $?)
 check "--comment comes first, as #." $([ "$(entry '"Gamma %s"' lang/dom.pot | head -1)" = '#. translators: %s: a name' ]; echo $?)
 
-# ---- 14. argument errors ----------------------------------------------------
-echo "14. argument errors"
+# ---- 14. a string with line breaks ---------------------------------------------
+echo "14. line breaks"
+fixtures
+cat > inc/class-c.php <<'EOF'
+<?php
+echo sprintf( __( "Order #%1\$s\n\nLast\tline.", 'dom' ), 1 );
+echo __( 'Real
+break', 'dom' );
+echo __(
+	"Below\nthe call", 'dom' );
+echo __( 'Real
+other', 'dom' );
+echo __( "Ends here\n", 'dom' );
+$label = "Loose\n\nend";
+EOF
+ORDER=$'Order #%1$s\n\nLast\tline.'
+run --msgid "$ORDER" "${POT[@]}" "${PO[@]}" --msgstr $'注文 #%1$s\n\n最後\tの行。'
+check "a break written as \\n: found, and no other line is named" $([ "$RC" -eq 0 ] && has 'references: inc/class-c.php:2' && ! has 'note:'; echo $?)
+# shellcheck disable=SC2016  # %1$s is the placeholder, not a variable
+check ".pot: split after each break, as WP-CLI writes it" $([ "$(entry '"Order #' lang/dom.pot)" = '#: inc/class-c.php:2
+#, php-format
+msgid ""
+"Order #%1$s\n"
+"\n"
+"Last\tline."
+msgstr ""' ]; echo $?)
+check ".mo returns it" $([ "$(mo_get "$ORDER")" = $'注文 #%1$s\n\n最後\tの行。' ]; echo $?)
+run --msgid $'Real\nbreak' "${POT[@]}" "${PO[@]}" --msgstr $'実際の\n改行'
+check "a break in the source: the literal's first line, not the other string's" $([ "$RC" -eq 0 ] && has 'references: inc/class-c.php:3' && ! has 'class-c.php:7' && ! has 'note:'; echo $?)
+run --msgid $'Below\nthe call' "${POT[@]}" "${PO[@]}" --msgstr $'呼び出しの\n下'
+check "a break, below its call: the call's line" $([ "$RC" -eq 0 ] && has 'references: inc/class-c.php:5'; echo $?)
+run --msgid $'Ends here\n' "${POT[@]}" "${PO[@]}" --msgstr $'ここで終わり\n'
+check ".pot: an empty piece after a break at the end, as WP-CLI writes it" $([ "$RC" -eq 0 ] && grep -qx '""' <<<"$(entry '"Ends here' lang/dom.pot)"; echo $?)
+run --msgid $'Loose\n\nend' "${POT[@]}" "${PO[@]}" --msgstr $'離れた\n\n文字列'
+check "a break, outside a gettext call: exit 2, only that line is named" $([ "$RC" -eq 2 ] && [ "$(grep -c '^note:' <<<"$OUT")" -eq 1 ] && has 'note: inc/class-c.php:10 '; echo $?)
+run --msgid $'Not\n\nthere' "${POT[@]}" "${PO[@]}" --msgstr $'どこにも\n\n無い'
+check "a break, not in the source: exit 2, no line is named" $([ "$RC" -eq 2 ] && has 'could not find' && ! has 'note:'; echo $?)
+
+# ---- 15. argument errors ----------------------------------------------------
+echo "15. argument errors"
 fixtures
 run --msgid 'Gamma %s' "${PO[@]}"
 check "--po without --msgstr: exit 2" $([ "$RC" -eq 2 ]; echo $?)

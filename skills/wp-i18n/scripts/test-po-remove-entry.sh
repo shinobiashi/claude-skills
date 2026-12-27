@@ -467,8 +467,43 @@ printf '<?php\nreturn array();\n' > lang/dom-ja.l10n.php
 run --msgid 'Gamma %s' "${PO[@]}"
 check "says WordPress loads the .l10n.php instead" $([ "$RC" -eq 0 ] && has 'loads lang/dom-ja.l10n.php instead of the .mo' && has 'wp i18n make-php lang'; echo $?)
 
-# ---- 13. argument errors ----------------------------------------------------------
-echo "13. argument errors"
+# ---- 13. a string with line breaks ---------------------------------------------
+echo "13. line breaks"
+fixtures
+cat > inc/class-c.php <<'EOF'
+<?php
+echo sprintf( __( "Order #%1\$s\n\nLast\tline.", 'dom' ), 1 );
+echo __( 'Real
+break', 'dom' );
+echo __(
+	"Below\nthe call", 'dom' );
+echo __( 'Real
+other', 'dom' );
+echo __( "Ends here\n", 'dom' );
+$label = "Loose\n\nend";
+EOF
+ORDER=$'Order #%1$s\n\nLast\tline.'
+for f in lang/dom.pot lang/dom-ja.po; do
+	T=''; [ "$f" = lang/dom.pot ] || T='訳'
+	{
+		# shellcheck disable=SC2016  # %1$s is the placeholder, not a variable
+		printf '\n#: inc/class-c.php:2\n#, php-format\nmsgid ""\n"Order #%%1$s\\n"\n"\\n"\n"Last\\tline."\nmsgstr "%s%s"\n' "$T" "${T:+ %1\$s}"
+		printf '\n#: inc/class-c.php:3\nmsgid ""\n"Real\\n"\n"break"\nmsgstr "%s"\n' "$T"
+		printf '\n#: inc/class-c.php:20\nmsgid ""\n"Gone\\n"\n"\\n"\n"now"\nmsgstr "%s"\n' "$T"
+	} >> "$f"
+done
+msgfmt -o lang/dom-ja.mo lang/dom-ja.po
+keep
+S="$(sums)"
+run --msgid "$ORDER" "${POT[@]}" "${PO[@]}"
+check "a break written as \\n, still used: refused, names the call" $([ "$RC" -eq 1 ] && has 'inc/class-c.php:2: __()' && [ "$(sums)" = "$S" ]; echo $?)
+run --msgid $'Real\nbreak' "${POT[@]}" "${PO[@]}"
+check "a break in the source, still used: refused, names the call" $([ "$RC" -eq 1 ] && has 'inc/class-c.php:3: __()' && ! has 'class-c.php:7' && [ "$(sums)" = "$S" ]; echo $?)
+run --msgid $'Gone\n\nnow' "${POT[@]}" "${PO[@]}"
+check "a break, not in the source: removed, no line is named" $([ "$RC" -eq 0 ] && ! has 'the string, but not as' && only_deleted dom.pot && only_deleted dom-ja.po; echo $?)
+
+# ---- 14. argument errors ----------------------------------------------------------
+echo "14. argument errors"
 fixtures
 run --msgid 'Gamma %s'
 check "neither --pot nor --po: exit 2" $([ "$RC" -eq 2 ]; echo $?)

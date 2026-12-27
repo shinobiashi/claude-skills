@@ -291,18 +291,29 @@ def mo_drift(before, after, added=(), removed=()):
 # ---- references ------------------------------------------------------------
 
 def php_literals(text):
+    """The ways PHP source spells the string. One with a line break is usually
+    "a\\nb" in double quotes; a break in the source itself is one too."""
     single = "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
     double = '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
-    return [single, double]
+    escaped = double.replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+    return [single, double] if escaped == double else [escaped, single, double]
+
+
+def first_line(literal):
+    return literal.split("\n", 1)[0]
 
 
 def find_refs(root, msgid):
     hits = []
     loose = []
     for literal in php_literals(msgid):
+        # git grep -F takes each line of a pattern as a pattern of its own, and
+        # an empty one matches every line: search the first line only, then
+        # compare the rest with the file.
+        head = first_line(literal)
         proc = subprocess.run(
             # --untracked: the string is often in a file not added yet.
-            ["git", "-C", root, "grep", "--untracked", "-n", "-F", "-e", literal, "--", "*.php"],
+            ["git", "-C", root, "grep", "--untracked", "-n", "-F", "-e", head, "--", "*.php"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
         )
         if proc.returncode not in (0, 1):
@@ -313,7 +324,9 @@ def find_refs(root, msgid):
             if any(part in EXCLUDED_DIRS for part in path.split("/")[:-1]):
                 continue
             line = int(num)
-            if re.search(CALL_RE + re.escape(literal), code):
+            if head != literal and not literal_starts_on(os.path.join(root, path), line, literal):
+                continue
+            if re.search(CALL_RE + re.escape(head) + ("$" if head != literal else ""), code):
                 hits.append((path, line))
                 continue
             # `__(` alone on an earlier line: WP-CLI reports the call's line.
@@ -325,13 +338,28 @@ def find_refs(root, msgid):
     return sorted(set(hits)), loose
 
 
-def call_line_above(path, line, literal):
+def source_lines(path):
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().split("\n")
+            return fh.read().split("\n")
     except OSError:
         return None
-    if not lines[line - 1].lstrip().startswith(literal):
+
+
+def literal_starts_on(path, line, literal):
+    """Whether a literal with line breaks in it starts on `line` (1-based)."""
+    lines = source_lines(path) or []
+    want = literal.split("\n")
+    have = lines[line - 1:line - 1 + len(want)]
+    return (len(have) == len(want) and have[0].endswith(want[0]) and
+            have[1:-1] == want[1:-1] and have[-1].startswith(want[-1]))
+
+
+def call_line_above(path, line, literal):
+    lines = source_lines(path)
+    if lines is None:
+        return None
+    if not lines[line - 1].lstrip().startswith(first_line(literal)):
         return None
     for back in range(line - 1, max(0, line - 4), -1):
         above = lines[back - 1]
