@@ -64,8 +64,8 @@ PY
 }
 fake php85 8.5.0
 fake php74 7.4.33
-# hangs: a version that never ends.
-printf 'import time\ndef code_only(source):\n    time.sleep(600)\n' >"$W/hangs.py"
+# hangs.py: a version that never ends. It says that it was called in the file hangs.py.called.
+printf 'import time\ndef code_only(source):\n    open(__file__ + ".called", "w").close()\n    time.sleep(600)\n' >"$W/hangs.py"
 printf 'raise SystemExit(0)\n' >"$W/exits.py"
 printf '#!/bin/sh\necho "Could not open input file"\nexit 1\n' >"$W/notphp"
 chmod +x "$W/notphp"
@@ -309,6 +309,9 @@ OK: b.php"
 	run files "$W/one" --new "$W/stops.py"
 	status "a version that stops on a source fails" 1
 	has "and the error is named" "code_only() stopped with RecursionError"
+	printf 'def code_only(source):\n    raise SystemExit(0)\n' >"$W/leaves.py"
+	run files "$W/one" --new "$W/leaves.py" --jobs 1
+	status "a version that exits on a source is not a pass" 1
 
 	"$PY" -I "$SCRIPT" combos --pieces 0 >&- 2>/dev/null
 	RC=$?
@@ -324,26 +327,35 @@ fi
 
 # A signal to the script alone: its processes must end too, even in a version that never ends.
 if [ -n "$PHP" ]; then
-	for name in TERM HUP INT; do
-		OUT="$("$PY" -I - "$PY" "$SCRIPT" "$W/hangs.py" "$W/one" "$name" 2>&1 <<'PY'
+	# fork is how Linux starts them before Python 3.14, and spawn is how macOS does.
+	for how in "TERM spawn" "HUP spawn" "INT spawn" "TERM fork" "INT fork"; do
+		name="${how% *}"
+		OUT="$("$PY" -I - "$PY" "$SCRIPT" "$W/hangs.py" "$W/one" "$name" "${how#* }" 2>&1 <<'PY'
 import os, signal, subprocess, sys, time
-python, script, hangs, folder, name = sys.argv[1:]
+python, script, hangs, folder, name, method = sys.argv[1:]
 number = getattr(signal, "SIG" + name)
 def usual():
     for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(each, signal.SIG_DFL)
 # A session of its own: what is left in it afterwards was left by the script.
-p = subprocess.Popen([python, "-I", script, "files", folder, "--new", hangs, "--jobs", "2"], start_new_session=True,
+start = """import multiprocessing, runpy, sys
+if __name__ == "__main__":
+    multiprocessing.set_start_method(sys.argv.pop(1))
+    sys.argv.pop(0)
+    runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+command = [python, "-I", script] if method == "spawn" else [python, "-I", "-c", start, method, script]
+p = subprocess.Popen(command + ["files", folder, "--new", hangs, "--jobs", "2"], start_new_session=True,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=usual)
 def members():
     rows = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="], stdout=subprocess.PIPE).stdout.split(b"\n")
     rows = [row.split() for row in rows if row.strip()]
     return [int(r[0]) for r in rows if int(r[1]) == p.pid and not r[2].startswith(b"Z")]
+called = hangs + ".called"
 end = time.time() + 20
-while len(members()) < 3 and time.time() < end:
+while not os.path.exists(called) and time.time() < end:
     time.sleep(0.1)
-started = len(members())
-time.sleep(0.5)
+started = os.path.exists(called)
 p.send_signal(number)
 try:
     code = p.wait(20)
@@ -353,12 +365,14 @@ end = time.time() + 5
 while members() and time.time() < end:
     time.sleep(0.1)
 left = members()
-print("started" if started >= 3 else "not started", "exit", code, "as it should" if code == 128 + number else "", "left", len(left))
+print("started" if started else "not started", "exit", code, "as it should" if code == 128 + number else "", "left", len(left))
 if left:
     os.killpg(p.pid, signal.SIGKILL)
+if started:
+    os.remove(called)
 PY
 )"
-		line "SIG$name to the script alone ends its processes too" "started exit $((128 + $(kill -l "$name"))) as it should left 0"
+		line "SIG$name to the script alone ends its processes too (${how#* })" "started exit $((128 + $(kill -l "$name"))) as it should left 0"
 	done
 fi
 

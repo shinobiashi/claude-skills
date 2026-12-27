@@ -18,7 +18,8 @@ Options:
   --show N     differences to print of each kind (default: 10)
 
 Only valid PHP is compared (token_get_all with TOKEN_PARSE, short_open_tag=1); files lists what is not. code_only() gets
-a source as generate.py reads it: CRLF and CR as LF, and U+FFFD for bytes that are not UTF-8. PHP gets its bytes.
+a source as generate.py reads it: CRLF and CR as LF, and U+FFFD for bytes that are not UTF-8. PHP gets the bytes, with
+the same newlines.
 
 Not in the pieces, since code_only() is known to misread them (PR #60): `<?` without a space or `php` after it, data
 after `__halt_compiler();`, and in the `{$...}` of a heredoc's own text, a line that starts with the heredoc's label.
@@ -295,7 +296,7 @@ def difference(code_only, text, mask):
     """Return None when code_only() reads the text as PHP does, else (line, what differs)."""
     try:
         got = code_only(text)
-    except Exception as error:  # A RecursionError on deep nesting, or a bug in the version under test.
+    except (Exception, SystemExit) as error:  # A RecursionError on deep nesting, or a bug in the version under test.
         return 1, f"code_only() stopped with {type(error).__name__}"
     if got == mask:
         return None
@@ -383,9 +384,10 @@ def compare(items, opts):
             for future in concurrent.futures.as_completed(waiting):
                 add(future.result())
         except BaseException:
-            # The rest is not wanted, and a version under test may never end.
+            # The rest is not wanted, and a version under test may never end. Not terminate(): a forked process has this
+            # one's handler for SIGTERM, or its SIG_IGN.
             for child in multiprocessing.active_children():
-                child.terminate()
+                child.kill()
             raise
     return counts, found, failed, invalid, parsed
 
