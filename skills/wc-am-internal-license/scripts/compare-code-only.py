@@ -8,7 +8,8 @@ Usage:
 combos builds PHP from pieces that are easy to misread (nested strings, comments, heredocs, non-ASCII labels, ...) in
 a `{$...}` or `${...}` of a string or heredoc: every sequence of up to N pieces (--pieces, 2 by default), or N random
 sequences of 3 or 4 pieces (--random; the same --seed gives the same ones). Each sequence is tried in 30 places.
-files compares every .php file under the directories (links to directories are not followed; each file once, whatever its names).
+files compares every .php file under the directories, each file once, whatever its names. A directory that you name may
+be a link; links to directories under it are not followed.
 
 Options:
   --new FILE   the generate.py to check (default: the one beside this script)
@@ -26,7 +27,7 @@ after `__halt_compiler();`, and in the `{$...}` of a heredoc's own text, a line 
 
 Exit status: 0 the new version agrees with PHP everywhere, 1 it differs somewhere (also when something else could not be
 compared: that is listed), 2 anything else: bad usage, no PHP, nothing to compare, or no difference found but a source
-could not be read or PHP failed on it. 129, 130 and 143: stopped by SIGHUP, SIGINT and SIGTERM.
+could not be read or PHP failed on it. 129, 130, 131 and 143: stopped by SIGHUP, SIGINT, SIGQUIT and SIGTERM.
 """
 
 import argparse
@@ -135,6 +136,14 @@ class InputError(Exception):
 
 class Stopped(BaseException):
     """A signal that ends the script. Not an Exception: a version under test must not swallow it."""
+
+
+class Signals:
+    """What stop() did, and how. While the pool runs it only notes the signal: raised inside concurrent.futures, Stopped
+    could leave one of its locks taken, and the end of the pool would wait for that lock without end."""
+
+    only_noted = False
+    number = 0
 
 
 # The sources ------------------------------------------------------------------------------------
@@ -356,6 +365,17 @@ def parts(items):
         yield part
 
 
+def some_done(waiting):
+    """Wait until one of the futures is done and return (those done, the others). Raise Stopped if a signal came."""
+    done = set()
+    while not done:
+        # Python goes on waiting after a signal that is only noted, so not for long at a time.
+        done, waiting = concurrent.futures.wait(waiting, 0.2, return_when=concurrent.futures.FIRST_COMPLETED)
+        if Signals.number:
+            raise Stopped(Signals.number)
+    return done, waiting
+
+
 def compare(items, opts):
     """Compare all the items and return the results of compare_part() for them together."""
     counts, found, failed, invalid, parsed = collections.Counter(), [], [], [], set()
@@ -376,14 +396,17 @@ def compare(items, opts):
         # Only a few parts wait at a time, so that the sources of all of them are never in memory together.
         waiting = set()
         try:
+            Signals.only_noted = True
             for part in parts(items):
                 waiting.add(pool.submit(compare_part, part, opts.new, opts.old, opts.php))
                 if len(waiting) >= opts.jobs * 2:
-                    done, waiting = concurrent.futures.wait(waiting, return_when=concurrent.futures.FIRST_COMPLETED)
+                    done, waiting = some_done(waiting)
                     for future in done:
                         add(future.result())
-            for future in concurrent.futures.as_completed(waiting):
-                add(future.result())
+            while waiting:
+                done, waiting = some_done(waiting)
+                for future in done:
+                    add(future.result())
         except BaseException:
             # The rest is not wanted, and a version under test may never end. Not terminate(): a forked process has this
             # one's handler for SIGTERM, or its SIG_IGN.
@@ -394,6 +417,9 @@ def compare(items, opts):
                 except OSError:
                     pass  # It ran no PHP, or had not come to os.setpgrp() yet.
             raise
+    Signals.only_noted = False
+    if Signals.number:
+        raise Stopped(Signals.number)
     return counts, found, failed, invalid, parsed
 
 
@@ -521,15 +547,21 @@ def main(argv):
     return status
 
 
+# SIGQUIT is Ctrl-\ in a terminal. It does not reach the processes: each leads a group of its own.
+STOPS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT)
+
+
 def stop(number, _):
-    for name in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    for name in STOPS:
         signal.signal(name, signal.SIG_IGN)
-    raise Stopped(number)
+    Signals.number = number
+    if not Signals.only_noted:
+        raise Stopped(number)
 
 
 def run():
     # Without a handler these end the script at once, and its processes stay. One that is ignored stays ignored (nohup).
-    for name in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    for name in STOPS:
         if signal.getsignal(name) != signal.SIG_IGN:
             signal.signal(name, stop)
     # Never 1 for a failure of this script: 1 says that a difference was found.

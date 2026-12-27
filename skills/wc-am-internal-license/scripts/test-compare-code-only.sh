@@ -209,6 +209,11 @@ else
 	run files "$F" "$F/sub" "$F/label.php"
 	line "each file is read once, by link or by two roots" "sources: 2, not valid PHP: 0, not compared: 0, compared: 2"
 	rm "$F/again.php"
+	ln -s "$F" "$W/named"
+	ln -s "$W/three" "$F/under"
+	run files "$W/named"
+	line "a link that is named is read, a link to a directory under it is not" "sources: 2, not valid PHP: 0, not compared: 0, compared: 2"
+	rm "$F/under"
 	if [ -e "$W/FILES" ]; then
 		run files "$F" "$W/FILES"
 		line "and in another spelling where case is ignored" "sources: 2, not valid PHP: 0, not compared: 0, compared: 2"
@@ -335,6 +340,7 @@ OK: b.php"
 fi
 
 # A signal to the script alone: the processes it started must end too, even when code_only() or PHP never ends.
+# SIGQUIT goes to the script's whole group, as Ctrl-\ in a terminal does.
 # Many files, so that more parts wait than there are processes.
 mkdir "$W/many"
 for ((i = 0; i < 1700; i++)); do printf '<?php\n$a = %s;\n' "$i" >"$W/many/$i.php"; done
@@ -351,6 +357,8 @@ PY
 } >"$W/php-hangs"
 chmod +x "$W/php-hangs"
 # stopped NAME HOW JOBS WHAT ARGS...: WHAT is the program that never ends; it writes WHAT.called when it is called.
+# HOW is how the processes are started: spawn, fork, or locked: spawn, and the signal comes while concurrent.futures has
+# taken the first of the locks that it takes to wait.
 stopped() {
 	local name="$1" how="$2" jobs="$3" what="$4"
 	shift 4
@@ -359,15 +367,30 @@ import os, signal, subprocess, sys, time
 name, method, what, python, script, *rest = sys.argv[1:]
 number = getattr(signal, "SIG" + name)
 def usual():
-    for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    for each in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):
         signal.signal(each, signal.SIG_DFL)
-start = """import multiprocessing, runpy, sys
+start = """import concurrent.futures._base, multiprocessing, os, runpy, signal, sys, time
+def take(locks, sent=[]):
+    for future in locks.futures:
+        future._condition.acquire()
+        if not sent:
+            sent.append(1)
+            while not os.path.exists(called):
+                time.sleep(0.05)
+            signal.raise_signal(number)
 if __name__ == "__main__":
-    multiprocessing.set_start_method(sys.argv.pop(1))
+    method, called, number = sys.argv.pop(1), sys.argv.pop(1), int(sys.argv.pop(1))
+    if method == "locked":
+        method = "spawn"
+        concurrent.futures._base._AcquireFutures.__enter__ = take
+    multiprocessing.set_start_method(method)
     sys.argv.pop(0)
     runpy.run_path(sys.argv[0], run_name="__main__")
 """
-command = [python, "-I", script] if method == "spawn" else [python, "-I", "-c", start, method, script]
+called = what + ".called"
+command = [python, "-I", script]
+if method != "spawn":
+    command = [python, "-I", "-c", start, method, called, str(int(number)), script]
 # A session of its own: what is left in it afterwards was left by the script.
 p = subprocess.Popen(command + rest, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      preexec_fn=usual)
@@ -380,12 +403,14 @@ def members():
     rows = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "stat="], stdout=subprocess.PIPE).stdout.split(b"\n")
     rows = [row.split() for row in rows if row.strip()]
     return [int(r[0]) for r in rows if not r[1].startswith(b"Z") and session(int(r[0])) == p.pid]
-called = what + ".called"
 end = time.time() + 20
 while not os.path.exists(called) and time.time() < end:
     time.sleep(0.05)
 started = os.path.exists(called)
-p.send_signal(number)
+if name == "QUIT":
+    os.killpg(p.pid, number)
+elif method != "locked":
+    p.send_signal(number)
 try:
     code = p.wait(10)
 except subprocess.TimeoutExpired:
@@ -407,6 +432,9 @@ PY
 stopped TERM spawn 2 "$W/php-hangs" --php "$W/php-hangs"
 stopped HUP spawn 2 "$W/php-hangs" --php "$W/php-hangs"
 stopped INT fork 2 "$W/php-hangs" --php "$W/php-hangs"
+stopped QUIT spawn 2 "$W/php-hangs" --php "$W/php-hangs"
+stopped QUIT fork 2 "$W/php-hangs" --php "$W/php-hangs"
+stopped TERM locked 2 "$W/php-hangs" --php "$W/php-hangs"
 stopped TERM spawn 1 "$W/php-hangs" --php "$W/php-hangs"
 if [ -n "$PHP" ]; then
 	stopped TERM spawn 2 "$W/hangs.py" --new "$W/hangs.py"
