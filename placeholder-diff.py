@@ -13,32 +13,48 @@ x`pwn`y, the command in the name ran). The rule is in
 .claude/skills/skill-cycle/references/writing-scripts.md: every <...> of a command goes inside single
 quotes.
 
-What is read: the fenced code blocks of a Markdown file whose language is bash, sh, shell or zsh.
+What is read: the fenced code blocks of a Markdown file whose language is bash, sh, shell or zsh,
+also in a block quote or a list item (a fence on the line that begins the item too: 1. ```bash).
 Blocks of another language or of none, and inline code spans, are not read.
 
 What counts as a placeholder: "<", then text without "<", ">" or a line break, then ">". The text
-does not begin with a space, a tab or one of ( & " ' $ ` = and does not end with a space or a tab:
+does not begin with white space or one of ( & " ' $ ` = and does not end with white space:
 that keeps "< in > out", "<(...)", "<&3", "<<<" and '<"$f" 2>' out. What the text means is not
 judged: an HTML tag or a mail address in double quotes counts, and so does "<in>out" written without
 spaces. A placeholder is taken whole, so a quote inside it (<this skill's directory>) opens nothing.
 
 Where a placeholder is: each block is read from its first line as shell text. A placeholder inside
-'...' is fine, and so is one in a here-document whose delimiter is quoted (<<'EOF') or in a comment.
+'...' is fine, and so is one in a here-document whose delimiter is quoted (<<'EOF') or in a comment
+(a # where a word begins; not the # of a\\ #b, $(cmd)#b or "a"#b, which goes on a word).
 The others are reported with where they are: outside quotes, in double quotes (also inside ${...}
-there), in $'...', or in a here-document that expands. $(...) and backquotes start a command of
-their own: '...' inside "$(...)" is single-quoted. When a quote, a $( or a here-document that opens
-in a block does not close there, every placeholder of that block that looked fine is reported as
-"unclear". Not understood: case patterns inside $(...), and << as a shift outside $((...)).
+there), in $'...', in a here-document that expands, or in backquotes. $(...) starts a command of
+its own: '...' inside "$(...)" is single-quoted. Backquotes do not: bash looks for the closing
+backquote before it reads the quotes and the comments between the two, so a backquote in a value
+ends the substitution wherever its placeholder stands. Every placeholder between backquotes is
+reported, and nothing there is read as shell text (write $(...)). When a quote, a $(, a backquote
+or a here-document that opens in a block does not close there, every placeholder of that block that
+looked fine is reported as "unclear" (one in a comment is still not read).
+Not understood: case patterns inside $(...); << as a shift outside $((...)); a here-document inside
+$((...)) that is a subshell, not arithmetic; in a here-document that expands, a delimiter line that
+a backslash joins to the line before it; $'...' inside ${...} outside double quotes; and a < inside
+'...' that a > later on the line completes ('.n<3' f 2>/dev/null): the two are taken for a
+placeholder, and the ' between them closes nothing.
+Not judged: a text that a second shell reads. A placeholder in bash -c '...', ssh host '...',
+eval '...' or a here-document with a quoted delimiter is single-quoted for the shell that reads the
+block and is not reported, though the second shell reads the $ and the ; of its value. Nor a value
+of several lines: one of its lines that is the delimiter ends a here-document, quoted or not.
 
 What is compared: the old version of a file is the one in the merge-base of origin/main (or of
 --base) and HEAD; the new one is the file in the working tree (uncommitted changes included). A
 finding is its line without the indentation, plus the placeholder; line numbers are not compared.
 Findings are counted as a multiset, so a line that is there twice where it was there once has one
-added. A line that was changed in any way counts as added, and so does every finding of a file that
-is new under its path (a renamed file too, and a path that was a symbolic link or a directory in
-the old version). Without paths, the files are the *.md that git reports as different from the old
-version, and the untracked ones that git does not ignore. A file that is a symbolic link now is left
-out.
+added. Where a finding is does not count: one that was unclear and is in double quotes now, on a
+line that did not change, is not added. A line that was changed in any way counts as added, and so
+does every finding of a file that is new under its path (a renamed file too, and a path that was a
+symbolic link or a directory in the old version). Without paths, the files are the *.md that git
+reports as different from the old version, and the untracked ones that git does not ignore; a file
+that git was told not to look at (git update-index --assume-unchanged or --skip-worktree) is not
+among them. A file that is a symbolic link now is left out.
 
 Run it anywhere in the working tree to check: paths are relative to the current directory. Run
 `git fetch` first if origin/main may be behind.
@@ -47,7 +63,9 @@ Exit status:
   0  no finding was added (--list: always, when the files could be read)
   1  findings were added: each is listed with its line number now
   2  usage error, git failed, a file could not be read, or anything else failed (never 1 for a
-     failure)
+     failure), also when stderr is closed or nobody reads it. One failure ends in 120, the
+     status Python gives when it cannot write what is left for stdout: a write to stdout that
+     fails for another reason than a reader that went away (seen with a file size limit).
 """
 
 import argparse
@@ -60,13 +78,13 @@ from collections import Counter
 
 SELF = "placeholder-diff.py"
 SHELLS = ("bash", "sh", "shell", "zsh")
-# The container of a fence (indentation and block quote markers), the fence, the first word of the
-# info string, and the rest of it.
-FENCE = re.compile(r"^([ \t]*(?:>[ \t]?)*[ \t]*)(`{3,}|~{3,})[ \t]*([^\s`]*)(.*)$")
+# The container of a fence (indentation and block quote markers), the markers of the list items
+# that begin on its line, the fence, the first word of the info string, and the rest of it.
+FENCE = re.compile(r"^([ \t]*(?:>[ \t]?)*[ \t]*)((?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*)(`{3,}|~{3,})[ \t]*([^\s`]*)(.*)$")
 PLACEHOLDER = re.compile(r"""<(?![\s(&"'$`=<>])[^<>\n]*[^\s<>]>""")
 # Contexts in which the text is a command: quotes, comments and here-documents start there.
-CODE = ("top", "cmd", "bt")
-OPENER = {"sq": "'", "dq": '"', "ansi": "$'", "cmd": "$(", "bt": "`", "param": "${"}
+CODE = ("top", "cmd")
+OPENER = {"sq": "'", "dq": '"', "ansi": "$'", "cmd": "$(", "param": "${"}
 UNCLEAR = "unclear"
 
 
@@ -86,16 +104,19 @@ def blocks_of(text):
         if inside is None:
             if not m:
                 continue
-            fence, word, rest = m.group(2), m.group(3), m.group(4)
+            fence, word, rest = m.group(3), m.group(4), m.group(5)
             if fence[0] == "`" and "`" in rest:
                 continue  # an inline code span, not a fence
+            # A fence on the line that begins a list item (1. ```bash): the lines of its block are
+            # indented by the width of the marker.
             lines = []
             if word.lower() in SHELLS:
                 blocks.append(lines)
-            inside = (fence[0], len(fence), m.group(1), lines)
+            inside = (fence[0], len(fence), m.group(1) + " " * len(m.group(2)), lines)
             continue
         char, length, container, lines = inside
-        if m and m.group(2)[0] == char and len(m.group(2)) >= length and not (m.group(3) + m.group(4)).strip():
+        # A list marker before a fence begins a line of the block: it closes nothing.
+        if m and not m.group(2) and m.group(3)[0] == char and len(m.group(3)) >= length and not (m.group(4) + m.group(5)).strip():
             inside = None
             continue
         lines.append((number, strip_container(line, container)))
@@ -187,7 +208,7 @@ def read_heredoc_bodies(text, i, pending, atoms, unclosed):
             line = text[begin:end]
             i = end
             body = line.lstrip("\t") if strip_tabs else line
-            if body.rstrip(" \t") == delimiter:
+            if body == delimiter:
                 closed = True
                 break
             for m in PLACEHOLDER.finditer(line):
@@ -206,12 +227,17 @@ def scan(text):
     atoms = []
     pending = []
     unclosed = []
+    # In a command: whether a word is going on at this position. A # starts a comment only where
+    # none is: not after an escaped character, a closing quote, a } or the ) of $( ). The $ of
+    # $'...' and of ${...} and a backquote go on a word like any other character.
+    word = False
     n = len(text)
     i = 0
     while i < n:
         c = text[i]
         kind = stack[-1][0]
         if c == "<":
+            word = True
             m = PLACEHOLDER.match(text, i)
             if m:
                 atoms.append((i, m.group(0), where_of(stack)))
@@ -228,6 +254,7 @@ def scan(text):
         if kind == "sq":
             if c == "'":
                 stack.pop()
+                word = True
             i += 1
             continue
         if kind == "ansi":
@@ -240,11 +267,15 @@ def scan(text):
             continue
         if c == "\\":
             # The character after a backslash opens nothing; a placeholder there is still read.
+            # A backslash before a line break joins the two lines: a word, or a gap, goes on.
+            if not text.startswith("\n", i + 1):
+                word = True
             i += 1 if text.startswith("<", i + 1) else 2
             continue
         if kind == "dq":
             if c == '"':
                 stack.pop()
+                word = True
                 i += 1
                 continue
         elif kind == "param":
@@ -269,7 +300,7 @@ def scan(text):
                 stack.append(["dq", i, 0, False])
                 i += 1
                 continue
-            if c == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            if c == "#" and not word:
                 end = text.find("\n", i)
                 i = n if end < 0 else end
                 continue
@@ -277,6 +308,7 @@ def scan(text):
                 i = read_heredoc_bodies(text, i, pending, atoms, unclosed)
                 if i < n:
                     i += 1
+                word = False
                 continue
             if kind == "cmd" and c == "(":
                 stack[-1][2] += 1
@@ -286,11 +318,21 @@ def scan(text):
                 stack[-1][2] -= 1
                 if stack[-1][2] == 0:
                     stack.pop()
+                    word = True
+                else:
+                    word = False
                 i += 1
                 continue
+            # A ( leaves it as it is: after a word it belongs to it (@(a|b)), elsewhere it opens a
+            # group of commands.
+            if c in " \t\n;&|)":
+                word = False
+            elif c != "(":
+                word = True
         if c == "$":
             if text.startswith("$(", i):
                 stack.append(["cmd", i, 1, text.startswith("$((", i)])
+                word = False
                 i += 2
                 continue
             if text.startswith("${", i):
@@ -302,10 +344,18 @@ def scan(text):
                 i += 2
                 continue
         if c == "`":
-            if kind == "bt":
-                stack.pop()
-            else:
-                stack.append(["bt", i, 0, False])
+            # bash looks for the closing backquote before it reads the quotes and the comments
+            # between the two, so a backquote in a value ends the substitution wherever its
+            # placeholder stands: none in there is fine, and nothing in there is read as shell text.
+            end = i + 1
+            while end < n and text[end] != "`":
+                end += 2 if text[end] == "\\" else 1
+            if end >= n:
+                unclosed.append((i, "`"))
+            for m in PLACEHOLDER.finditer(text, i + 1, min(end, n)):
+                atoms.append((m.start(), m.group(0), "in backquotes"))
+            i = end + 1
+            continue
         i += 1
     for frame in stack[1:]:
         unclosed.append((frame[1], OPENER[frame[0]]))
@@ -353,13 +403,27 @@ def read_file(path):
         raise Failure("cannot read %s: %s" % (path, error.strerror or error))
 
 
+def is_there(path):
+    """Whether something is at PATH. A directory on the way that cannot be searched ends the run:
+    the file may be there, and is not taken for one that was deleted."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as error:
+        raise Failure("cannot read %s: %s" % (path, error.strerror or error))
+    return True
+
+
 def git(top, *args, **options):
     """The stdout of git run in TOP, as bytes, and its exit status. A failure of git ends the run,
-    unless ok names its exit statuses that are answers. The repository is the one of TOP, whatever
-    GIT_DIR says."""
+    unless ok names its exit statuses that are answers. The repository, its index and its
+    working tree are those of TOP, whatever GIT_DIR, GIT_INDEX_FILE and GIT_WORK_TREE say, and "*.md"
+    is a pattern that reaches into directories, whatever the GIT_*_PATHSPECS variables say."""
     ok = options.get("ok", (0,))
     env = dict(os.environ)
-    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_LITERAL_PATHSPECS",
+                 "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
         env.pop(name, None)
     try:
         done = subprocess.run(["git", "-C", top] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
@@ -367,7 +431,8 @@ def git(top, *args, **options):
         raise Failure("cannot run git: %s" % (error.strerror or error))
     if done.returncode not in ok:
         message = done.stderr.decode("utf-8", errors="replace").strip().split("\n")[0]
-        raise Failure("git %s failed (exit %d): %s" % (args[0], done.returncode, message))
+        command = next((arg for arg in args if not arg.startswith("-")), args[0])
+        raise Failure("git %s failed (exit %d): %s" % (command, done.returncode, message))
     return done.stdout, done.returncode
 
 
@@ -416,7 +481,12 @@ def say(line=""):
 
 
 def complain(line):
-    sys.stderr.buffer.write(("%s: %s\n" % (SELF, line)).encode("utf-8", errors="backslashreplace"))
+    """A line on stderr, written at once. When stderr is closed, or a pipe that nobody reads, the
+    line is lost and the exit status alone tells."""
+    try:
+        os.write(sys.stderr.fileno(), ("%s: %s\n" % (SELF, line)).encode("utf-8", errors="backslashreplace"))
+    except (AttributeError, OSError):
+        pass
 
 
 def list_mode(paths):
@@ -461,7 +531,7 @@ def compare_mode(base, paths):
             relative = os.path.relpath(real, real_top)
             if relative == os.pardir or relative.startswith(os.pardir + os.sep):
                 raise Failure("%s is outside the working tree %s" % (path, top))
-            if not os.path.lexists(os.path.join(top, relative)):
+            if not is_there(os.path.join(top, relative)):
                 raise Failure("no such file: %s" % path)
             if os.path.isdir(os.path.join(top, relative)) and not os.path.islink(os.path.join(top, relative)):
                 raise Failure("%s is a directory: name its files, or give no path to take every changed *.md" % path)
@@ -483,7 +553,7 @@ def compare_mode(base, paths):
         if os.path.islink(full):
             say("%s: a symbolic link, left out" % path)
             continue
-        if not os.path.exists(full):
+        if not is_there(full):
             continue  # deleted: nothing is there now
         before = old_text(top, old, path)
         files += 1
@@ -528,8 +598,17 @@ def compare_mode(base, paths):
     return 0
 
 
+class Parser(argparse.ArgumentParser):
+    """A usage error is a failure like the others: one line through complain(), exit 2. argparse
+    writes its own to sys.stderr, and what stays unwritten there (nobody reads stderr) turns the
+    exit status into 120 when the interpreter ends."""
+
+    def error(self, message):
+        raise Failure("%s (see --help)" % message)
+
+
 def main(argv):
-    parser = argparse.ArgumentParser(prog=SELF, add_help=False, allow_abbrev=False)
+    parser = Parser(prog=SELF, add_help=False, allow_abbrev=False)
     parser.add_argument("-h", "--help", action="store_true")
     parser.add_argument("--base", default="origin/main")
     parser.add_argument("--list", action="store_true", dest="listing")

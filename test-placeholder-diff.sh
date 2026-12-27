@@ -97,13 +97,13 @@ expect "\$'...' ends at its own quote" found 5 '<t>' 'outside quotes'
 expect "\$' and backslashes: 4 findings" total 4
 
 shell_block <<'MD'
-echo 'it'\''s <a>' <b>
 echo \'<c>\' "\"<d>\"" \<e>
+echo 'it'\''s <a>' <b>
 MD
-expect "after '\\'' the text is single-quoted again, and what follows the last ' is not" found 4 '<b>' 'outside quotes'
-expect "a backslash before a quote: the quote opens nothing" found 5 '<c>' 'outside quotes'
-expect "\\\" inside double quotes does not close them" found 5 '<d>' 'in double quotes'
-expect "a placeholder after a backslash is still read" found 5 '<e>' 'outside quotes'
+expect "a backslash before a quote: the quote opens nothing" found 4 '<c>' 'outside quotes'
+expect "\\\" inside double quotes does not close them" found 4 '<d>' 'in double quotes'
+expect "a placeholder after a backslash is still read" found 4 '<e>' 'outside quotes'
+expect "after '\\'' the text is single-quoted again, and what follows the last ' is not" found 5 '<b>' 'outside quotes'
 expect "escaped quotes: 4 findings, <a> is fine" total 4
 
 shell_block <<'MD'
@@ -117,13 +117,38 @@ echo "$(cmd (sub x) '<j>')" "<k>"
 MD
 expect "double quotes inside \$( ) inside double quotes" found 5 '<b>' 'in double quotes'
 expect "no quotes inside \$( ) inside double quotes" found 5 '<c>' 'outside quotes'
-expect "no quotes inside backquotes" found 6 '<e>' 'outside quotes'
-expect "\$( ) at the top ends at its own )" found 7 '<g>' 'outside quotes'
-expect "\$(( )) ends" found 8 '<h>' 'outside quotes'
+expect "between backquotes, inside '...': reported (bash ends the substitution at a backquote in the value)" found 6 '<d>' 'in backquotes'
+expect "between backquotes, outside quotes there: reported as in backquotes" found 6 '<e>' 'in backquotes'
+expect "inside \$( ), after a group in it: outside quotes" found 7 '<g>' 'outside quotes'
+expect "what follows \$(( )) is outside quotes" found 8 '<h>' 'outside quotes'
 expect "<< inside \$(( )) starts no here-document" found 9 '<i>' 'outside quotes'
 expect "\$( ) ends at its own ), not at an inner one: '...' after the inner ) is single-quoted" lacks '<j>'
 expect "and the double quotes close after it" found 10 '<k>' 'in double quotes'
-expect "'...' inside \"\$( )\" and inside backquotes is fine (7 findings, <a> <d> <f> <j> are not)" total 7
+expect "'...' inside \"\$( )\" is fine (8 findings, <a> <f> <j> are not)" total 8
+
+shell_block <<'MD'
+x=`echo a # note <q>` ; echo '<r>' <s>
+y=`cmd \` '<t>' \` done` <u>
+z=`cat <<'EOF'
+literal <v>
+EOF
+` <w>
+MD
+expect "a # between backquotes starts no comment that hides its placeholder" found 4 '<q>' 'in backquotes'
+expect "and none that runs past the closing backquote" found 4 '<s>' 'outside quotes'
+expect "an escaped backquote does not end the substitution" found 5 '<t>' 'in backquotes'
+expect "what follows the closing backquote is outside quotes" found 5 '<u>' 'outside quotes'
+expect "a here-document with a quoted delimiter between backquotes: reported" found 7 '<v>' 'in backquotes'
+expect "backquotes over several lines end at the closing one" found 9 '<w>' 'outside quotes'
+expect "backquotes: 6 findings, <r> after them is fine" total 6
+
+shell_block <<'MD'
+cmd '<a>'
+echo `never closed '<b>'
+MD
+expect "a backquote that does not close is noted" noted 5 '`'
+expect "what follows it is in backquotes" found 5 '<b>' 'in backquotes'
+expect "a backquote left open: what looked fine in the block is unclear" found 4 '<a>' 'unclear'
 
 shell_block <<'MD'
 echo ${V:-<a>} "${V:-<b>}" "${V:-'<c>'}" ${V:-'<d>'} "${M:?}":'<e>'
@@ -136,6 +161,12 @@ expect "\${ } inside \$( ) inside double quotes is not in those double quotes" f
 expect "'...' inside an unquoted \${ } (also inside \"\$( )\") and after \"\${M:?}\": fine (4 findings)" total 4
 
 shell_block <<'MD'
+echo ${V:-"}"} '<a>' <b>
+MD
+expect "a } inside double quotes inside \${ } does not end it" found 4 '<b>' 'outside quotes'
+expect "\"}\" inside \${ }: 1 finding, <a> is fine" total 1
+
+shell_block <<'MD'
 cmd '<a>'   # it's <b> and "<c>
 cmd <d>   # '<e>'
 echo a#<f> $# ${#v} <g>
@@ -144,6 +175,67 @@ expect "a quote in a comment opens nothing: the next line is read as a command" 
 expect "# inside a word starts no comment" found 6 '<f>' 'outside quotes'
 expect "\$# and \${#v} start no comment" found 6 '<g>' 'outside quotes'
 expect "placeholders in comments are not reported (3 findings)" total 3
+
+shell_block <<'MD'
+# <v> is on the first line of the block: it's a comment
+echo a\ #b <a> \ #c <a2>
+echo $(echo x)#b <b> $((1+2))#c <c> `echo t `#b <n>
+echo "q"#b <d> ${V:-y}#b <e> 'r'#b <l> $'s'#b <m>
+(# it's a comment <f>
+echo sub) <g>
+x=$(# it's a comment <h>
+echo inner) <i>
+echo arg \
+# <j> is on a joined line: it's a comment
+echo a\
+#b <k>
+(echo sub)# <o> it's a comment
+y=$( (echo a)# it's a comment <q>
+echo b) <r>
+ls @(#a|b) <p>
+open <url>#<anchor>
+cat <<EOF
+body
+EOF
+# it's a comment after a here-document <s>
+cmd <t>
+z=`# it's a comment <w>
+echo inner` <x>
+MD
+expect "a comment on the first line of a block" lacks '<v>'
+expect "# after an escaped space goes on the word" found 5 '<a>' 'outside quotes'
+expect "an escaped space begins a word: the # after it goes on it" found 5 '<a2>' 'outside quotes'
+expect "# after \$( ) goes on the word" found 6 '<b>' 'outside quotes'
+expect "# after \$(( )) goes on the word" found 6 '<c>' 'outside quotes'
+expect "# after backquotes goes on the word" found 6 '<n>' 'outside quotes'
+expect "# after a closing double quote goes on the word" found 7 '<d>' 'outside quotes'
+expect "# after the } of \${ } goes on the word" found 7 '<e>' 'outside quotes'
+expect "# after a closing single quote goes on the word" found 7 '<l>' 'outside quotes'
+expect "# after \$'...' goes on the word" found 7 '<m>' 'outside quotes'
+expect "# right after a ( that opens a group starts a comment" found 9 '<g>' 'outside quotes'
+expect "# right after \$( starts a comment" found 11 '<i>' 'outside quotes'
+expect "# after a joined line break starts a comment when a gap came before the backslash" lacks '<j>'
+expect "and none when a word did" found 15 '<k>' 'outside quotes'
+expect "# after the ) of a group starts a comment" lacks '<o>'
+expect "# after the ) of a group inside \$( ) starts a comment" found 18 '<r>' 'outside quotes'
+expect "# after a ( that goes on a word starts none" found 19 '<p>' 'outside quotes'
+expect "# after a placeholder goes on the word" found 20 '<anchor>' 'outside quotes'
+expect "# on the line after a here-document starts a comment" found 25 '<t>' 'outside quotes'
+expect "a comment between backquotes: its placeholder is in backquotes" found 26 '<w>' 'in backquotes'
+expect "and its quote opens nothing: what follows the closing backquote is outside quotes" found 27 '<x>' 'outside quotes'
+expect "comments and words: 19 findings, and no quote of a comment opened anything" total 19
+
+{
+	printf '%s\n' "echo a;# <c1> it's a comment" "echo a&# <c2> it's a comment" "echo a|# <c3> it's a comment" 'cat <c4>'
+	printf '%s\n' "echo a${TAB}# <c5> it's a comment" 'cmd <c6>'
+} >"$W/lines"
+shell_block <"$W/lines"
+expect "# after ; starts a comment" lacks '<c1>'
+expect "# after & starts a comment" lacks '<c2>'
+expect "# after | starts a comment" lacks '<c3>'
+expect "the line after it is read as a command" found 7 '<c4>' 'outside quotes'
+expect "# after a tab starts a comment" lacks '<c5>'
+expect "; & | and a tab: 2 findings, and no quote of a comment opened anything" total 2
 
 shell_block <<'MD'
 python3 <this skill's base directory>/x.py '<a>' <b>
@@ -175,6 +267,32 @@ expect "the command goes on after it" found 23 '<h>' 'outside quotes'
 expect "two here-documents on a line: the first" found 25 '<i>' 'in a here-document'
 expect "the command after the last here-document" found 29 '<k>' 'outside quotes'
 expect "quoted delimiters ('EOF', \\EOF, \"E O F\", 'B') are fine (7 findings)" total 7
+
+printf '%s\n' 'cat <<EOF' 'EOF ' "echo '<q>'" 'EOF' 'cmd <r>' >"$W/lines"
+shell_block <"$W/lines"
+expect "a delimiter followed by a blank does not end a here-document" found 6 '<q>' 'in a here-document'
+expect "the line that is the delimiter alone ends it" found 8 '<r>' 'outside quotes'
+expect "a delimiter line with a blank: 2 findings" total 2
+
+# heredoc_end LINE N: a block whose here-document is opened by LINE. What follows its body is read
+# as a command only when the delimiter ended where LINE says.
+heredoc_end() { printf '%s\n' '```bash' "$1" "body <h$2>" 'EOF' "cmd '<fine$2>' <after$2>" '```'; }
+{
+	heredoc_end 'cat <<EOF;' 1
+	heredoc_end 'cat <<EOF&' 2
+	heredoc_end 'cat <<EOF|cat' 3
+	heredoc_end 'cat <<EOF>out' 4
+	heredoc_end 'cat <<EOF<in' 5
+	heredoc_end '(cat <<EOF)' 6
+} >"$W/t.md"
+run --list t.md
+expect "a here-document delimiter ends before ;" lacks '<fine1>'
+expect "a here-document delimiter ends before &" lacks '<fine2>'
+expect "a here-document delimiter ends before |" lacks '<fine3>'
+expect "a here-document delimiter ends before >" lacks '<fine4>'
+expect "a here-document delimiter ends before <" lacks '<fine5>'
+expect "a here-document delimiter ends before )" lacks '<fine6>'
+expect "each of the 6 blocks: the body and what follows it (12 findings)" total 12
 
 shell_block <<'MD'
 echo "see <<EOF in a string" <a>
@@ -334,20 +452,57 @@ cmd <eof>
 MD
 run --list t.md
 names() { out_has ": $1 outside quotes"; }
+# listed PLACEHOLDER: named, wherever it is. A line of ``` inside a block is three backquotes for a
+# shell, so what follows it in the block is in backquotes.
+listed() { out_has ": $1 in backquotes"; }
 expect "bash" names '<bash>'
 expect "sh" names '<sh>'
 expect "Shell (any case)" names '<shell>'
 expect "zsh with more in the info string" names '<zsh>'
 expect "a ~~~ fence" names '<tilde>'
-expect "a \`\`\` line does not close a ~~~ block" names '<tilde2>'
-expect "a fence followed by a word does not close a block" names '<word2>'
+expect "a \`\`\` line does not close a ~~~ block" listed '<tilde2>'
+expect "a fence followed by a word does not close a block" listed '<word2>'
 expect "a code span that begins a line opens no block" lacks '<text>'
 expect "a block in a list item: its here-document ends at the indented delimiter" names '<list>'
 expect "a block in a block quote: its here-document ends at the quoted delimiter" names '<quote>'
 expect "a longer fence" names '<long>'
-expect "a shorter fence inside it does not close it" names '<still>'
+expect "a shorter fence inside it does not close it" listed '<still>'
 expect "a block that the file ends in" names '<eof>'
 expect "no language, console, php, a block shown inside a markdown block, inline code: not read (13 findings)" total 13
+
+cat >"$W/t.md" <<'MD'
+1. ```bash
+   gh pr view <marker> --json body
+   cat <<'EOF'
+   literal <marker-doc>
+   EOF
+   ```
+2. then
+
+```bash
+cmd <after>
+```
+- ```sh
+  cmd <dash>
+  ```
+> - ```sh
+>   cmd <quoted-item>
+>   ```
+
+```bash
+cmd <last>
+- ```
+cmd <inside>
+```
+MD
+run --list t.md
+expect "a fence on the line that begins a list item" names '<marker>'
+expect "its lines lose the indentation of the marker: the here-document ends" lacks '<marker-doc>'
+expect "the block after it is a block of its own" names '<after>'
+expect "a fence after a - marker" names '<dash>'
+expect "a fence after a marker in a block quote" names '<quoted-item>'
+expect "a list marker before a fence does not close a block" listed '<inside>'
+expect "fences on the lines of list markers: 6 findings" total 6
 
 echo "what a placeholder is"
 
@@ -360,7 +515,7 @@ expect "spaces and other scripts inside" found 4 '<ID の列の全体>' 'outside
 expect "punctuation inside" found 4 '<x.y/z-1>' 'outside quotes'
 expect "a space at either end, nothing inside, or = ( & \" ' \$ \` first: not a placeholder (3 findings)" total 3
 
-printf '# t\r\n\r\n```bash\r\ncmd <a>\r\ncmd '\''<b>'\''\r\ncat <<'\''EOF'\''\r\nliteral <d>\r\nEOF\r\ncmd <e>\r\n```\r\ncmd <c>\r\n' >"$W/t.md"
+printf '# t\r\n\r\n```bash\r\ncmd <a>\r\ncmd '\''<b>'\''\r\ncat <<'\''EOF'\'' >out\r\nliteral <d>\r\nEOF\r\ncmd <e>\r\n```\r\ncmd <c>\r\n' >"$W/t.md"
 run --list t.md
 expect "CRLF: the placeholder" found 4 '<a>' 'outside quotes'
 expect "CRLF: a here-document ends at its delimiter" found 9 '<e>' 'outside quotes'
@@ -396,6 +551,17 @@ RC=$?
 OUT=""
 ERR="$(cat "$W/err")"
 expect "stdout is closed: exit 2, not 1" refused 'AttributeError'
+OUT=""
+ERR=""
+"$PYTHON" -B "$SCRIPT" --list one.md gone.md >"$W/out" 2>&-
+RC=$?
+expect "stderr is closed and a file is not there: exit 2, not 1" status 2
+"$PYTHON" -B "$SCRIPT" --nope >"$W/out" 2>&-
+RC=$?
+expect "stderr is closed and an option is unknown: exit 2, not 1" status 2
+"$PYTHON" -B "$SCRIPT" --list one.md gone.md >&- 2>&-
+RC=$?
+expect "stdout and stderr are closed: exit 2, not 1" status 2
 mkdir -p "$W/plain"
 cp "$W/one.md" "$W/plain/one.md"
 cd "$W/plain" || exit 2
@@ -467,6 +633,13 @@ git show '<ref>':'<path>'
 MD
 run
 expect "written inside single quotes: exit 0" none 1 2
+doc skills/a/SKILL.md <<'MD'
+gh pr view <N> --json body
+cp '<backlog>' '<copy>'
+git show '<ref>':'<path>'
+MD
+run
+expect "one of the two findings was fixed: 1 was there before and still is" none 1 1
 
 echo "what is compared"
 
@@ -574,6 +747,10 @@ expect "a quote left open: what looked fine in the block is added as unclear" ad
 expect "the placeholder that was fine before" out_line '  4: <a> unclear'
 expect "the one inside the open quote" out_line '  5: <c> unclear'
 expect "the quote is named" out_line "  note: line 5: ' opens here and does not close in its block"
+printf '%s\n' '# t' '' '```bash' "cmd '<a>' <b>" 'cmd <d>' '```' '```bash' "echo 'left open" '```' >a.md
+run
+no_note() { added 1 1 && ! out_has 'note:'; }
+expect "a block left open elsewhere in the file, with nothing unclear added: no note" no_note
 
 echo "which files are compared"
 
@@ -629,6 +806,22 @@ expect "a path that was a directory in the old version: its findings count as ad
 expect "a path that was a symbolic link in the old version: its findings count as added" out_line 'was-link.md: 1 added'
 expect "4 added in 4 files: not the ignored file, not the .txt files (tracked or not), not the deleted file, not the unchanged file" added 4 4
 expect "4 findings listed" rows 4
+# listed_before A B: the line A of the report comes before the line B.
+listed_before() {
+	local first second
+	first="$(LC_ALL=C grep -nxF -m1 -- "$1" <<<"$OUT" | LC_ALL=C cut -d: -f1)"
+	second="$(LC_ALL=C grep -nxF -m1 -- "$2" <<<"$OUT" | LC_ALL=C cut -d: -f1)"
+	[ -n "$first" ] && [ -n "$second" ] && [ "$first" -lt "$second" ]
+}
+expect "the files are listed in the order of their paths" listed_before 'docs/メモ 1.md: 1 added' 'was-dir.md: 1 added'
+GIT_LITERAL_PATHSPECS=1 run
+expect "with GIT_LITERAL_PATHSPECS=1 in the environment: the same files" added 4 4
+GIT_NOGLOB_PATHSPECS=1 run
+expect "with GIT_NOGLOB_PATHSPECS=1: the same files" added 4 4
+GIT_ICASE_PATHSPECS=1 run
+expect "with GIT_ICASE_PATHSPECS=1: the same files" added 4 4
+GIT_GLOB_PATHSPECS=1 run
+expect "with GIT_GLOB_PATHSPECS=1: the same files, also the one in a directory" added 4 4
 run ignored.md
 expect "an ignored file that is named is compared" added 1 1
 run keep.md
@@ -725,9 +918,20 @@ run .
 expect "a directory: exit 2" refused '. is a directory: name its files'
 run "$W/c11/skills"
 expect "a directory that was there in the old version: exit 2, not left out" refused "$W/c11/skills is a directory"
-GIT_DIR="$W/c1/.git" GIT_WORK_TREE="$W/c1" run SKILL.md
+GIT_DIR="$W/c1/.git" run SKILL.md
 expect "GIT_DIR of another repository: the repository is still the one of the current directory" added 1 1
 expect "and the old version is this repository's" out_line "placeholder-diff.py: old version: $(git -C "$W/c11" rev-parse --short origin/main) (the merge-base of origin/main and HEAD)"
+GIT_WORK_TREE="$W/c1" run SKILL.md
+expect "GIT_WORK_TREE of another repository: the files are still those of this working tree" added 1 1
+GIT_DIR="$W/c1/.git" GIT_WORK_TREE="$W/c1" run
+expect "both, without a path: this repository and its files" added 1 1
+: >"$W/not-an-index"
+GIT_INDEX_FILE="$W/not-an-index" run
+expect "GIT_INDEX_FILE that names no index: the index is still this repository's" added 1 1
+ln -s "$W/c11/skills" "$W/c11/dirlink.md"
+run "$W/c11/dirlink.md"
+expect "a symbolic link to a directory, named: left out as a link, not refused as a directory" out_line 'dirlink.md: a symbolic link, left out'
+rm "$W/c11/dirlink.md"
 if [ -e skill.md ]; then
 	run skill.md
 	expect "a name in another case (found by this file system, not by git): exit 2" refused 'no file is spelled like this: skill.md'
@@ -742,6 +946,15 @@ else
 	echo "  skip - a file that cannot be read: this user reads it anyway"
 fi
 chmod 644 skills/a/SKILL.md
+if chmod 000 skills/a && ! [ -x skills/a ]; then
+	run
+	expect "a directory that cannot be searched: exit 2, the changed file in it is not taken for a deleted one" refused 'cannot read'
+	run skills/a/SKILL.md
+	expect "the same file, named: exit 2 for the same reason, not 'no such file'" refused 'cannot read'
+else
+	echo "  skip - a directory that cannot be searched: this user searches it anyway"
+fi
+chmod 755 skills/a
 
 echo "exit status"
 
@@ -772,24 +985,37 @@ run big.md
 expect "the same comparison, read to its end: exit 1" added 6000 1
 # A pipe that nobody reads any more: the report fits in the buffer, so the failure comes when it
 # is flushed at the end.
+# gone_reader WHICH ARGS...: the script with its stdout (WHICH is stdout) or its stderr on such a
+# pipe.
 gone_reader() {
+	local which="$1"
+	shift
 	rm -f "$W/fifo"
 	mkfifo "$W/fifo" || return 1
 	# The same FIFO is opened to read and to write on purpose: fd 3 lets fd 4 open without waiting
 	# for a reader, and is then closed, so that fd 4 has none.
 	# shellcheck disable=SC2094
 	exec 3<>"$W/fifo" 4>"$W/fifo" 3<&-
-	"$PYTHON" -B "$SCRIPT" "$@" >&4 2>"$W/err"
+	: >"$W/err"
+	if [ "$which" = stdout ]; then
+		"$PYTHON" -B "$SCRIPT" "$@" >&4 2>"$W/err"
+	else
+		"$PYTHON" -B "$SCRIPT" "$@" >"$W/out" 2>&4
+	fi
 	RC=$?
 	exec 4>&-
 	OUT=""
 	ERR="$(cat "$W/err")"
 }
-gone_reader skills/a/SKILL.md
+gone_reader stdout skills/a/SKILL.md
 expect "the reader is gone before a short report with added findings is written: exit 2, not 1" status 2
 expect "a short report: nothing on stderr" [ -z "$ERR" ]
 run skills/a/SKILL.md
 expect "the same short comparison, read: exit 1" added 1 1
+gone_reader stderr --base nope
+expect "nobody reads stderr: the message is lost, the exit status is 2 all the same" status 2
+gone_reader stderr --nope
+expect "a usage error with nobody reading stderr: exit 2, not 120" status 2
 
 repo c13
 doc a.md <<'MD'
@@ -803,10 +1029,29 @@ cmd <b>
 MD
 run a.md
 expect "before the old version is damaged: 1 added" added 1 1
-blob="$(git rev-parse origin/main:a.md)"
-rm -f ".git/objects/$(printf '%s' "$blob" | cut -c1-2)/$(printf '%s' "$blob" | cut -c3-)"
+# loose SHA: the file of a loose object.
+loose() { printf '.git/objects/%s/%s' "$(LC_ALL=C cut -c1-2 <<<"$1")" "$(LC_ALL=C cut -c3- <<<"$1")"; }
+rm -f "$(loose "$(git rev-parse origin/main:a.md)")"
 run a.md
 expect "git cannot read the old version: exit 2, and the findings are not taken for new" refused 'git cat-file failed (exit '
+rm -f "$(loose "$(git rev-parse 'origin/main^{tree}')")"
+run a.md
+expect "git cannot read the old tree: the command that failed is named, not its option" refused 'git ls-tree failed (exit '
+
+repo c14
+doc skills/a/SKILL.md <<'MD'
+cmd <a>
+MD
+doc ':x.md' <<'MD'
+cmd <c>
+MD
+commit base
+base
+ln -s skills/a alias
+run alias/SKILL.md
+expect "a file named through a symbolic link to its directory: the file it is, with its old version" none 1 1
+run ':x.md'
+expect "a file whose name begins with a colon, named: its old version is found" none 1 1
 cd "$W/c11" || exit 2
 
 echo "the lines of PR #113"

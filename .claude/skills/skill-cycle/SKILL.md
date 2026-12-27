@@ -102,7 +102,7 @@ cd '<worktree の絶対パス>' && bash shellcheck-diff.sh '<変えたスキル>
 cd '<worktree の絶対パス>' && python3 placeholder-diff.py                                                           # *.md を変えたとき。コミットの前に
 ```
 
-- `*.md` のコマンドを足した・直したときは、`placeholder-diff.py` が exit 0 で終わることを確かめる。exit 1 は、単一引用符の外の `<…>` が
+- `*.md` のコマンドを足した・直したときは、`placeholder-diff.py` が exit 0 で終わることを確かめる。exit 1 は、単一引用符の外か、バッククォートの中の `<…>` が
   旧版より増えたという意味で、行を挙げる（見るものと見ないものは `references/quality-checks.md`）
 - 足したテストは旧版にも当て、足した守りには変異を当てる（どちらも `references/quality-checks.md`）
 - review-loop とゲートの修正の後は、変異の一覧を最終の HEAD で流し直す
