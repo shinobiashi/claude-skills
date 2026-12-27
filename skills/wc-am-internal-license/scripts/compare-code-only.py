@@ -24,9 +24,9 @@ the same newlines.
 Not in the pieces, since code_only() is known to misread them (PR #60): `<?` without a space or `php` after it, data
 after `__halt_compiler();`, and in the `{$...}` of a heredoc's own text, a line that starts with the heredoc's label.
 
-Exit status: 0 the new version agrees with PHP everywhere, 1 it differs somewhere, 2 anything else: bad usage, no PHP,
-nothing to compare, or no difference found but a source could not be read or PHP failed on it. 129, 130 and 143: stopped
-by SIGHUP, SIGINT and SIGTERM.
+Exit status: 0 the new version agrees with PHP everywhere, 1 it differs somewhere (also when something else could not be
+compared: that is listed), 2 anything else: bad usage, no PHP, nothing to compare, or no difference found but a source
+could not be read or PHP failed on it. 129, 130 and 143: stopped by SIGHUP, SIGINT and SIGTERM.
 """
 
 import argparse

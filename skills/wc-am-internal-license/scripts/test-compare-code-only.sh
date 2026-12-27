@@ -156,8 +156,13 @@ else
 	FIRST="$OUT"
 	has "the random run finds the misreading" "differs: "
 	if grep -q '^  [a-z_]*\(+[a-z_]*\)\{0,1\} after ' <<<"$OUT"; then bad "a random sequence has 3 or 4 pieces"; else ok "a random sequence has 3 or 4 pieces"; fi
-	run combos --random 60 --seed 3 --jobs 1 --show 100000 --new "$W/ascii.py"
-	if [ "$OUT" = "$FIRST" ]; then ok "the same seed gives the same report with 1 and 2 processes"; else bad "the same seed gives the same report with 1 and 2 processes"; fi
+	# Several times: an order that Python's hashes decide is the same in 2 runs out of 7 or so.
+	SAME=0
+	for _ in 1 2 3 4 5 6; do
+		run combos --random 60 --seed 3 --jobs 1 --show 100000 --new "$W/ascii.py"
+		[ "$OUT" = "$FIRST" ] && SAME=$((SAME + 1))
+	done
+	if [ "$SAME" = 6 ]; then ok "the same seed gives the same report with 1 and 2 processes"; else bad "the same seed gives the same report with 1 and 2 processes"; fi
 	run combos --random 60 --seed 4 --jobs 1 --show 100000 --new "$W/ascii.py"
 	if [ "$OUT" != "$FIRST" ]; then ok "another seed gives other sequences"; else bad "another seed gives other sequences"; fi
 
@@ -269,6 +274,10 @@ OK: b.php"
 	run files "$U/link"
 	status "a broken link is not a pass" 2
 	line "it is named, not what it leads to" "  $U/link/broken.php: cannot be read"
+	cp "$F/label.php" "$U/link/label.php"
+	run files "$U/link" --new "$W/ascii.py"
+	status "a difference is 1 also when something else cannot be read" 1
+	line "which is still named" "  $U/link/broken.php: cannot be read"
 	mkfifo "$U/fifo/pipe.php"
 	# A writer, so that a version that opens the FIFO does not wait for one without end.
 	: >"$U/fifo/pipe.php" &
