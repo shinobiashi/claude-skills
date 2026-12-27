@@ -88,8 +88,10 @@ find "$(git rev-parse --path-format=absolute --git-common-dir)/dev-cycle" -name 
 
 その間（Step 2 の実装、review-loop とゲートの修正）は、コミットの前に、変えたスキルの名前を渡して 1 回流す。
 コミットの後には流し直さない（PR #113 は 77 行の文面の変更で、状態ファイルに残る全スイートの実行が 6 回あった）。
-リポジトリ直下のファイル（`install.sh`・`test-all.sh`・`shellcheck-diff.sh`・`placeholder-diff.py` と、直下の `test-*.sh`）を変えたときは、
-その間も名前を渡さずに流す（名前を渡すと、直下の `test-*.sh` は流れない）。テストの無いスキル（`test-all.sh` は
+`install.sh`・`test-all.sh` とそのテスト（`test-install*.sh`・`test-test-all.sh`）を変えたときは、その間も名前を渡さずに流す
+（名前を渡すと、直下の `test-*.sh` は流れない）。`shellcheck-diff.sh`・`placeholder-diff.py` とそのテストだけを変えたときは、
+その間はそのテスト（`test-shellcheck-diff.sh`・`test-placeholder-diff.sh`）だけを、`bash` と `/bin/bash` で流す（`placeholder-diff.py` は
+`PYTHON=/usr/bin/python3` でも。ほかのスイートはこの 2 つを使わない。PR #115 では全スイートを 8 回流した）。テストの無いスキル（`test-all.sh` は
 その名前を exit 2 で断る）と `.claude/skills/` だけを変えたときは、その間に流すスイートは無い。
 
 出力は作業ツリーの外のファイルに書く。全スイートは `run_in_background` で流す。スキルの名前は、1 つずつ単一引用符で囲んで、
