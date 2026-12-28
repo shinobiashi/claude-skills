@@ -412,6 +412,16 @@ git add inc/gone.php
 rm inc/gone.php
 run --msgid 'Two' --context second "${POT[@]}" "${PO[@]}" --msgstr '二' --dry-run
 check "a tracked file that was deleted: skipped" $([ "$RC" -eq 0 ] && has 'references: inc/class-d.php:22'; echo $?)
+cat > inc/class-g.php <<'EOF'
+<?php
+// old: __( 'Old and new', 'dom' )
+echo "see __( 'Only quoted', 'dom' )";
+echo __( 'Old and new', 'dom' );
+EOF
+run --msgid 'Old and new' "${POT[@]}" --dry-run
+check "a call in a comment is no reference, the one in code is" $([ "$RC" -eq 0 ] && grep -qx 'references: inc/class-g.php:4' <<<"$OUT" && has 'note: inc/class-g.php:2 '; echo $?)
+run --msgid 'Only quoted' "${POT[@]}" --dry-run
+check "a call in a string only: exit 2, noted" $([ "$RC" -eq 2 ] && has 'note: inc/class-g.php:3 '; echo $?)
 HASHES="$(printf '#%.0s' {1..60})"
 {
 	printf '<?php\necho __( // %s\n\tlabel(), "dom" );\n' "$HASHES"

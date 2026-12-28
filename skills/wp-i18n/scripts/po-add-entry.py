@@ -164,7 +164,8 @@ def main(argv):
                 raise SetupError("not in a git repository; pass --ref or --source-root")
         refs, loose = find_refs(root, args.msgid)
         for where in loose:
-            print("note: %s has the string, but not as the first argument of a gettext call; not used" % where)
+            print("note: %s has the string, but not as the first argument of a gettext call "
+                  "(a call in a comment or a string is not one); not used" % where)
         if not refs:
             raise SetupError("could not find %s in a gettext call in the PHP files under %s; pass --ref PATH:LINE"
                              % (quote(args.msgid), root))

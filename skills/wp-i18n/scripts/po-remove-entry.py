@@ -8,7 +8,7 @@ the translation files (`msgmerge` against an old .pot rewraps the whole .po).
 This script removes only the entries named:
 
   * refuses while the string is still used: a gettext call in the PHP files
-    (skipping vendor/, node_modules/, test/ and tests/ like `wp i18n
+    (not one in a comment or a string; skipping vendor/, node_modules/, test/ and tests/ like `wp i18n
     make-pot`), or a referenced file that still has the text when the reference
     is not a PHP line (a built script, block.json, the plugin header);
   * deletes each entry's lines and one blank line next to it, nothing else;
@@ -35,7 +35,7 @@ import tempfile
 sys.dont_write_bytecode = True  # no __pycache__ next to the skill
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from po_common import (  # noqa: E402
-    CONTEXT_CALLS, PoFile, Refused, SetupError, check_syntax, find_calls, git_toplevel,
+    CONTEXT_ARGS, PoFile, Refused, SetupError, check_syntax, find_calls, git_toplevel,
     mo_drift, mo_key_of, quote, read_mo, run, short,
 )
 
@@ -106,9 +106,9 @@ def uses_of(root, msgid, ctx, refs):
     calls, loose = find_calls(root, msgid)
     for path, line, name, strings in calls:
         where = "%s:%d" % (path, line)
-        if ctx is None and name in CONTEXT_CALLS:
+        if ctx is None and name in CONTEXT_ARGS:
             notes.append("%s calls %s() with a context: another entry, not this one" % (where, name))
-        elif ctx is not None and name not in CONTEXT_CALLS:
+        elif ctx is not None and name not in CONTEXT_ARGS:
             notes.append("%s calls %s() without a context: another entry, not this one" % (where, name))
         elif ctx is not None and ctx not in strings:
             notes.append("%s calls %s() without the context %s: taken as another context"
@@ -116,7 +116,8 @@ def uses_of(root, msgid, ctx, refs):
         else:
             uses.append("%s: %s()" % (where, name))
     for where in loose:
-        notes.append("%s has the string, but not as the first argument of a gettext call" % where)
+        notes.append("%s has the string, but not as the first argument of a gettext call "
+                     "(a call in a comment or a string is not one)" % where)
     # A reference that is not a PHP line (a built script, block.json, the
     # plugin header) is not found by the PHP search: look in that file.
     for path in sorted({p for p, line in refs if line is None or not p.endswith(".php")}):

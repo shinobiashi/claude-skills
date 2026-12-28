@@ -16,8 +16,8 @@ GETTEXT_CALLS = (
     "esc_html__", "esc_html_e", "esc_html_x",
     "esc_attr__", "esc_attr_e", "esc_attr_x",
 )
-# The calls whose entry has a msgctxt.
-CONTEXT_CALLS = ("_x", "_ex", "_nx", "_nx_noop", "esc_html_x", "esc_attr_x")
+# The calls whose entry has a msgctxt, and which argument it is (the string is number 0).
+CONTEXT_ARGS = {"_x": 1, "_ex": 1, "esc_html_x": 1, "esc_attr_x": 1, "_nx": 3, "_nx_noop": 2}
 PHP_STRING = r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
 # Each comment can be read in one way only: with `.*?` or without the line's end, a row of
 # #### in a comment takes the search twice as long per character.
@@ -28,13 +28,23 @@ PHP_STRINGS = PHP_STRING + "(?:" + PHP_GAP + r"\." + PHP_GAP + PHP_STRING + ")*"
 # A call and its first argument. What follows the parenthesis is only looked at, not
 # consumed: text like "__('" or "__(//" in a string must not hide the call after it.
 CALL_RE = re.compile(r"\b(" + "|".join(GETTEXT_CALLS) + r")\s*\((?=" + PHP_GAP + "(" + PHP_STRINGS + "))", re.S)
-# What has to be told apart to find the end of a call.
-CALL_TOKEN_RE = re.compile(PHP_STRINGS + "|" + PHP_COMMENT + "|[()]", re.S)
+# What has to be told apart to find the arguments and the end of a call.
+CALL_TOKEN_RE = re.compile(PHP_STRINGS + "|" + PHP_COMMENT + r"|[()\[\]{},]|<<<", re.S)
+# After a comma: a named argument (PHP 8), not the `::` of a class constant.
+NAMED_ARG_RE = re.compile(PHP_GAP + r"[A-Za-z_]\w*" + PHP_GAP + r":(?!:)", re.S)
 PHP_PIECE_RE = re.compile(PHP_STRING + "|" + PHP_COMMENT, re.S)
 
 PHP_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "v": "\v", "e": "\x1b", "f": "\f", "\\": "\\", "$": "$", '"': '"'}
 # Any other backslash stays in the string.
 PHP_ESCAPE_RE = re.compile(r'\\([ntrvef\\$"]|[0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u\{[0-9A-Fa-f]+\})')
+
+# An open tag in inline HTML. `<?echo` is one where short_open_tag is on, `<?xml` is not meant as one.
+OPEN_TAG_RE = re.compile(r"<\?(?!xml)(?:php\b|=)?", re.I)
+# Where a comment, a string, a heredoc or the close tag may start in code. `#[` is an attribute.
+CODE_TOKEN_RE = re.compile(r"\?>|//|/\*|#(?!\[)|['\"`]|<<<")
+LINE_COMMENT_END_RE = re.compile(r"\n|\?>")
+NAME_START = r"A-Za-z_\x80-\U0010ffff"
+HEREDOC_RE = re.compile(r"<<<[ \t]*(['\"]?)([" + NAME_START + r"][0-9" + NAME_START + r"]*)\1\r?\n")
 
 EXCLUDED_DIRS = ("vendor", "node_modules", "test", "tests")
 
@@ -334,6 +344,112 @@ def php_escape(match):
     return chr(byte) if byte < 0x80 else chr(0xDC00 + byte)  # one byte of a UTF-8 character
 
 
+# Text that looks like a call in a comment, in a string or outside <?php is not one. This reads PHP
+# as code_only() of the wc-am-internal-license skill does, but says "code" where it cannot tell:
+# hiding a call from po-remove-entry.py removes a translation in use.
+
+class Unclosed(Exception):
+    """A string, comment or heredoc without an end: not PHP, or read wrongly."""
+
+
+def code_map(source):
+    """One byte per character: 1 for code, 0 for comments, strings, heredocs and inline HTML. The
+    `{$...}` in a string counts as code. All 1 when something is left open at the end."""
+    source = source.replace("\r", "\n")
+    out = bytearray(len(source))
+    i = 0
+    try:
+        while i < len(source):
+            tag = OPEN_TAG_RE.search(source, i)
+            if not tag:
+                break
+            i = tag.end()
+            while i < len(source):
+                m = CODE_TOKEN_RE.search(source, i)
+                start = m.start() if m else len(source)
+                out[i:start] = b"\1" * (start - i)
+                i = start
+                if not m:
+                    break
+                if m.group() == "?>":
+                    i += 2
+                    break
+                inner = []
+                end = skipped(source, i, inner)
+                if end is None:     # `<<<` that starts no heredoc
+                    end = i + 3
+                for a, b in inner:
+                    out[a:b] = b"\1" * (b - a)
+                i = end
+    except Unclosed:
+        return bytearray(b"\1" * len(source))
+    return out
+
+
+def skipped(source, i, inner):
+    """The index after the comment, string or heredoc that starts at i, or None when none does. The
+    (start, end) of each `{$...}` in it is added to inner."""
+    if source.startswith("/*", i):
+        end = source.find("*/", i + 2)
+        if end < 0:
+            raise Unclosed()
+        return end + 2
+    if source.startswith("//", i) or (source[i] == "#" and not source.startswith("#[", i)):
+        m = LINE_COMMENT_END_RE.search(source, i)
+        return m.start() if m else len(source)
+    if source[i] in "'\"`":
+        end = text_end(source, i + 1, source[i], None, inner)
+        return end + 1
+    m = HEREDOC_RE.match(source, i)
+    if m is None:
+        return None
+    # The label that ends it may be indented (PHP 7.3).
+    close = re.compile(r"^[ \t]*" + m.group(2) + r"(?![0-9" + NAME_START + r"])", re.M).search(source, m.end())
+    if close is None:
+        raise Unclosed()
+    if m.group(1) != "'":
+        text_end(source, m.end(), None, close.start(), inner)
+    return close.end()
+
+
+def text_end(source, i, quote, stop, inner):
+    """The index of the quote that ends a string read from i, or stop (the end of a heredoc's text)."""
+    while i != stop:
+        if i >= len(source) or (stop is not None and i > stop):
+            if stop is None:
+                raise Unclosed()
+            return stop
+        if quote is not None and source[i] == quote:
+            return i
+        if source[i] == "\\":
+            i += 2
+        elif quote != "'" and source.startswith(("{$", "${"), i):
+            end = interpolation_end(source, i + 2)
+            inner.append((i, end if stop is None else min(end, stop)))
+            i = end
+        else:
+            i += 1
+    return stop
+
+
+def interpolation_end(source, i):
+    """The index after the `}` that closes a `{$` or `${`; what is between them is code."""
+    depth = 1
+    while i < len(source):
+        end = skipped(source, i, []) if CODE_TOKEN_RE.match(source, i) and not source.startswith("?>", i) else None
+        if end is not None:
+            i = end
+            continue
+        if source[i] == "{":
+            depth += 1
+        elif source[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    raise Unclosed()
+
+
 def php_literals(text):
     """The common ways PHP source spells a string, to look for it outside the
     gettext calls. The calls themselves are compared by php_value()."""
@@ -361,15 +477,21 @@ def php_sources(root):
 
 
 def find_calls(root, msgid):
-    """(calls, loose). A call is (path, line, function, the strings among its
-    other arguments); its line is that of the function's name, as WP-CLI
-    reports it. loose: where else the string is, as "path:line"."""
+    """(calls, loose). A call is (path, line, function, the strings that can be
+    its context); its line is that of the function's name, as WP-CLI reports
+    it. loose: where else the string is, as "path:line", calls in a comment or
+    a string among them."""
     calls = []
     loose = []
     for path, text in php_sources(root):
         found = [m for m in CALL_RE.finditer(text) if php_value(m.group(2)) == msgid]
+        if found:
+            code = code_map(text)
+            loose.extend((path, line_at(text, m.start(2))) for m in found if not code[m.start()])
+            found = [m for m in found if code[m.start()]]
         for m in found:
-            calls.append((path, line_at(text, m.start()), m.group(1), call_strings(text, m.end(2))))
+            calls.append((path, line_at(text, m.start()), m.group(1),
+                          context_strings(text, m.end(2), CONTEXT_ARGS.get(m.group(1)))))
         in_calls = {m.start(2) for m in found}
         for literal in php_literals(msgid):
             at = text.find(literal)
@@ -380,19 +502,38 @@ def find_calls(root, msgid):
     return calls, ["%s:%d" % where for where in sorted(set(loose))]
 
 
-def call_strings(text, at):
-    """The strings from `at`, inside a call, to the parenthesis that closes it."""
+def context_strings(text, at, number):
+    """The strings in argument `number` of a call, read from `at` in its argument 0. With a named
+    argument the order says nothing: the strings of every argument after the first."""
+    if number is None:
+        return []
     depth = 1
-    out = []
-    for m in CALL_TOKEN_RE.finditer(text, at):
+    arg = 0
+    named = False
+    strings = []
+    while True:
+        m = CALL_TOKEN_RE.search(text, at)
+        if m is None:
+            break
+        at = m.end()
         token = m.group()
-        if token[0] in "'\"":
-            out.append(php_value(token))
-        elif token in "()":
-            depth += 1 if token == "(" else -1
+        if token == "<<<":
+            try:
+                at = skipped(text, m.start(), []) or at
+            except Unclosed:
+                break
+        elif token[0] in "'\"":
+            strings.append((arg, php_value(token)))
+        elif token in "([{":
+            depth += 1
+        elif token in ")]}":
+            depth -= 1
             if depth == 0:
                 break
-    return out
+        elif token == "," and depth == 1:
+            arg += 1
+            named = named or NAMED_ARG_RE.match(text, m.end()) is not None
+    return [value for arg, value in strings if arg == number or (named and arg > 0)]
 
 
 def line_at(text, at):

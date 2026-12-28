@@ -582,8 +582,68 @@ unused "the context of the next call is not this call's" 'One' second 'without t
 used "a break in a CRLF file" $'Real\r\nline' '' 'inc/class-e.php:2: __()'
 used "a file name that is not ASCII" $'In a\nnamed file' '' 'inc/メール.php:2: __()'
 
-# ---- 15. argument errors ----------------------------------------------------------
-echo "15. argument errors"
+# ---- 15. what is not a use ----------------------------------------------------------
+# Each text that is not a use stands next to calls that are: hiding one of those removes a translation in use.
+echo "15. contexts by position, calls in comments and strings"
+cat > inc/class-g.php <<'EOF'
+<?php
+echo _nx( 'Row', 'Rows', max( 1, 2 ), 'table', 'dom' );
+$x = _nx_noop( 'Cell', 'Cells', 'grid', 'dom' );
+echo _x( 'Named', domain: 'dom', context: 'by name' );
+echo _nx( 'Counted', 'Counts', <<<X
+1, it's
+X, 'after a heredoc', 'dom' );
+echo _nx( 'Listed', 'Lists', [ 1, 2 ][ $n ], 'after a list', 'dom' );
+EOF
+cat > inc/class-h.php <<'EOF'
+<p>It's __( 'In HTML', 'dom' ) here</p>
+<?= __( 'After HTML', 'dom' ) ?>
+<?php
+echo "documentation: __( 'Quoted', 'dom' )";
+// old: __( 'Commented', 'dom' )
+/** @example __( 'Documented', 'dom' ) */
+$a = <<<'X'
+it's __( 'In a nowdoc', 'dom' )
+X;
+echo __( 'After a nowdoc', 'dom' );
+// it's closed ?><b>it's</b><?php echo __( 'After a close tag', 'dom' );
+#[A( 'x' )] function f() { return __( 'After an attribute', 'dom' ); }
+echo "{$a["it's"]}" . __( 'After an array key', 'dom' );
+echo "{$a[ __( 'In braces', 'dom' ) ]}";
+/* __( 'Both ways', 'dom' ) */ echo __( 'Both ways', 'dom' );
+echo <<<X
+it's {$a[ __( 'In heredoc braces', 'dom' ) ]}
+X . __( 'After a heredoc', 'dom' );
+EOF
+printf "<?php\n\$x = 'it's wrong';\necho __( \"Half written\", 'dom' );\n" > inc/class-i.php
+unused "_x(): the text domain is not the context" 'One' dom 'without the context "dom"'
+unused "_nx(): nor is the plural" 'Row' Rows 'without the context "Rows"'
+unused "_nx(): nor is the text domain" 'Row' dom 'without the context "dom"'
+unused "_nx_noop(): nor is the plural" 'Cell' Cells 'without the context "Cells"'
+unused "_nx_noop(): nor is the text domain" 'Cell' dom 'without the context "dom"'
+used "_nx(): the context is the fourth argument" 'Row' table 'inc/class-g.php:2: _nx()'
+used "_nx_noop(): the context is the third argument" 'Cell' grid 'inc/class-g.php:3: _nx_noop()'
+used "a context passed by name, after the text domain" 'Named' 'by name' 'inc/class-g.php:4: _x()'
+used "the context after a heredoc with a comma and a quote" 'Counted' 'after a heredoc' 'inc/class-g.php:5: _nx()'
+used "the context after a list with a comma" 'Listed' 'after a list' 'inc/class-g.php:8: _nx()'
+unused "a call in inline HTML" 'In HTML' '' 'inc/class-h.php:1 has the string'
+unused "a call in a string" 'Quoted' '' 'inc/class-h.php:4 has the string'
+unused "a call in a line comment" 'Commented' '' 'inc/class-h.php:5 has the string'
+unused "a call in a docblock" 'Documented' '' 'inc/class-h.php:6 has the string'
+unused "a call in a nowdoc" 'In a nowdoc' '' 'inc/class-h.php:8 has the string'
+used "after inline HTML with an apostrophe" 'After HTML' '' 'inc/class-h.php:2: __()'
+used "after a nowdoc with an apostrophe" 'After a nowdoc' '' 'inc/class-h.php:10: __()'
+used "after a close tag that ends a comment" 'After a close tag' '' 'inc/class-h.php:11: __()'
+used "after an attribute on the same line" 'After an attribute' '' 'inc/class-h.php:12: __()'
+used "after an apostrophe in braces in a string" 'After an array key' '' 'inc/class-h.php:13: __()'
+used "in braces in a string" 'In braces' '' 'inc/class-h.php:14: __()'
+used "in a comment and in code on one line" 'Both ways' '' 'inc/class-h.php:15: __()'
+used "in braces in a heredoc" 'In heredoc braces' '' 'inc/class-h.php:17: __()'
+used "after a heredoc with an apostrophe" 'After a heredoc' '' 'inc/class-h.php:18: __()'
+used "in a file with a string that does not end" 'Half written' '' 'inc/class-i.php:3: __()'
+
+# ---- 16. argument errors ----------------------------------------------------------
+echo "16. argument errors"
 fixtures
 run --msgid 'Gamma %s'
 check "neither --pot nor --po: exit 2" $([ "$RC" -eq 2 ]; echo $?)

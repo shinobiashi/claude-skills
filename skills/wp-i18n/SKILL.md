@@ -109,7 +109,8 @@ python3 "$P" --msgid 'Payment failed. Please try again.' \
 ```
 
 - **References**: the script finds the string as the first argument of a gettext call in the PHP files (untracked
-  ones too), skipping `vendor/`, `node_modules/`, `test/` and `tests/` like `make-pot`. For `__(` alone on a line, the
+  ones too), skipping `vendor/`, `node_modules/`, `test/` and `tests/` like `make-pot`. A call in a comment, a string or
+  inline HTML is only noted. For `__(` alone on a line, the
   reference is the call's line, as WP-CLI writes it. Each literal is read as PHP reads it, so escapes, quotes and line
   breaks do not matter: pass the string itself, with real line breaks (`$'a\nb'` in bash and zsh; a break inside a
   literal of a CRLF file is `\r\n`). Strings joined with `.` are found too; a heredoc, a constant or a string in
@@ -129,7 +130,7 @@ python3 "$P" --msgid 'Payment failed. Please try again.' \
 - PHP strings only. A string used by a script also needs its `{domain}-{locale}-{md5}.json` entry (step 4).
 - A translation in the bundled `.po` / `.mo` reaches only sites without a WordPress.org language pack (the pack wins);
   also add it on translate.wordpress.org (step 8).
-- Tests: `bash scripts/test-po-add-entry.sh "$PWD/scripts/po-add-entry.py"` (79 scenarios, no network; the path must be
+- Tests: `bash scripts/test-po-add-entry.sh "$PWD/scripts/po-add-entry.py"` (81 scenarios, no network; the path must be
   absolute).
 
 ### 3c) Remove the strings of deleted code
@@ -149,8 +150,9 @@ python3 "$P" --msgid 'Payment failed. Please try again.' --msgid 'Retry' \
 - **Still used**: refused while a gettext call in the PHP files still passes the string (read as PHP reads it, skipping
   `vendor/`, `node_modules/`, `test/` and `tests/` like `make-pot`), or while a referenced file that is not a PHP line
   (a built script, `block.json`, the plugin header) still has the text (JSON escapes too). A call of the other kind
-  (`_x()` for an entry without a context, `__()` for one with a context) or without that context among its arguments
-  is noted as another entry; a literal outside a gettext call is only noted. A referenced file that is not
+  (`_x()` for an entry without a context, `__()` for one with a context) or with another string as its context is noted
+  as another entry; a literal outside a gettext call, or a call in a comment, a string or inline HTML, is only noted, and
+  the entry is removed. A referenced file that is not
   there is noted too: pass `--source-root` when the references are relative to a subdirectory (a plugin under
   `plugins/<slug>/`). git lists the files, so outside a git repository it needs `--allow-used`.
 - **What it cannot see**: a string passed as a heredoc, a constant or a variable, or in parentheses of its own (the
@@ -169,7 +171,7 @@ python3 "$P" --msgid 'Payment failed. Please try again.' --msgid 'Retry' \
   `.js` / `.ts` file, the script says to run `wp i18n make-json` or remove the key by hand.
 - Exit codes: `0` done (with `--dry-run`: would be done) / `1` refused or a check failed, nothing written / `2` usage or
   setup error.
-- Tests: `bash scripts/test-po-remove-entry.sh "$PWD/scripts/po-remove-entry.py"` (94 scenarios, no network; the path
+- Tests: `bash scripts/test-po-remove-entry.sh "$PWD/scripts/po-remove-entry.py"` (119 scenarios, no network; the path
   must be absolute). `scripts/po_common.py` holds the parser, the `.mo` reader and the gettext-call search both scripts
   use.
 
