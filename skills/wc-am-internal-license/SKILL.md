@@ -205,6 +205,23 @@ bash "$S/verify-wp-env.sh" --mu-plugin tools/mu-plugins/<slug>-internal-license.
 2. `bash scripts/test-generate.sh`（生成のシナリオテスト）
 3. 使っているリポジトリで `generate.py ... --check` が差を出すので、生成し直して `verify-wp-env.sh` を流し、PR にする
 
+## generate.py の `code_only` を直すとき
+
+`code_only` は PHP のコメント・文字列・heredoc を手で読むので、直すたびに 1 段奥の読み違いが出やすい（PR #60 では 3 ラウンド続いた）。
+直したら、`test-generate.sh` に加えて `compare-code-only.py` を流し、PHP 自身の読み（`token_get_all`）と比べる。PHP 8.0 以上が要る。
+直すのは配置先（`~/.claude/skills/`）ではなく claude-skills の作業ツリーなので、スクリプトもそこのものを流す（隣の `generate.py` を読む）。
+
+```bash
+S='<claude-skills の作業ツリー>/skills/wc-am-internal-license/scripts'
+python3 -I "$S/compare-code-only.py" combos --old '<直す前の generate.py>'                   # 読み違えやすい部品の総当たり
+python3 -I "$S/compare-code-only.py" combos --random 30000 --old '<直す前の generate.py>'    # 部品 3〜4 個の無作為
+python3 -I "$S/compare-code-only.py" files '<プラグインのディレクトリ>' --old '<直す前の generate.py>'   # 実物の .php
+```
+
+値の中の `'` は `'\''` と書く。exit 0 だけが「比べたものはすべて PHP と同じ」。1 は直した版に違うところがある（`broken` は直した版で壊れた分。
+比べられなかったものが別にあっても 1 で、その名前も出る）、2 は違いは見つからないが比べきれていない（PHP が無い、比べたものが 0 件、読めないファイルがあるなど）。新しい構文や直した読み違いは、スクリプトの部品の表
+（`PIECES`）に足してから流す。読み違えると分かっていて直していない形は `--help` にある（表に足すと、今の版で差が出る）。
+
 ## 使っているリポジトリ
 
 | リポジトリ | ファイル | 商品 ID | 定数 |
