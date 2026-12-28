@@ -616,6 +616,17 @@ it's {$a[ __( 'In heredoc braces', 'dom' ) ]}
 X . __( 'After a heredoc', 'dom' );
 EOF
 printf "<?php\n\$x = 'it's wrong';\necho __( \"Half written\", 'dom' );\n" > inc/class-i.php
+cat > inc/class-j.php <<'EOF'
+<?php
+// old: __( 'Joined ' . 'and gone', 'dom' )
+$a = <<<'X'
+{$b[ __( 'In nowdoc braces', 'dom' ) ]}
+X;
+?>
+<p>__( 'In the last HTML', 'dom' )</p>
+EOF
+printf "<?php\r\necho _nx( 'Lined', 'Lines', <<<X\r\n1, it's\r\nX, 'after a CRLF heredoc', 'dom' );\r\n" > inc/class-k.php
+printf "<?php\r// it's\recho __( 'CR only', 'dom' );\r" > inc/class-l.php
 unused "_x(): the text domain is not the context" 'One' dom 'without the context "dom"'
 unused "_nx(): nor is the plural" 'Row' Rows 'without the context "Rows"'
 unused "_nx(): nor is the text domain" 'Row' dom 'without the context "dom"'
@@ -631,6 +642,11 @@ unused "a call in a string" 'Quoted' '' 'inc/class-h.php:4 has the string'
 unused "a call in a line comment" 'Commented' '' 'inc/class-h.php:5 has the string'
 unused "a call in a docblock" 'Documented' '' 'inc/class-h.php:6 has the string'
 unused "a call in a nowdoc" 'In a nowdoc' '' 'inc/class-h.php:8 has the string'
+unused "a call in a comment, with the string in two parts" 'Joined and gone' '' 'inc/class-j.php:2 has the string'
+unused "a call in braces in a nowdoc, which are text" 'In nowdoc braces' '' 'inc/class-j.php:4 has the string'
+unused "a call in the HTML after the last close tag" 'In the last HTML' '' 'inc/class-j.php:7 has the string'
+used "the context after a heredoc in a CRLF file" 'Lined' 'after a CRLF heredoc' 'inc/class-k.php:2: _nx()'
+used "after a comment in a file with CR line ends" 'CR only' '' 'inc/class-l.php:1: __()'
 used "after inline HTML with an apostrophe" 'After HTML' '' 'inc/class-h.php:2: __()'
 used "after a nowdoc with an apostrophe" 'After a nowdoc' '' 'inc/class-h.php:10: __()'
 used "after a close tag that ends a comment" 'After a close tag' '' 'inc/class-h.php:11: __()'

@@ -394,7 +394,7 @@ def skipped(source, i, inner):
         if end < 0:
             raise Unclosed()
         return end + 2
-    if source.startswith("//", i) or (source[i] == "#" and not source.startswith("#[", i)):
+    if source.startswith("//", i) or source[i] == "#":
         m = LINE_COMMENT_END_RE.search(source, i)
         return m.start() if m else len(source)
     if source[i] in "'\"`":
