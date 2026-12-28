@@ -626,7 +626,7 @@ X;
 <p>__( 'In the last HTML', 'dom' )</p>
 EOF
 printf "<?php\r\necho _nx( 'Lined', 'Lines', <<<X\r\n1, it's\r\nX, 'after a CRLF heredoc', 'dom' );\r\n" > inc/class-k.php
-printf "<?php\r// it's\recho __( 'CR only', 'dom' );\r" > inc/class-l.php
+printf "<?php\r// it's\recho __( 'CR only', 'dom' );\recho __( // it's\r 'CR gap', 'dom' );\recho _x( 'CR context', // it's, (\r 'verb', 'dom' );\recho _nx( 'CR count', 'CR counts', <<<X\r1, it's\rX, 'table', 'dom' );\r" > inc/class-l.php
 unused "_x(): the text domain is not the context" 'One' dom 'without the context "dom"'
 unused "_nx(): nor is the plural" 'Row' Rows 'without the context "Rows"'
 unused "_nx(): nor is the text domain" 'Row' dom 'without the context "dom"'
@@ -646,7 +646,10 @@ unused "a call in a comment, with the string in two parts" 'Joined and gone' '' 
 unused "a call in braces in a nowdoc, which are text" 'In nowdoc braces' '' 'inc/class-j.php:4 has the string'
 unused "a call in the HTML after the last close tag" 'In the last HTML' '' 'inc/class-j.php:7 has the string'
 used "the context after a heredoc in a CRLF file" 'Lined' 'after a CRLF heredoc' 'inc/class-k.php:2: _nx()'
-used "after a comment in a file with CR line ends" 'CR only' '' 'inc/class-l.php:1: __()'
+used "after a comment in a file with CR line ends" 'CR only' '' 'inc/class-l.php:3: __()'
+used "a comment before the string, CR line ends" 'CR gap' '' 'inc/class-l.php:4: __()'
+used "a comment before the context, CR line ends" 'CR context' verb 'inc/class-l.php:6: _x()'
+used "a heredoc before the context, CR line ends" 'CR count' table 'inc/class-l.php:8: _nx()'
 used "after inline HTML with an apostrophe" 'After HTML' '' 'inc/class-h.php:2: __()'
 used "after a nowdoc with an apostrophe" 'After a nowdoc' '' 'inc/class-h.php:10: __()'
 used "after a close tag that ends a comment" 'After a close tag' '' 'inc/class-h.php:11: __()'

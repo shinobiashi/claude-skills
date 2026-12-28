@@ -21,7 +21,7 @@ CONTEXT_ARGS = {"_x": 1, "_ex": 1, "esc_html_x": 1, "esc_attr_x": 1, "_nx": 3, "
 PHP_STRING = r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
 # Each comment can be read in one way only: with `.*?` or without the line's end, a row of
 # #### in a comment takes the search twice as long per character.
-PHP_COMMENT = r"(?:/\*(?:[^*]|\*(?!/))*\*/|(?://|#)[^\n]*\n)"
+PHP_COMMENT = r"(?:/\*(?:[^*]|\*(?!/))*\*/|(?://|#)[^\r\n]*[\r\n])"
 PHP_GAP = r"(?:\s|" + PHP_COMMENT + ")*"
 # One string, or several joined with dots.
 PHP_STRINGS = PHP_STRING + "(?:" + PHP_GAP + r"\." + PHP_GAP + PHP_STRING + ")*"
@@ -44,7 +44,7 @@ OPEN_TAG_RE = re.compile(r"<\?(?!xml)(?:php\b|=)?", re.I)
 CODE_TOKEN_RE = re.compile(r"\?>|//|/\*|#(?!\[)|['\"`]|<<<")
 LINE_COMMENT_END_RE = re.compile(r"\n|\?>")
 NAME_START = r"A-Za-z_\x80-\U0010ffff"
-HEREDOC_RE = re.compile(r"<<<[ \t]*(['\"]?)([" + NAME_START + r"][0-9" + NAME_START + r"]*)\1\r?\n")
+HEREDOC_RE = re.compile(r"<<<[ \t]*(['\"]?)([" + NAME_START + r"][0-9" + NAME_START + r"]*)\1\n")
 
 EXCLUDED_DIRS = ("vendor", "node_modules", "test", "tests")
 
@@ -519,7 +519,7 @@ def context_strings(text, at, number):
         token = m.group()
         if token == "<<<":
             try:
-                at = skipped(text, m.start(), []) or at
+                at = skipped(text.replace("\r", "\n"), m.start(), []) or at
             except Unclosed:
                 break
         elif token[0] in "'\"":
@@ -537,7 +537,8 @@ def context_strings(text, at, number):
 
 
 def line_at(text, at):
-    return text.count("\n", 0, at) + 1
+    # A line ends with LF, CRLF or CR, as PHP counts them.
+    return text.count("\n", 0, at) + text.count("\r", 0, at) - text.count("\r\n", 0, at) + 1
 
 
 def find_refs(root, msgid):
