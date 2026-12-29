@@ -76,8 +76,12 @@
 #       heading, every code PR since <since> is referenced in it, the branch
 #       is not behind the canonical default branch, and whether translation
 #       calls were changed since <since> without the .pot being regenerated
-#       after them (both read at HEAD, so a regen on the release branch counts).
-#       Exit 1 when something needs attention.
+#       after them (both read at HEAD, so a regen on the release branch counts;
+#       a commit that changes only the header of the .pot is not a regen).
+#       Warns, without changing the exit code, when the Upgrade Notice has a
+#       heading for the version <since> was released at and none for this one,
+#       and when the Project-Id-Version of a tracked .pot does not end in this
+#       version. Exit 1 when something needs attention.
 #
 #   tag <version> [--remote <name>] [--dry-run]
 #       Create the lightweight tag <tag-prefix><version> at HEAD and push it
@@ -483,6 +487,24 @@ changelog_heading() { # $1 = version; its first changelog heading, empty when th
 	changelog_section | grep -E "^= $(regex_escape "$1")( |$)" | head -1 || true
 }
 
+# The headings of the readme's Upgrade Notice section, one per line without
+# their markers. Read as the WordPress.org readme parser does: a section starts
+# at a line that begins with '==' or '##' (not '###'), and in it a line that
+# begins with '=' or '#' is a heading. The parser keys the notices by the whole
+# heading, so '= 1.2.3 =' is the notice of 1.2.3 and '= 1.2.3 - <date> =' is not.
+upgrade_notice_headings() {
+	LC_ALL=C awk '
+		{
+			t = $0; gsub(/^[ \t\r]+|[ \t\r]+$/, "", t)
+			title = t; gsub(/^[#= \t]+|[#= \t]+$/, "", title)
+			if (t ~ /^==/ || (t ~ /^##/ && t !~ /^###/)) {
+				name = tolower(title); gsub(/ /, "_", name)
+				insec = (name == "upgrade_notice"); next
+			}
+			if (insec && t ~ /^[=#]/) print title
+		}' "$README"
+}
+
 # Words per readme section, as the WordPress.org readme parser counts them
 # (plugin-directory/readme/class-parser.php): a section starts at a line that
 # begins with '==' or '##' (not '###'); its name is the title in lower case with
@@ -819,11 +841,55 @@ cmd_add_entries() {
 
 # --- check -----------------------------------------------------------------
 
+# A .pot at a commit without its header: the lines after the first entry
+# (msgid "" and the "Name: value" lines, up to a blank line). A file whose
+# header runs into the next entry starts at that entry. Prints nothing when the
+# commit does not have the file.
+pot_body_at() { # $1 = commit, $2 = .pot (relative to the root)
+	local blob
+	blob="$(git rev-parse -q --verify "$1:$2" 2>/dev/null)" || return 0
+	git cat-file blob "$blob" | LC_ALL=C awk '
+		!body && (/^#[:.]/ || /^msgctxt/ || /^msgid "[^"]/) { body = 1 }
+		body { print; next }
+		/^msgid ""/ { header = 1 }
+		header && /^[ \t\r]*$/ { body = 1 }'
+}
+
+# The last commit after $1 that regenerated the .pot: one that changed it
+# outside its header. A bump that only sets Project-Id-Version (by hand, as
+# payjp-for-wc does in every bump) says nothing about the strings: counted as a
+# regen, it hid every string added without one (issue #86). The bodies are
+# compared, not the changed lines searched for msgid or '#:': a longer string
+# can change in a continuation line alone. A merge counts when its body is
+# none of its parents' (two regens merged, or one made while merging); one
+# that only settles the header does not. Prints nothing when there is none.
+pot_regen_commit() { # $1 = since, $2 = .pot (relative to the root)
+	local c p body other same
+	while IFS= read -r c; do
+		[ -n "$c" ] || continue
+		body="$(pot_body_at "$c" "$2")" || return 2
+		[ -n "$body" ] || continue
+		same=""
+		for p in $(git show -s --format=%P "$c"); do
+			other="$(pot_body_at "$p" "$2")" || return 2
+			[ "$other" != "$body" ] || same=1
+		done
+		[ -n "$same" ] || { echo "$c"; return 0; }
+	done <<<"$(git log --format=%H "$1..HEAD" -- "$2")"
+}
+
+# The Project-Id-Version of a .pot in the working tree ("" when it has none).
+pot_project_id() { # $1 = .pot
+	LC_ALL=C awk '/^"Project-Id-Version:/ {
+		sub(/^"Project-Id-Version:[ \t]*/, ""); sub(/[ \t]*(\\n)?"[ \t\r]*$/, ""); print; exit }' "$1"
+}
+
 cmd_check() {
 	local since="" skip="" status=0 remote branch version carriers n behind cur
 	local heading missing unref strings pot_changed pot_last number kind sha issues ref title
 	local calls pot_commit late c sizes long sec words limit
 	local lock spots top good stale said line steps val
+	local prev notices pot pot_header project front
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--since) since="$2"; shift 2 ;;
@@ -902,6 +968,21 @@ cmd_check() {
 		fi
 	fi
 
+	# 2a. the Upgrade Notice. Only a readme that had one for the previous release is
+	#     asked for one: Japanized for WooCommerce writes a notice for some releases,
+	#     and "any older heading" would ask for it in every release after the first.
+	#     The previous version is read from the plugin file at <since>, which may be
+	#     any ref, not from its name.
+	if [ -f "$README" ]; then
+		notices="$(upgrade_notice_headings)"
+		prev="$(current_version <(git show "$since:$PLUGIN" 2>/dev/null) || true)"
+		if LC_ALL=C grep -qxF -- "$version" <<<"$notices"; then
+			echo "OK       $README Upgrade Notice has '= $version ='"
+		elif [ -n "$prev" ] && LC_ALL=C grep -qxF -- "$prev" <<<"$notices"; then
+			echo "WARN     $README Upgrade Notice has '= $prev =' (the previous release) and no '= $version =' — add one unless this release needs none"
+		fi
+	fi
+
 	# 2b. section lengths against the WordPress.org limits. The plugin page is built
 	#     from the Stable tag's readme, so a cut section stays cut until the next tag:
 	#     warn from 90% (changelog 4500 words; a release adds about 500-700 there).
@@ -973,9 +1054,15 @@ EOF
 	strings="$(git diff "$since..HEAD" -- "${PDIR}*.php" "${PDIR}*.js" "${PDIR}*.jsx" "${PDIR}*.ts" "${PDIR}*.tsx" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"} 2>/dev/null \
 		| grep -cE "^\+.*[^A-Za-z0-9_]$calls" || true)"
 	if [ "${strings:-0}" -gt 0 ]; then
-		pot_changed="$(git diff --name-only "$since..HEAD" -- "${PDIR}*.pot" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"} 2>/dev/null | head -1 || true)"
-		if [ -n "$pot_changed" ]; then
-			pot_commit="$(git log -1 --format=%H HEAD -- "$pot_changed")"
+		# the first .pot that was regenerated; a .pot changed only in its header is named in the warning
+		pot_commit=""; pot_changed=""; pot_header=""
+		while IFS= read -r pot; do
+			[ -n "$pot" ] || continue
+			pot_commit="$(pot_regen_commit "$since" "$pot")" || die "check: cannot read the history of $pot"
+			if [ -n "$pot_commit" ]; then pot_changed="$pot"; break; fi
+			pot_header="$pot_header${pot_header:+, }$pot"
+		done <<<"$(git -c core.quotePath=false diff --name-only --diff-filter=d "$since..HEAD" -- "${PDIR}*.pot" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"} 2>/dev/null)"
+		if [ -n "$pot_commit" ]; then
 			pot_last="$(git log -1 --format='%h %cs' "$pot_commit")"
 			# commits that changed translation calls and are not in the history of the regen
 			late=""
@@ -988,11 +1075,29 @@ EOF
 				echo "WARN     translation calls changed after $pot_changed was last regenerated ($pot_last):$late — regenerate the POT"
 			fi
 		else
-			echo "WARN     $strings added line(s) with translation calls since $since and no .pot change — a POT regen is probably needed"
+			echo "WARN     $strings added line(s) with translation calls since $since and no .pot change${pot_header:+ outside the header of $pot_header} — a POT regen is probably needed"
 		fi
 	else
 		echo "OK       no translation calls added since $since"
 	fi
+
+	# 6. the version in the .pot header (make-pot writes "<Plugin Name> <version>"). A bump
+	#    leaves it alone, so it stays behind until somebody sets it or regenerates the POT.
+	#    Only a .pot git tracks; those of dependencies, builds and other plugins are not ours.
+	while IFS= read -r pot; do
+		[ -n "$pot" ] && [ -f "$pot" ] || continue
+		project="$(pot_project_id "$pot")"
+		front="${project%"$version"}"
+		# the version must stand on its own (11.2.3 does not end in 1.2.3)
+		case "$front" in "$project"|*[0-9.]) front="" ;; *) front=ok ;; esac
+		if [ -n "$front" ]; then
+			echo "OK       $pot: Project-Id-Version ends in $version"
+		elif [ -z "$project" ]; then
+			echo "WARN     $pot has no Project-Id-Version (expected one that ends in $version)"
+		else
+			echo "WARN     $pot: Project-Id-Version '$project' does not end in $version — set that line, or regenerate the POT"
+		fi
+	done <<<"$(git -c core.quotePath=false ls-files -- "${PDIR}*.pot" ":!${PDIR}vendor" ":!${PDIR}node_modules" ":!${PDIR}dist" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"})"
 
 	[ $status = 0 ] && echo "DONE" || echo "ATTENTION NEEDED"
 	return $status
