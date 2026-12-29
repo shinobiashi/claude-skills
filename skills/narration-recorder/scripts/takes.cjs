@@ -179,16 +179,18 @@ function voiceBounds(file) {
   // one of them. A short sound right at the end, after a pause, may be the key press that stops the recording or
   // the last word ("-masu", "-ts"): in real takes the two overlap in length and in pitch (220 last words, 67 key
   // presses that can be measured), so it is kept, and check() tells. None of those key presses was loud enough to be
-  // taken for the voice. The pause before it is one in both readings.
+  // taken for the voice. The pause before it is one in both readings,
+  // without the opening wave: it can last longer than a short first word.
   const spans = [];
-  for (const r of [...all, ...head, ...(murmured ? [{ start: murmur.start, end: until }] : [])].filter((r) => r.end > start).sort((a, b) => a.start - b.start)) {
+  const voiced = all.filter((r) => r !== opening || r === low || r.end > WAVE);
+  for (const r of [...voiced, ...head, ...(murmured ? [{ start: murmur.start, end: until }] : [])].filter((r) => r.end > start).sort((a, b) => a.start - b.start)) {
     const span = spans[spans.length - 1];
     if (span && r.start - span.end < 0.12) span.end = Math.max(span.end, r.end);
     else spans.push({ start: Math.max(r.start, start), end: r.end });
   }
   const last = spans[spans.length - 1];
   const lastShort = spans.length > 1 && l.seconds - last.end < 0.2 && long(last) < 0.3 && last.start - spans[spans.length - 2].end >= 0.2;
-  return { ...base, start, end: last.end, burstEnd: burst * h.step, dropped, lastShort, voicedTo: murmured ? until : start, found: true };
+  return { ...base, start, end: Math.max(last.end, ...all.map((r) => r.end)), burstEnd: burst * h.step, dropped, lastShort, voicedTo: murmured ? until : start, found: true };
 }
 
 // The longest quiet stretch inside the voice, in seconds. Quiet in both readings: beside a low sound (a fan), a
