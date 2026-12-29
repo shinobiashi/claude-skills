@@ -212,7 +212,7 @@ The step name is `wp-cli` (with hyphen), NOT `cli` or `wpcli`.
 | `importWxr` | `file` (FileReference) |
 | `importThemeStarterContent` | `themeSlug?` |
 | `importWordPressFiles` | `wordPressFilesZip`, `pathInZip?` — imports a full WordPress directory from a zip |
-| `request` | `request: { url, method?, headers?, body? }` |
+| `request` | `request: { url, method?, headers?, body? }` — **no longer supported**: `@wp-playground/cli` 3.1.73 skips it with the warning `The "request" Blueprint is no longer supported` and sends nothing, so later steps see unchanged state. To send an HTTP request, start `server` and use `curl` (wait until the Blueprint has finished, not just until the port answers), or call the code from `runPHP` |
 | `updateUserMeta` | `userId`, `meta` |
 | `runWpInstallationWizard` | `options?` — runs the WP install wizard with given options |
 | `resetData` | (no props) |
