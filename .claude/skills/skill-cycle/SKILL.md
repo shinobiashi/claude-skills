@@ -106,13 +106,13 @@ cd '<worktree の絶対パス>' && bash suite-diff.sh '<修正前のコミット
 `--all-checks` は、スイートの後に `shellcheck-diff.sh`（渡したスキル。名前が無ければ `origin/main` から変わったスキル）・`placeholder-diff.py`・
 `git diff --check`・Python の構文（`--matrix` では 2 つの python3 で）を調べ、どれかが落ちれば exit 1 で終わる。空白だけの変更は `NOTE:` の行で
 知らせるだけなので、`EXIT=0` でも読む。テストの無いスキルと、`test-all.sh` を流さない変更（`.claude/skills/` だけ、直下の 3 本だけ）では、
-コミットの前に、次を 1 つずつ流す（最後の 2 つの `--stat` が違えば、空白だけの変更がある）。
+コミットの前に、次を 1 つずつ流す（最後の 2 つの `--stat` が違えば、空白だけの変更がある。未追跡のファイルは出ないので、先に `git add` する）。
 
 ```bash
 cd '<worktree の絶対パス>' && bash shellcheck-diff.sh '<変えたスキル>'       # スキルの *.sh を変えたとき
 cd '<worktree の絶対パス>' && python3 placeholder-diff.py                   # *.md を変えたとき
-cd '<worktree の絶対パス>' && git diff origin/main --check
-cd '<worktree の絶対パス>' && git diff origin/main --stat && git diff origin/main -w --stat
+cd '<worktree の絶対パス>' && git diff --merge-base origin/main --check
+cd '<worktree の絶対パス>' && git diff --merge-base origin/main --stat && git diff --merge-base origin/main -w --stat
 ```
 
 - `*.md` のコマンドを足した・直したときは、`placeholder-diff.py` が exit 0 で終わることを確かめる。exit 1 は、単一引用符の外か、バッククォートの中の `<…>` が
