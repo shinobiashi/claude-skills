@@ -27,7 +27,8 @@
 # version only, with both, and with the working tree only (a name that failed twice is counted twice);
 # the files that the old version does not have, since a check that reads one of them may fail for that
 # reason alone; the end of the output of a suite that stopped before its result line. A check that a
-# suite did not reach is not among those that failed.
+# suite did not reach is not among those that failed. What the suites skipped with the working tree is
+# listed too: a check that failed with the old version and is skipped now counts as caught all the same.
 #
 # Exit status:
 #   0  at least one check failed with the old version, and every suite passed with the working tree
@@ -205,7 +206,8 @@ if [ -L "$OLD_SCRIPTS" ]; then die "skills/${NAME}/scripts is a symbolic link in
 mkdir -p "$OLD_SCRIPTS"
 for t in "${TESTS[@]}"; do
 	[ -f "${NOW_SCRIPTS}/${t}" ] || die "git ignores skills/${NAME}/scripts/${t}"
-	cp -pP "${NOW_SCRIPTS}/${t}" "${WORK}/suites/${t}"
+	# What a link points to: the old version may not have it.
+	cp -pL "${NOW_SCRIPTS}/${t}" "${WORK}/suites/${t}"
 done
 rm -f "${OLD_SCRIPTS:?}/"test-*.sh "${NOW_SCRIPTS:?}/"test-*.sh
 
@@ -214,16 +216,20 @@ for tree in old now; do
 done
 LC_ALL=C comm -13 "${WORK}/old.files" "${WORK}/now.files" >"${WORK}/missing"
 
+# in_tree TREE ARGS...: git in this tree, without the user's hooks and signing. The repository is named:
+# if there is none, git must not go on to one above it (TMPDIR may be inside the repository under test).
+in_tree() {
+	local dir="${WORK}/$1"
+	shift
+	git -C "$dir" --git-dir="${dir}/.git" --work-tree="$dir" -c core.hooksPath=/dev/null \
+		-c user.name=suite-diff -c user.email=suite-diff@example.invalid -c commit.gpgsign=false "$@"
+}
 for tree in old now; do
 	cp -pP "${WORK}/suites/"test-*.sh "${WORK}/${tree}/skills/${NAME}/scripts/"
-	# Without the user's hooks and signing. -f: also what a global ignore file names.
-	(
-		cd "${WORK}/${tree}"
-		git init -q .
-		git add -A -f .
-		git -c user.name=suite-diff -c user.email=suite-diff@example.invalid -c commit.gpgsign=false \
-			-c core.hooksPath=/dev/null commit -q -m "$tree"
-	) >"${WORK}/git.log" 2>&1 || {
+	# -f: also what a global ignore file names.
+	{
+		in_tree "$tree" init -q . && in_tree "$tree" add -A -f . && in_tree "$tree" commit -q -m "$tree"
+	} >"${WORK}/git.log" 2>&1 || {
 		cat "${WORK}/git.log" >&2
 		die "could not make a repository of the ${tree} version"
 	}
@@ -257,9 +263,11 @@ run_tree now
 
 # The comparison ---------------------------------------------------------------------------------
 
-# suites TREE: a line for each suite, and the end of the output of one without a result line.
+# suites TREE: a line for each suite, and the end of the output of one without a result line. STOPPED is
+# how many of these there are.
 suites() {
 	local kind suite verdict passed failed why
+	STOPPED=0
 	while IFS=$'\t' read -r kind _ suite verdict passed failed why; do
 		[ "$kind" = suite ] || continue
 		if [ "$verdict" = PASS ]; then
@@ -267,6 +275,7 @@ suites() {
 		elif [ "$passed" != - ]; then
 			echo "  $1  ${suite##*/}  passed=${passed} failed=${failed}  <- ${why}"
 		else
+			STOPPED=$((STOPPED + 1))
 			echo "  $1  ${suite##*/}  <- ${why}: the checks after that did not run. The end of its output:"
 			LC_ALL=C awk -v head="=== ${suite}: " '
 				index($0, "=== ") == 1 { on = (index($0, head) == 1); next }
@@ -277,6 +286,7 @@ suites() {
 	done <"${WORK}/$1.record"
 }
 suites old
+OLD_STOPPED="$STOPPED"
 suites now
 
 # Into WORK/compared: kind (old, both, now), count, suite and name of the checks that failed.
@@ -320,6 +330,15 @@ CAUGHT="$COUNT"
 section both "FAILED WITH BOTH"
 section now "FAILED WITH THE WORKING TREE ONLY"
 
+LC_ALL=C awk -F '\t' '
+	$1 == "skip" {
+		if (!n++) print "Skipped with the working tree (a check named above that is skipped there did not pass there):"
+		suite = $3
+		sub(/.*\//, "", suite)
+		sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "")
+		print "  " suite ": " $0
+	}' "${WORK}/now.record"
+
 if [ -s "${WORK}/missing" ]; then
 	echo "Not in the old version (a check that reads one of these may fail for that reason alone):"
 	LC_ALL=C awk '{ print "  " $0 }' "${WORK}/missing"
@@ -331,7 +350,11 @@ if LC_ALL=C grep -q $'^suite\t[^\t]*\t[^\t]*\tFAIL\t' "${WORK}/now.record"; then
 	RESULT=1
 fi
 if [ "$CAUGHT" -eq 0 ]; then
-	echo "${SELF_NAME}: no check failed with ${SHORT} only: the tests do not catch the change"
+	if [ "$OLD_STOPPED" -gt 0 ]; then
+		echo "${SELF_NAME}: no check failed with ${SHORT} only, but a suite stopped before its end there: it says nothing about the change"
+	else
+		echo "${SELF_NAME}: no check failed with ${SHORT} only: the tests do not catch the change"
+	fi
 	RESULT=1
 fi
 if [ "$RESULT" -eq 0 ]; then

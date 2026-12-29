@@ -52,6 +52,7 @@
 # complete if this script exits with 0 or 1). The number is that of the environment; "-" is none.
 #   suite  <number>  <path of the suite>  PASS|FAIL  <passed>|-  <failed>|-  <reasons>|-
 #   FAIL   <number>  <path of the suite>  <name of the check>       (one for each "  FAIL - " line)
+#   skip   <number>  <path of the suite>  <the line>                (one for each skipped check)
 # They are the results of the first run of a suite, not of the one alone after it failed.
 #
 # The last lines name the commit, and say whether the working tree had uncommitted changes and whether
@@ -469,15 +470,18 @@ launch() {
 }
 
 # judge RUN LOG: read the output of a finished run; set WHY (empty: it passed), PASSED (empty: no result
-# line), COUNTS, SKIPS and FAILED_COUNT. The names of the checks that failed go into WORK/names.
+# line), COUNTS, SKIPS and FAILED_COUNT. The checks that failed or were skipped go into
+# WORK/names, as "FAIL<TAB>name" and "skip<TAB>line".
 judge() {
 	local rc="${RUN_RC[$1]}" ok fail skip found failed
 	: >"${WORK}/names"
 	# The awk of macOS ends a line at a NUL byte: a FAIL line after one would not be seen.
 	LC_ALL=C tr -d '\000' <"$2" | LC_ALL=C awk -v names="${WORK}/names" '
 		/^  ok +- / { ok++ }
-		/^  FAIL +- / { fail++; name = $0; sub(/^  FAIL +- /, "", name); print name >names }
-		/^ +\(?[Ss][Kk][Ii][Pp]([Pp][Ee][Dd])?[ :]/ { skip++ }
+		/^  FAIL +- / { fail++; name = $0; sub(/^  FAIL +- /, "", name); print "FAIL\t" name >names }
+		/^ +\(?[Ss][Kk][Ii][Pp]([Pp][Ee][Dd])?[ :]/ {
+			skip++; name = $0; sub(/^ +/, "", name); print "skip\t" name >names
+		}
 		/^passed: [0-9]+, failed: [0-9]+$/ || /^passed: [0-9]+  failed: [0-9]+$/ ||
 		/^[0-9]+ passed, [0-9]+ failed$/ || /^passed=[0-9]+ failed=[0-9]+$/ {
 			line = $0
@@ -520,13 +524,16 @@ label() {
 
 # record RUN VERDICT: the lines of --record for a run that judge has just read.
 record() {
-	local at failed="-" name
+	local at failed="-" kind text
 	at="$((RUN_ENV[$1] + 1))"$'\t'"${RUN_SUITE[$1]}"
 	if [ -n "$PASSED" ]; then failed="$FAILED_COUNT"; fi
 	{
 		printf 'suite\t%s\t%s\t%s\t%s\t%s\n' "$at" "$2" \
 			"${PASSED:--}" "$failed" "${WHY:--}"
-		while IFS= read -r name; do printf 'FAIL\t%s\t%s\n' "$at" "$name"; done <"${WORK}/names"
+		while IFS= read -r text; do
+			kind="${text%%$'\t'*}"
+			printf '%s\t%s\t%s\n' "$kind" "$at" "${text#*$'\t'}"
+		done <"${WORK}/names"
 	} >>"${WORK}/record"
 }
 
@@ -542,8 +549,7 @@ report() {
 	echo "${verdict}  $(label "$1")  ${COUNTS}  ${RUN_SECS[$1]}s${WHY:+  <- ${WHY}}"
 	if [ "$SKIPS" -gt 0 ]; then
 		SKIP_LINES=$((SKIP_LINES + SKIPS))
-		LC_ALL=C awk '
-			/^ +\(?[Ss][Kk][Ii][Pp]([Pp][Ee][Dd])?[ :]/ { sub(/^ +/, ""); print "        " $0 }' "$log"
+		LC_ALL=C awk '/^skip\t/ { sub(/^skip\t/, ""); print "        " $0 }' "${WORK}/names"
 	fi
 }
 
@@ -667,6 +673,11 @@ if [ -n "$RECORD" ]; then cat "${WORK}/record" >"$RECORD" || die "cannot write $
 
 CHECKS=0
 FAILED_CHECKS=()
+# failed_check NAME STATUS LOG: count a check that failed, and print its output.
+failed_check() {
+	FAILED_CHECKS+=("$1: exit $2")
+	LC_ALL=C awk '{ print "    | " $0 }' "$3"
+}
 # check NAME ENV COMMAND...: run COMMAND from the top, in an environment. It passes with exit status 0.
 check() {
 	local name="$1" e="$2" rc=0 began="$SECONDS" log
@@ -679,8 +690,7 @@ check() {
 		echo "PASS  ${name}  $((SECONDS - began))s"
 	else
 		echo "FAIL  ${name}  $((SECONDS - began))s  <- exit ${rc}"
-		FAILED_CHECKS+=("${name}: exit ${rc}")
-		LC_ALL=C awk '{ print "    | " $0 }' "$log"
+		failed_check "$name" "$rc" "$log"
 	fi
 }
 
@@ -691,14 +701,14 @@ git_list() {
 	git --no-optional-locks --literal-pathspecs -C "$TOP" "$@" >"$out" || die "git $1 failed in ${TOP}"
 }
 
-SYNTAX='import ast, sys
+SYNTAX='import sys
 bad = 0
 with open(sys.argv[1], "rb") as f:
     paths = [p for p in f.read().split(b"\0") if p]
 for path in paths:
     try:
         with open(path, "rb") as f:
-            ast.parse(f.read())
+            compile(f.read(), path, "exec", dont_inherit=True)
     except (OSError, SyntaxError, ValueError, RecursionError) as e:
         bad = 1
         print("%s: %s: %s" % (path.decode("utf-8", "backslashreplace"), type(e).__name__, e))
@@ -715,9 +725,9 @@ if [ "$ALL_CHECKS" -eq 1 ]; then
 		cat "${WORK}/new" >>"${WORK}/changed"
 		while IFS= read -r -d '' f; do
 			f="${f#skills/}"
-			case "$f" in */*) f="${f%%/*}" ;; *) continue ;; esac
-			# One that is gone, or is a link now, has no script to check.
-			if [ ! -d "${TOP}/skills/${f}" ] || [ -L "${TOP}/skills/${f}" ]; then continue; fi
+			f="${f%%/*}"
+			# One that is gone, is spelled in another way now, or is a link or a file, has no script to check.
+			if ! in_skills "$f" || [ ! -d "${TOP}/skills/${f}" ] || [ -L "${TOP}/skills/${f}" ]; then continue; fi
 			seen=0
 			for n in ${SKILLS[@]+"${SKILLS[@]}"}; do
 				if [ "$n" = "$f" ]; then seen=1; fi
@@ -736,10 +746,10 @@ if [ "$ALL_CHECKS" -eq 1 ]; then
 	# A copy of the index, where the untracked files are known: git diff leaves them out otherwise.
 	INDEX="$(git -C "$TOP" rev-parse --path-format=absolute --git-path index)"
 	if [ -f "$INDEX" ]; then cp "$INDEX" "${WORK}/index"; fi
-	GIT_INDEX_FILE="${WORK}/index" git -C "$TOP" add --intent-to-add -- . ||
-		die "git could not read the untracked files of ${TOP}"
-	check "git diff --check" 0 env GIT_INDEX_FILE="${WORK}/index" \
-		git --no-optional-locks diff --no-color --no-ext-diff --no-textconv --check "$OLD"
+	# shellcheck disable=SC2016  # expanded by the bash that is started
+	check "git diff --check" 0 env GIT_INDEX_FILE="${WORK}/index" bash -c '
+		git -c advice.addEmbeddedRepo=false add --intent-to-add -- . || exit
+		exec git --no-optional-locks diff --no-color --no-ext-diff --no-textconv --check "$1"' _ "$OLD"
 
 	files=()
 	if [ "${#NAMES[@]}" -gt 0 ]; then
@@ -763,10 +773,19 @@ if [ "$ALL_CHECKS" -eq 1 ]; then
 		e=$((e + 1))
 	done
 
+	# Renames stay renames: as two files, all their lines would differ with and without -w.
 	for f in "" -w; do
+		rc=0
 		GIT_INDEX_FILE="${WORK}/index" git --no-optional-locks -C "$TOP" diff --no-color --no-ext-diff \
-			--no-textconv --no-renames --numstat ${f:+"$f"} "$OLD" >"${WORK}/numstat${f}" ||
-			die "git diff --numstat failed in ${TOP}"
+			--no-textconv --find-renames --numstat ${f:+"$f"} "$OLD" >"${WORK}/numstat${f}" 2>"${WORK}/numstat.err" || rc=$?
+		if [ "$rc" -ne 0 ]; then
+			CHECKS=$((CHECKS + 1))
+			echo "FAIL  lines that differ in white space only  <- exit ${rc}"
+			failed_check "lines that differ in white space only" "$rc" "${WORK}/numstat.err"
+			: >"${WORK}/numstat"
+			: >"${WORK}/numstat-w"
+			break
+		fi
 	done
 	LC_ALL=C awk '
 		FILENAME == ARGV[1] { same[$0] = 1; next }

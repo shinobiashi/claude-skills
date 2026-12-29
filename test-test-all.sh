@@ -614,6 +614,13 @@ suite skills/a/scripts/test-3.sh <<'EOS'
 echo "  FAIL - before the end"
 exit 3
 EOS
+good skills/a/scripts/test-4.sh 1
+suite skills/a/scripts/test-5.sh <<'EOS'
+echo "  ok   - one"
+echo "  skip - two (no tool)"
+echo "passed: 1, failed: 0"
+EOS
+good skills/a/scripts/test-6.sh 1
 commit first
 TAB="$(printf '\t')"
 # recorded LINE: the file has this line, with a TAB for each "|".
@@ -626,10 +633,11 @@ expect "--record: a suite without a result line" recorded 'suite|1|skills/a/scri
 expect "--record: a check that failed, with a tab in its name" recorded 'FAIL|1|skills/a/scripts/test-2.sh|two|with a tab'
 expect "--record: a check after a NUL byte" recorded 'FAIL|1|skills/a/scripts/test-2.sh|after a NUL byte'
 expect "--record: a check of a suite that stopped" recorded 'FAIL|1|skills/a/scripts/test-3.sh|before the end'
+expect "--record: a skipped check" recorded 'skip|1|skills/a/scripts/test-5.sh|skip - two (no tool)'
 lines_are() { [ "$(LC_ALL=C awk 'END { print NR }' "$W/record.tsv")" = "$1" ]; }
-expect "--record: nothing else, also after the runs alone" lines_are 6
+expect "--record: nothing else, also after the runs alone" lines_are 10
 run --matrix --record "$W/record.tsv" a
-expect "--record: the file is written anew" lines_are 12
+expect "--record: the file is written anew" lines_are 20
 expect "--record: the second environment" recorded 'suite|2|skills/a/scripts/test-1.sh|PASS|2|0|-'
 expect "--record: a file that cannot be written: exit 2" usage_error 'cannot write ' --record "$W/none/record.tsv"
 
@@ -637,7 +645,10 @@ echo "== --all-checks"
 repo checks
 good skills/a/scripts/test-a.sh 1
 good skills/b/scripts/test-b.sh 1
-mkdir -p skills/c skills/gone skills/turned
+mkdir -p skills/c skills/gone skills/turned skills/from
+echo x >skills/c/other.md
+echo "a file that moves to another skill" >skills/from/moves.md
+echo "a file that stays" >skills/from/stays.md
 echo x >skills/c/SKILL.md
 echo x >skills/gone/SKILL.md
 echo x >skills/turned/SKILL.md
@@ -677,6 +688,8 @@ git checkout -q -b other && echo more >>text.txt && commit other
 git update-ref refs/remotes/origin/main HEAD
 git checkout -q -
 echo y >skills/c/SKILL.md
+echo y >skills/c/other.md
+mkdir skills/to && git mv skills/from/moves.md skills/to/moves.md
 rm -r skills/gone skills/turned
 ln -s c skills/turned
 commit second
@@ -685,7 +698,14 @@ echo new >"skills/d d/new.txt"
 echo loose >skills/loose.txt
 run --all-checks
 expect "changed skills: committed and untracked, not one that is gone or a link now, nor a file" \
-	called "shellcheck --base $FIRST -- c d d"
+	called "shellcheck --base $FIRST -- c from to d d"
+# A file system that ignores case finds skills/CC for skills/cc.
+mkdir skills/CC && echo x >skills/CC/SKILL.md && commit upper
+git mv skills/CC skills/cc.tmp && git mv skills/cc.tmp skills/cc
+run --all-checks --base HEAD
+expect "a skill whose name changed in case only: as it is spelled now" \
+	called "shellcheck --base $(git rev-parse HEAD) -- cc"
+git reset -q --hard HEAD~1
 run --all-checks b
 expect "a named skill: only this one" called "shellcheck --base $FIRST -- b"
 expect "a named skill: Python syntax of its files only" has_re '^PASS  Python syntax \(1 files, '
@@ -710,6 +730,13 @@ expect "Python syntax: exit 1" exited 1
 expect "Python syntax: the file and the error" has_re '^    \| skills/b/scripts/b\.py: SyntaxError: '
 run --all-checks a
 expect "Python syntax: not of a skill that is not named" exited 0
+git checkout -q -- skills/b
+echo 'return 1' >skills/b/scripts/b.py
+echo 'print(' >skills/b/scripts/new.py
+run --all-checks b
+expect "Python syntax: what only the compiler refuses" has_re '^    \| skills/b/scripts/b\.py: SyntaxError: .*return'
+expect "Python syntax: an untracked file" has_re '^    \| skills/b/scripts/new\.py: SyntaxError: '
+rm skills/b/scripts/new.py
 git checkout -q -- skills/b
 printf 'match 1:\n    case 1:\n        pass\n' >skills/a/scripts/a.py
 run --all-checks --matrix a
@@ -745,6 +772,20 @@ expect "lines that differ in white space only: named" has_line 'NOTE: lines that
 expect "lines that differ in white space only: exit 0" exited 0
 expect "a file with another change: not named" lacks 'white space only: top.py'
 git checkout -q -- .
+printf 'one\ntwo\nthree\nfour\nfive\n' >long.txt && commit long
+git mv long.txt renamed.txt
+printf 'one\n\ttwo\nthree\nfour\nfive\n' >renamed.txt
+run --all-checks --base HEAD a
+expect "white space only, in a renamed file: named" has_line \
+	'NOTE: lines that differ in white space only: long.txt => renamed.txt'
+git reset -q --hard HEAD~1
+# A repository in the tree without a commit: git add and git diff refuse it.
+git init -q nested
+run --all-checks a
+expect "git cannot compare: exit 1" exited 1
+expect "git cannot compare: a check that failed" has_re '^FAIL  git diff --check  '
+expect "git cannot compare: the summary is there" has_re '^runs: 1 passed, 0 failed'
+rm -rf nested
 
 expect "--base without --all-checks" usage_error '--base goes with --all-checks' --base HEAD
 expect "--base that is no commit" usage_error 'not a commit: nope' --all-checks --base nope

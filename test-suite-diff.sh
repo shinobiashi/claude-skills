@@ -197,6 +197,66 @@ run HEAD m
 expect "the tool keeps its bit in both versions" has_line '  old  test-m.sh  passed=1 failed=1  <- exit 1; failed is 1'
 expect "the tool keeps its bit: exit 0" exited 0
 
+echo "== what the old version looks like"
+repo links
+mkdir -p skills/l "$W/outside"
+echo text >skills/l/SKILL.md
+commit "no scripts yet"
+suite skills/l/scripts/real.sh <<'EOS'
+check "the link is a link" test -L "$HERE/link"
+finish
+EOS
+ln -s real.sh skills/l/scripts/test-l.sh
+ln -s ../SKILL.md skills/l/scripts/link
+run HEAD l
+expect "no scripts/ in the old version: exit 0" exited 0
+expect "a suite that is a link to a file that the old version lacks: it runs there too" has_line \
+	'  old  test-l.sh  passed=0 failed=1  <- exit 1; failed is 1; no check passed'
+expect "a link in the working tree stays a link" has_line '  now  test-l.sh  passed=1 failed=0'
+rm -r skills/l/scripts
+echo precious >"$W/outside/test-precious.sh"
+ln -s "$W/outside" skills/l/scripts
+commit "scripts is a link"
+rm skills/l/scripts
+suite skills/l/scripts/test-l.sh <<<'check "one" true; finish'
+run HEAD l
+expect "scripts/ is a link in the old version: exit 2" exited 2
+expect "scripts/ is a link in the old version: said" has 'suite-diff.sh: skills/l/scripts is a symbolic link in '
+expect "scripts/ is a link in the old version: nothing is written there" \
+	test "$(cd "$W/outside" && echo *):$(cat "$W/outside/test-precious.sh")" = 'test-precious.sh:precious'
+
+echo "== a check that the working tree skips"
+repo skipped
+mkdir -p skills/k/scripts
+echo 1 >skills/k/scripts/version
+suite skills/k/scripts/test-k.sh <<'EOS'
+check "one" true
+if [ "$(cat "$HERE/version")" = 1 ]; then check "needs a tool" false; else echo "  skip - needs a tool (not here)"; fi
+finish
+EOS
+commit old
+echo 2 >skills/k/scripts/version
+run HEAD k
+expect "skipped now: under its heading" has 'Skipped with the working tree (a check named above that is skipped there'
+expect "skipped now: the line" has_line '  test-k.sh: skip - needs a tool (not here)'
+echo 1 >skills/k/scripts/version
+run HEAD k
+expect "skipped by neither: no heading" lacks 'Skipped with the working tree'
+
+echo "== one suite at a time"
+repo alone
+for n in 1 2 3; do
+	suite "skills/o/scripts/test-$n.sh" <<'EOS'
+check "no other suite is running" mkdir "$MARKS/busy"
+sleep 0.3
+rmdir "$MARKS/busy"
+finish
+EOS
+done
+commit first
+run HEAD o
+expect "one at a time, with both versions" lacks 'failed=1'
+
 echo "== a suite that does not reach its end"
 repo stops
 mkdir -p skills/s/scripts
@@ -210,6 +270,7 @@ commit old
 echo 2 >skills/s/scripts/version
 run HEAD s
 expect "stopped without a FAIL line: exit 1" exited 1
+expect "stopped: it is not said that the tests do not catch it" has 'but a suite stopped before its end there: it says nothing about the change'
 expect "stopped: the reason" has_line '  old  test-s.sh  <- exit 3; no result line: the checks after that did not run. The end of its output:'
 expect "stopped: the end of its output" has_line '      | about to stop'
 suite skills/s/scripts/test-s.sh <<'EOS'
@@ -250,6 +311,30 @@ expect "twice: the old version only" has_line '  test-t.sh: the same name  (2 ti
 expect "twice: once with both" has_line '  test-t.sh: the same name'
 expect "twice: a name with a tab" has_line "  test-t.sh: a$(printf '\t')tab"
 expect "twice: not in the other suite" lacks '  test-u.sh: the same name'
+
+echo "== bytes that are not UTF-8"
+# A locale in which LC_ALL=C makes a difference: awk trips on such a byte there. In others these
+# checks would pass without it.
+UTF8_LOCALE=
+for l in en_US.UTF-8 C.UTF-8 $(locale -a 2>/dev/null | LC_ALL=C grep -iE 'utf-?8'); do
+	if ! printf 'FAIL\ta\377b\n' | LC_ALL="$l" awk '{ sub(/\t.*/, ""); print }' >/dev/null 2>&1; then
+		UTF8_LOCALE="$l"
+		break
+	fi
+done
+if [ -z "$UTF8_LOCALE" ]; then
+	echo "  skip - bytes that are not UTF-8 (no locale here in which awk trips on them)"
+else
+	suite skills/t/scripts/test-t.sh <<'EOS'
+if [ "$(cat "$HERE/version")" = 1 ]; then F=1; printf '  FAIL - a\377b\n'; else check "one" true; echo; printf '  skip - c\377d\n'; fi
+check "two" true
+finish
+EOS
+	LC_ALL="$UTF8_LOCALE" run HEAD t test-t.sh
+	expect "a name that is not UTF-8: exit 0" exited 0
+	expect "a name that is not UTF-8: named" has_line "$(printf '  test-t.sh: a\377b')"
+	expect "a skipped check that is not UTF-8: named" has_line "$(printf '  test-t.sh: skip - c\377d')"
+fi
 
 echo "== names and usage"
 repo names
@@ -312,10 +397,25 @@ printf '#!/bin/sh\nexit 1\n' >"$W/hooks/pre-commit"
 chmod +x "$W/hooks/pre-commit"
 printf '[core]\n\thooksPath = %s\n\texcludesFile = %s\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n' \
 	"$W/hooks" "$W/excludes" >"$GIT_CONFIG_GLOBAL"
-echo 'nothing-here' >"$W/excludes"
+echo 'scripts' >"$W/excludes"
 run HEAD c
-expect "with a hook that refuses and signing that fails: exit 0" exited 0
+expect "with a hook that refuses, signing that fails and an ignore file that names scripts/: exit 0" exited 0
 : >"$GIT_CONFIG_GLOBAL"
+# A TMPDIR inside the repository under test, and a git init that fails: git finds the repository above.
+cat >"$FAKEBIN/git" <<EOS
+#!/bin/sh
+for a in "\$@"; do [ "\$a" != init ] || exit 1; done
+exec "$(command -v git)" "\$@"
+EOS
+chmod +x "$FAKEBIN/git"
+mkdir "$R/inside"
+TMPDIR="$R/inside" run HEAD c
+rm "$FAKEBIN/git"
+expect "git init fails: exit 2" exited 2
+expect "git init fails: said" has 'suite-diff.sh: could not make a repository of the old version'
+rmdir "$R/inside"
+no_commit() { [ "$(git rev-parse HEAD)" = "$HEAD_BEFORE" ] && [ "$(git status --porcelain)" = ' M skills/c/scripts/version' ]; }
+expect "git init fails: the repository above gets no commit" no_commit
 mkdir "$W/other" "$R/rel"
 printf '#!/bin/sh\nFAKE_BASH=other exec "%s" "$@"\n' "$(command -v bash)" >"$W/other/mybash"
 chmod +x "$W/other/mybash"
@@ -382,6 +482,8 @@ gone() {
 		case "$stat" in '' | Z*) ;; *) return 1 ;; esac
 	done <"$MARKS/pids"
 }
+# soon: the script did not wait for the suite to end by itself.
+soon() { [ "$TOOK" -lt 20 ]; }
 # signalled SIG: start the script, send SIG once the suite runs, and wait for its end. With GROUP=1 to
 # its process group, as Ctrl-C in a terminal does.
 signalled() {
@@ -396,7 +498,9 @@ signalled() {
 	done
 	kill "-$1" -- "${GROUP:+-}$pid"
 	RC=0
+	SECONDS=0
 	wait "$pid" 2>/dev/null || RC=$?
+	TOOK="$SECONDS"
 	OUT="$(cat "$W/out")"
 }
 for pair in INT:130 QUIT:131 TERM:143 HUP:129; do
@@ -404,6 +508,7 @@ for pair in INT:130 QUIT:131 TERM:143 HUP:129; do
 	signalled "$sig"
 	expect "$sig: exit ${pair##*:}" exited "${pair##*:}"
 	expect "$sig: the suite and what it started are gone" gone
+	expect "$sig: they were stopped" soon
 	expect "$sig: work directories removed" cleaned
 done
 GROUP=1 signalled INT
