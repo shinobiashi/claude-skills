@@ -587,6 +587,12 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `jetpack-boost-css-check`: 描画と判定の残り（issue #50 の 8 件）と、その確認で見つかったリダイレクトの不具合。
+  - WP-CLI 3 で、リダイレクトするページの行き先が出なかった（`The page redirected (302 ). Pass --path /` と、誤った案内になった）。WP-CLI 3 は `wp_redirect` のフィルターで必ず `false` を返すので、`wp_redirect()` が `true` のときだけ `exit` するコードはそのまま描画を続け、本番ではリダイレクトするページが exit 0 になってもいた。`render.php` が、WP-CLI のそのフィルターだけを外す。プラグインが自分で止めたリダイレクトは、本番と同じく、リダイレクトとして扱わない。
+  - `run.sh` は、WP-CLI の出力を読む awk や sed が失敗したら exit 2 で止まる。以前は、ページの範囲が空のまま進み、CSS の無いページと同じ扱いになって、判定が `--absent` だけなら exit 0 になった。ページの外を読む awk が失敗すると、`ROLLBACK` の失敗も見落とした。
+  - SKILL.md に足した・直した説明: `wp` アクションの優先度 10 の中では、本番と順番が違うことがある（`init` などで後から登録されたコールバック）。https のサイトで `--url` が無くて止まるとき、このスクリプトは何も書かないが、ほかのプラグインの `shutdown` の書き込みは残る。連結から外れるのはコアに限らず、`/` で始まる相対 src の CSS で、その理由も書いた。CSS の無いページで exit 0 になる条件（判定が 1 つ以上あり、すべて `--absent`。`run.sh --help` と `head-report.py` の説明も）。下の issue #13 のエントリーの「フックは Boost と同じく」「何も書かない」「コア CSS」は、この説明のとおりに読む。
+  - 確かめた環境に、Boost 4.10.3・WordPress 7.2・WP-CLI 3.0.1・MySQL 8.0 を足した。同じサイトで Boost を有効にして取った HTML と、一覧が同じだった（http の 2 ページと https の 1 ページ）。`npx wp-env run` 越しは確かめていない。
+  - テスト: 正しくない UTF-8 の場面は、`LC_ALL=C` の有無で実際に結果が変わるロケールを探して使い、無ければ `skip` と出す（`en_US.UTF-8` が無い環境では、守りを外しても通っていた）。本文にある開始の印の後の判定を、error の行が無い場面に移した。
 - `wp-i18n`（1.2.1）: `po-add-entry.py`・`po-remove-entry.py` が、コードにある文字列を見落とさないようにした。`po-remove-entry.py` は、見落とした文字列を「使われていない」とみなして、使用中の訳を消していた。
   - コードの探し方を変えた。以前は、文字列を PHP の書き方に直して `git grep` で行ごとに探していた。今は PHP のファイルから gettext の呼び出しを読み、第 1 引数を PHP と同じ規則で元の文字列に戻して比べる。以前の版が見落としていたのは、次の書き方。
     - 改行を含む文字列（`"a\nb"` も、ソースの中の本物の改行も）。改行で分けた 1 行ずつを別の語として探すので、空行があると全ファイルの全行に当たり、`note: … has the string, but not as the first argument of a gettext call` を大量に出してもいた（Japanized-for-WooCommerce #451 で約 72,000 行）
