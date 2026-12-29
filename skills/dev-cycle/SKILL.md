@@ -727,8 +727,8 @@ commit/push・GitHub への反映」。**ターンが完結してから次のタ
 - **`<T>`** は、現在の HEAD を作った直近の push の直前時刻(`gate-round.sh push` が出力する)。前のターンで修正が無く push も無かったなら、前のターンの `<T>` のまま
 - **対象スレッドの絞り込み**: `gate-threads.sh list` / `status` は全 bot のスレッドを返す。そのターンの bot の author
   (Codex: `chatgpt-codex-connector`、Copilot: `copilot-pull-request-reviewer`)だけを対象にする。`bodies` は Copilot のターンに読む。
-  ただし Codex のターンでも、`status` の `other commits` の行に未判定のレビューがあれば読み、そのターンの指摘として仕分ける(次の push で
-  `<T>` が変わると出なくなる)。
+  ただし Codex のターンでも、`status` の 2 つの `copilot review bodies` の行のどちらかに未判定のレビューがあれば、本文とそのスレッドを読み、
+  そのターンの指摘として仕分ける(push に付く自動のレビューなど。次の push で `<T>` が変わると出なくなる)。
   他の bot が前のターンで保留にして未解決のまま残したスレッドは判断済みなので対象外
 - **記録**: ターン番号 n は通しの連番(G1 = 1 ターン目)。`G<n>.md` の見出しの下に `- bot: Codex(2 回目)` のように書く。
   指摘 ID は `G<n>-<k>`。状態ファイルには各 bot の依頼回数と「次のターン」を書く

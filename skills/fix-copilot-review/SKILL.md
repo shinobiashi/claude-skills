@@ -81,7 +81,7 @@ S='<Base directory for this skill>/scripts/gate-threads.sh'
 "$S" reply '<PR>' '<THREAD_ID>' '<BODY_FILE|->'    # 保留した指摘: 返信のみ（Resolve しない）
 ```
 
-`status` / `bodies` は系統 B（レビュー本文）の入口で、手順 2b の GraphQL を手書きせずに済む
+`status` / `bodies` は系統 B（レビュー本文）の入口で、GraphQL を手書きせずに済む
 （`bodies` は HTML を落とし、File summaries の表は指摘の無い行だけ落として判定見出し・総評・
 `**Critical/High/Moderate/Medium/Minor/Low:**` 付きの表セル・`Suppressed comments` を表示する
 — 表セルにしか指摘が無い回（PR #60 の G1 ラウンド）を読み落とさないため。`SINCE` は包含比較）。
@@ -162,12 +162,24 @@ S='<Base directory for this skill>/scripts/gate-threads.sh'
 
 `SINCE`（UTC）は次のように決める:
 
-- 前回の対応サマリコメント（手順 7）がある: そこに書いた、いちばん新しい対応コミットの日時。
-  `TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd '<sha>'`
-- 無い（初めて対応する）: PR の作成日時。`gh pr view '<PR>' --json createdAt --jq .createdAt`
+- 前回の対応サマリコメント（手順 7）に「読んだ Copilot の review」の提出日時がある: その日時。包含比較なので、その review も
+  もう一度出る（見出しの ID で見分けて飛ばす）
+- 無い（初めて対応する、記録が無い）: PR の作成日時。`gh pr view '<PR>' --json createdAt --jq .createdAt`
 
-出てきた review は、`(not head)` の付いたものも含めてすべて読む。複数の review に繰り返し載っている指摘は 1 件と数え、
-今のコードで直っているものと、前回の対応サマリコメントで扱ったものは除く。
+対応コミットの日時は使わない。前回読んだ後、コミットの前に届いた review が抜ける。
+
+出てきた review は、`(not head)` の付いたものも含めてすべて読む。複数の review に繰り返し載っている指摘は 1 件と数え、次のものを除く:
+
+- 今のコードで直っているもの
+- 前回までの対応サマリコメントに「対応済み」か「対応不要」と書いたもの（`dev-cycle` のラウンドのサマリコメントと最終報告も、
+  同じように扱う。`dev-cycle` が理由を付けて保留にしたものは、
+  その見直しを頼まれたのでなければ、判断済みと数える）
+
+このスキルのサマリコメントに「保留」と書いた本文指摘は除かない。スレッドが無く、`SINCE` より前の review にしか載っていないことも
+あるので、サマリコメントから拾って本文指摘に数える。
+
+`gate-threads.sh` は、`gh repo view` が返すリポジトリの PR を見る。fork から出した PR などで、PR のリポジトリと違うときは、
+`gh repo set-default '<OWNER>/<REPO>'` で合わせてから読む（`GH_REPO` では変わらない）。
 
 本文の構造（実際の Copilot review で確認済みの形式）:
 
@@ -323,8 +335,10 @@ Copilot の再レビュー依頼（`gh pr edit <N> --add-reviewer @copilot`）�
   （`https://github.com/<owner>/<repo>/pull/<N>#discussion_r<databaseId>`）
 - 本文指摘を扱った場合は、元の review へのリンク
   （`https://github.com/<owner>/<repo>/pull/<N>#pullrequestreview-<review databaseId>`、
-  GraphQL の `url` と同じ）と Copilot の判定見出し（例: `Needs a closer look`）、
+  `bodies` が見出しの次の行に出す URL と同じ）と Copilot の判定見出し（例: `Needs a closer look`）、
   各本文指摘の `path:line` と処理結果（修正コミット / 対応不要とその理由 / 保留）
+- 読んだ Copilot の review のうち、いちばん新しいものの ID と提出日時（`bodies` の見出しのとおり、UTC で。次に実行するときの
+  手順 2b の `SINCE` になる。例: `読んだ Copilot の review: 6437355624（2026-12-21T09:00:28Z）まで`）
 - 対応コミットのハッシュ
 - 何をどう修正したか（指摘されていた問題と修正方法を 2〜4 行で）
 - テスト・lint の実行結果（例:「既存の単体テスト84件すべてパス」）
