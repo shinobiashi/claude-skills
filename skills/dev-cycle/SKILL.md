@@ -482,12 +482,12 @@ TIMEOUT(exit 1)なら「人間に確認する条件」(`--wait-only` で待ち�
 ```bash
 S=~/.claude/skills/fix-copilot-review/scripts/gate-threads.sh
 
-"$S" list <N> <T>             # 今回の新規指摘だけを TSV(thread_id / author / path / line / url)で
-"$S" show <THREAD_ID>         # 1 件の本文を読む
-"$S" status <N> <T>           # bot ごとの件数 + 現 HEAD への Copilot レビュー本文の件数(収束判定用)
-"$S" bodies <N> <T>           # 現 HEAD への Copilot レビュー本文(URL / 判定見出し / Suppressed comments)
-"$S" done  <N> <THREAD_ID> reply.md   # 修正した指摘: 返信してから Resolve
-"$S" reply <N> <THREAD_ID> reply.md   # 保留した指摘: 返信のみ(Resolve しない)
+"$S" list '<N>' '<T>'             # 今回の新規指摘だけを TSV(thread_id / author / path / line / url / Copilot の重大度)で
+"$S" show '<THREAD_ID>'         # 1 件の本文を読む
+"$S" status '<N>' '<T>'           # bot ごとの件数 + T 以降の Copilot レビュー本文の件数(現 HEAD / ほかのコミット。収束判定用)
+"$S" bodies '<N>' '<T>'           # T 以降の Copilot レビュー本文(URL / 判定見出し / 指摘ごとの重大度 / Suppressed comments)
+"$S" done  '<N>' '<THREAD_ID>' reply.md   # 修正した指摘: 返信してから Resolve
+"$S" reply '<N>' '<THREAD_ID>' reply.md   # 保留した指摘: 返信のみ(Resolve しない)
 ```
 
 - `<T>` は Step 6 で `--since` に渡した push 直前の時刻。`list` は「最初のコメントが `T` 以降
@@ -499,19 +499,25 @@ S=~/.claude/skills/fix-copilot-review/scripts/gate-threads.sh
   でも本文に指摘が残る)。`status` の `copilot review bodies (head, since)` が `with findings` 1 件以上
   なら `bodies` で本文を読み、スレッドと同じく `G<n>-<k>` を振って仕分ける。返信先スレッドが無いので
   対応結果は PR のラウンドサマリコメントと `G<n>.md` に書く(Resolve 対象も無い)
+- **Copilot は、依頼していない push にもレビューすることがある**。修正のコミットへのレビューは、記録用 `docs:` コミットなど
+  次の push の後に届くと、現 HEAD へのものではなくなる(saai-knowledge PR #122)。`status` の
+  `copilot review bodies (other commits, since)` の行も見て、`with findings` が 1 件以上なら `bodies` で `(not head)` の付いた本文を読み、
+  そのラウンドの指摘として仕分ける。今のコードで直っているものは「既に対応済み」にする
 - 前ラウンドで保留にした未解決スレッドは対象外(判断済み)。人間が ID で指示した時だけ対象に戻す
 - 人間のレビュアーのコメントがあれば「人間に確認する条件」
 - **確認ゲートの前に `status` をもう一度取る**。修正と品質チェックの間に、`--copilot-settle` の窓より遅れて
   Copilot の追加レビューが届くことがある。件数が増えていれば、その指摘もこのラウンドで仕分ける
 
 **2. 収束判定**: 新規指摘が 0 件の bot は**収束**とし、以降その bot には依頼しない。Copilot は
-「新規スレッド 0 件」だけでは収束にしない — `status` の本文件数が `with findings` 0 件(または本文を
-読んで既出・対応済みの指摘しか無い)ことを合わせて確認する。
+「新規スレッド 0 件」だけでは収束にしない — `status` の本文件数が、現 HEAD の行とほかのコミットの行の両方で
+`with findings` 0 件(または本文を読んで既出・対応済みの指摘しか無い)ことを合わせて確認する。
 新規指摘を**すべて保留にした**(修正が 1 件も無かった)bot も、新規指摘があった以上は**未収束**。「直すものが
 無かった」は収束ではない(8 を参照)。
 
 **3. 仕分け**(レビュー基準(「プロジェクト設定の読み取り」参照)の重大度で自分で再判定する。
-bot の重大度を鵜呑みにしない。該当ファイルと周辺コードを読み、指摘が妥当か検証してから決める):
+bot の重大度を鵜呑みにしない。該当ファイルと周辺コードを読み、指摘が妥当か検証してから決める。
+Copilot の重大度(`list` の末尾の列、`bodies` の `[High]` など)が自分の判定と違うときは、ラウンド報告と `G<n>.md` の重大度に
+`Low(Copilot: High)` のように両方を書く):
 
 | 区分 | 条件 | 扱い |
 |---|---|---|
