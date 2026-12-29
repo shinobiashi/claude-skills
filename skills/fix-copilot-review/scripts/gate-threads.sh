@@ -53,7 +53,7 @@
 #
 # Copilot also reviews pushes nobody asked it to review, and such a review can
 # arrive after the next push has moved the head (issue #79: the review of a fix
-# commit landed two minutes after the push of the record commit on top of it).
+# commit landed 2 min 43 s after the push of the record commit on top of it).
 # With SINCE, `status` counts those on a line of their own and `bodies` prints
 # them: they are this round's findings too, but not the answer of the head.
 #
@@ -177,13 +177,15 @@ cmd_show() {
 # so the parsing never aborts the whole listing.
 # The callers run this where bash ignores -e, so each step reports its own
 # failure: a list of reviews that could not be read must not look like none.
+# A PR without reviews answers `[]`, so no page at all is a failure too.
 all_copilot_reviews() {
 	local pr="${1:?PR number required}" slug
 
 	slug="$(repo_slug)" || return 1
 
 	gh api --paginate "repos/$slug/pulls/$pr/reviews" | jq -c -s '
-		[ .[][]
+		if length == 0 then error("the reviews API answered with nothing") else . end
+		| [ .[][]
 		  | select(.user.login == "copilot-pull-request-reviewer[bot]")
 		  | .body = (.body // "") ]
 		| sort_by(.submitted_at)'

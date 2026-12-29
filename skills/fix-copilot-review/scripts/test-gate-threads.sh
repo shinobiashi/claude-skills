@@ -64,6 +64,9 @@ case "$args" in
     echo '{"headRefOid":"cccccccccccccccccccccccccccccccccccccccc"}' | answer ;;
   "api --paginate repos/o/r/pulls/7/reviews")
     # quiet: fail with nothing on stdout. partial: a page, then the failure.
+    # empty: succeed with nothing on stdout. none: a PR without reviews.
+    [ "${FAKE_FAIL_REVIEWS:-}" != "empty" ] || exit 0
+    if [ "${FAKE_FAIL_REVIEWS:-}" = "none" ]; then echo '[]'; exit 0; fi
     [ "${FAKE_FAIL_REVIEWS:-}" != "quiet" ] || fail
     cat "$FAKE_DIR/reviews-1.json"
     [ "${FAKE_FAIL_REVIEWS:-}" != "partial" ] || fail
@@ -219,7 +222,7 @@ expect "status with nothing since says 0 for the head" has_line "$(line 'copilot
 expect "and 0 for the other commits" has_line "$(line 'copilot review bodies (other commits, since)' '0 reviews, 0 with findings to read — see: bodies')"
 
 echo "== what cannot be read is an error, not a zero or a -"
-for how in quiet partial; do
+for how in quiet partial empty; do
 	export FAKE_FAIL_REVIEWS="$how"
 	run list 7
 	expect "list stops when the reviews cannot be read ($how)" rc_is 1
@@ -234,6 +237,13 @@ for how in quiet partial; do
 	expect "and counts no review ($how)" hasnt "review bodies"
 	unset FAKE_FAIL_REVIEWS
 done
+export FAKE_FAIL_REVIEWS=none
+run list 7
+expect "a PR without reviews is not an error" rc_is 0
+expect "and its threads have no severity" severity_is T101 -
+run status 7 "$SINCE"
+expect "status says 0 for it" has_line "$(line 'copilot review bodies (head, since)' '0 reviews, 0 with findings to read — see: bodies')"
+unset FAKE_FAIL_REVIEWS
 for how in FAKE_FAIL_HEAD FAKE_NO_HEAD FAKE_FAIL_REPO; do
 	export "$how=1"
 	run bodies 7 "$SINCE"

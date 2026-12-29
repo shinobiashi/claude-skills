@@ -588,11 +588,12 @@
 
 ### Fixed
 - `fix-copilot-review`: `gate-threads.sh` が、Copilot のレビューと重大度を取りこぼしていた（issue #79・#104）。
-  - `status`・`bodies` に `SINCE` を渡すと、現 HEAD 以外のコミットへの、`SINCE` 以降の Copilot のレビューも出す。以前は現 HEAD へのものだけを見ていたので、修正のコミットへの自動レビューが次の push の後に届くと、どのラウンドでも出なかった（saai-knowledge PR #122）。`bodies` は見出しに `(not head)` を付け、`status` は `copilot review bodies (other commits, since)` の行で別に数える。現 HEAD の行の意味と、`SINCE` を渡さないときの出力は変わらない。
+  - `status`・`bodies` に `SINCE` を渡すと、現 HEAD 以外のコミットへの、`SINCE` 以降の Copilot のレビューも出す。以前は現 HEAD へのものだけを見ていたので、修正のコミットへの自動レビューが次の push の後に届くと、どのラウンドでも出なかった（saai-knowledge PR #122）。`bodies` は見出しに `(not head)` を付け、`status` は `copilot review bodies (other commits, since)` の行で別に数える。現 HEAD の行の意味と、`SINCE` を渡さないときに対象にするレビュー（現 HEAD へのものだけ）は変わらない。
   - `bodies` は、指摘ごとの重大度の画像を `[High]` の形の文字で残す。以前は HTML と一緒に消えていた。
   - `list` の末尾に `severity` の列を足した。Copilot の重大度はスレッドには書かれていないので、レビューの本文から拾う。issue の案は現 HEAD への最新のレビューだけを見るものだが、レビューはその時点で未解決の指摘しか並べない（payjp-for-wc PR #67 では、Copilot のスレッド 23 件のうち、最新の 1 本に載っているのは 4 件。全部のレビューを合わせると 23 件）ので、PR の全部のレビューから拾い、食い違えば新しいものを採る。無ければ `-`（Codex のスレッドはいつも `-`）。
-  - **動作の変更**: `list` もレビューを読むようになったので、レビューを読めないときは、スレッドを読めてもエラーで止まる（`-` と見分けられるように）。`status`・`bodies` は、PR の HEAD が分からないとき、0 件と出さずに止まる。
+  - **動作の変更**: `list` もレビューを読むようになったので、レビューを読めないとき（API が何も返さないときを含む）は、スレッドを読めてもエラーで止まる（`-` と見分けられるように）。`status`・`bodies` は、PR の HEAD が分からないとき、0 件と出さずに止まる。
   - 引数なしで出る使い方の説明が、途中（44 行目）で切れていた。
+  - 手順 2b は、最新のレビュー 1 件を GraphQL で読む形から、`SINCE` を渡した `status`・`bodies` で、前回の対応より後のレビューをすべて読む形に変えた。
   - 手順には、Copilot の重大度を一覧に書くこと、自分の判断と違えば両方をユーザーに見せること、「Critical / High だけ相談する」のような取り決めでは、どちらかが High 以上なら相談することを足した。
   - `scripts/test-gate-threads.sh` を足した（偽の `gh`。`gate-threads.sh` にはテストが無かった）。
 - `dev-cycle`: ゲートの手順（Step 7）に、現 HEAD 以外のコミットへの Copilot のレビューもそのラウンドの指摘として仕分けることと、Copilot の重大度が自分の判定と違えば報告に両方を書くことを足した（issue #79・#104）。

@@ -490,6 +490,7 @@ S=~/.claude/skills/fix-copilot-review/scripts/gate-threads.sh
 "$S" reply '<N>' '<THREAD_ID>' reply.md   # 保留した指摘: 返信のみ(Resolve しない)
 ```
 
+- `<…>` を値に置き換えるときは単一引用符を残し、値の中の `'` は `'\''` と書く
 - `<T>` は Step 6 で `--since` に渡した push 直前の時刻。`list` は「最初のコメントが `T` 以降
   (包含)の未解決スレッド」= 今回の新規指摘に絞り、ページングは最後まで辿る。author が bot
   (GraphQL の login は `copilot-pull-request-reviewer` / `chatgpt-codex-connector`)のものに
@@ -502,7 +503,8 @@ S=~/.claude/skills/fix-copilot-review/scripts/gate-threads.sh
 - **Copilot は、依頼していない push にもレビューすることがある**。修正のコミットへのレビューは、記録用 `docs:` コミットなど
   次の push の後に届くと、現 HEAD へのものではなくなる(saai-knowledge PR #122)。`status` の
   `copilot review bodies (other commits, since)` の行も見て、`with findings` が 1 件以上なら `bodies` で `(not head)` の付いた本文を読み、
-  そのラウンドの指摘として仕分ける。今のコードで直っているものは「既に対応済み」にする
+  そのラウンドの指摘として仕分ける。今のコードで直っているものは「既に対応済み」にする。push の後に同じ `T` で `status` を取ると
+  (7 の `publish --since` の最後の表示も)、そのラウンドで判定し終えたレビューもこの行に入る。`bodies` の見出しの ID で、判定済みかを見分ける
 - 前ラウンドで保留にした未解決スレッドは対象外(判断済み)。人間が ID で指示した時だけ対象に戻す
 - 人間のレビュアーのコメントがあれば「人間に確認する条件」
 - **確認ゲートの前に `status` をもう一度取る**。修正と品質チェックの間に、`--copilot-settle` の窓より遅れて
@@ -724,7 +726,9 @@ commit/push・GitHub への反映」。**ターンが完結してから次のタ
   timeout は 1800000ms
 - **`<T>`** は、現在の HEAD を作った直近の push の直前時刻(`gate-round.sh push` が出力する)。前のターンで修正が無く push も無かったなら、前のターンの `<T>` のまま
 - **対象スレッドの絞り込み**: `gate-threads.sh list` / `status` は全 bot のスレッドを返す。そのターンの bot の author
-  (Codex: `chatgpt-codex-connector`、Copilot: `copilot-pull-request-reviewer`)だけを対象にする。`bodies` は Copilot のターンだけ読む。
+  (Codex: `chatgpt-codex-connector`、Copilot: `copilot-pull-request-reviewer`)だけを対象にする。`bodies` は Copilot のターンに読む。
+  ただし Codex のターンでも、`status` の `other commits` の行に未判定のレビューがあれば読み、そのターンの指摘として仕分ける(次の push で
+  `<T>` が変わると出なくなる)。
   他の bot が前のターンで保留にして未解決のまま残したスレッドは判断済みなので対象外
 - **記録**: ターン番号 n は通しの連番(G1 = 1 ターン目)。`G<n>.md` の見出しの下に `- bot: Codex(2 回目)` のように書く。
   指摘 ID は `G<n>-<k>`。状態ファイルには各 bot の依頼回数と「次のターン」を書く

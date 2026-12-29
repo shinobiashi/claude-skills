@@ -89,8 +89,8 @@ S='<Base directory for this skill>/scripts/gate-threads.sh'
 どのコミットへの review を対象にするかは、`SINCE` の有無で変わる:
 
 - `SINCE` なし: PR の現 HEAD への review だけ
-- `SINCE` あり: 現 HEAD へのものに加えて、`SINCE` 以降に提出された、ほかのコミットへの review も。`bodies` は見出しに
-  `(not head)` を付け、`status` は `copilot review bodies (other commits, since)` の行で別に数える。
+- `SINCE` あり: `SINCE` 以降に提出された review を、どのコミットへのものでも。現 HEAD 以外へのものは、`bodies` が見出しに
+  `(not head)` を付け、`status` が `copilot review bodies (other commits, since)` の行で別に数える。
   Copilot は依頼していない push もレビューし、その review が次の push の後に届くことがある（saai-knowledge PR #122 では、
   修正のコミットへの review が、次の push の約 3 分後に届いた）。HEAD へのものではなくても、読んで評価する
 
@@ -99,6 +99,7 @@ S='<Base directory for this skill>/scripts/gate-threads.sh'
 並べないので、PR の全部の review から拾い、食い違えば新しい review のものを採る。`-` は、重大度がどの本文にも無かったもの
 （Codex などほかの bot のスレッドは、いつも `-`）。review を読めなかったときは `-` にせず、エラーで止まる。
 
+`<…>` を値に置き換えるときは単一引用符を残し、値の中の `'` は `'\''` と書く。
 `--dry-run` を付けると書き込み系コマンドの実行内容だけを表示する。`done` は返信が失敗したら
 Resolve しない（説明のないままスレッドを閉じないため）。PR 本文への対応サマリコメント
 （手順 7）も同じ理由で `gh pr comment <PR> --body-file <ファイル>` を使い、`--body` に直接
@@ -150,31 +151,23 @@ query {
 
 #### 2b. Copilot レビュー本文の取得（系統 B）
 
-Copilot（login `copilot-pull-request-reviewer`）の review を取得し、**最新の 1 件**
-（`submittedAt` が最大のもの）の `body` を読む:
+`gate-threads.sh` で、`SINCE` を渡して読む。`SINCE` が無いと現 HEAD への review しか出ず、修正のコミットへの review が
+次の push の後に届いたときに読み落とす:
 
 ```bash
-gh api graphql -f query='
-query {
-  repository(owner: "<OWNER>", name: "<REPO>") {
-    pullRequest(number: <N>) {
-      reviews(last: 20) {
-        nodes {
-          databaseId
-          url
-          state
-          submittedAt
-          body
-          author { login }
-          comments(first: 1) { totalCount }
-        }
-      }
-    }
-  }
-}' --jq '.data.repository.pullRequest.reviews.nodes
-        | map(select(.author.login == "copilot-pull-request-reviewer"))
-        | sort_by(.submittedAt) | last'
+S='<Base directory for this skill>/scripts/gate-threads.sh'
+"$S" status '<PR>' '<SINCE>'
+"$S" bodies '<PR>' '<SINCE>'
 ```
+
+`SINCE`（UTC）は次のように決める:
+
+- 前回の対応サマリコメント（手順 7）がある: そこに書いた、いちばん新しい対応コミットの日時。
+  `TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd '<sha>'`
+- 無い（初めて対応する）: PR の作成日時。`gh pr view '<PR>' --json createdAt --jq .createdAt`
+
+出てきた review は、`(not head)` の付いたものも含めてすべて読む。複数の review に繰り返し載っている指摘は 1 件と数え、
+今のコードで直っているものと、前回の対応サマリコメントで扱ったものは除く。
 
 本文の構造（実際の Copilot review で確認済みの形式）:
 
