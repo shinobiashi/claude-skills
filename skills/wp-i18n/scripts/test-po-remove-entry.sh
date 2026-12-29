@@ -467,8 +467,226 @@ printf '<?php\nreturn array();\n' > lang/dom-ja.l10n.php
 run --msgid 'Gamma %s' "${PO[@]}"
 check "says WordPress loads the .l10n.php instead" $([ "$RC" -eq 0 ] && has 'loads lang/dom-ja.l10n.php instead of the .mo' && has 'wp i18n make-php lang'; echo $?)
 
-# ---- 13. argument errors ----------------------------------------------------------
-echo "13. argument errors"
+# ---- 13. a string with line breaks ---------------------------------------------
+echo "13. line breaks"
+fixtures
+cat > inc/class-c.php <<'EOF'
+<?php
+echo sprintf( __( "Order #%1\$s\n\nLast\tline.", 'dom' ), 1 );
+echo __( 'Real
+break', 'dom' );
+echo __(
+	"Below\nthe call", 'dom' );
+echo __( 'Real
+other', 'dom' );
+echo __( "Ends here\n", 'dom' );
+$label = "Loose\n\nend";
+echo __(
+	'Under
+the call', 'dom' );
+echo __( 'Same
+middle one
+end', 'dom' );
+echo __( 'Same
+middle two
+end', 'dom' );
+echo __( 'Short', 'dom' ) . 'Short
+and long';
+echo __( "Carriage\r\nreturn", 'dom' );
+echo __( 'Write _x( before
+the break', 'dom' );
+EOF
+ORDER=$'Order #%1$s\n\nLast\tline.'
+for f in lang/dom.pot lang/dom-ja.po; do
+	T=''; [ "$f" = lang/dom.pot ] || T='訳'
+	{
+		# shellcheck disable=SC2016  # %1$s is the placeholder, not a variable
+		printf '\n#: inc/class-c.php:2\n#, php-format\nmsgid ""\n"Order #%%1$s\\n"\n"\\n"\n"Last\\tline."\nmsgstr "%s%s"\n' "$T" "${T:+ %1\$s}"
+		printf '\n#: inc/class-c.php:3\nmsgid ""\n"Real\\n"\n"break"\nmsgstr "%s"\n' "$T"
+		printf '\n#: inc/class-c.php:23\nmsgid ""\n"Write _x( before\\n"\n"the break"\nmsgstr "%s"\n' "$T"
+		printf '\n#: inc/class-c.php:40\nmsgid ""\n"Gone\\n"\n"\\n"\n"now"\nmsgstr "%s"\n' "$T"
+	} >> "$f"
+done
+msgfmt -o lang/dom-ja.mo lang/dom-ja.po
+keep
+S="$(sums)"
+run --msgid "$ORDER" "${POT[@]}" "${PO[@]}"
+check "a break written as \\n, still used: refused, names the call" $([ "$RC" -eq 1 ] && has 'inc/class-c.php:2: __()' && [ "$(sums)" = "$S" ]; echo $?)
+run --msgid $'Real\nbreak' "${POT[@]}" "${PO[@]}"
+check "a break in the source, still used: refused, names the call" $([ "$RC" -eq 1 ] && has 'inc/class-c.php:3: __()' && ! has 'class-c.php:7' && [ "$(sums)" = "$S" ]; echo $?)
+run --msgid $'Write _x( before\nthe break' "${POT[@]}" "${PO[@]}"
+check "a call's name inside the string is not taken for the call" $([ "$RC" -eq 1 ] && has 'inc/class-c.php:23: __()' && [ "$(sums)" = "$S" ]; echo $?)
+run --msgid $'Gone\n\nnow' "${POT[@]}" "${PO[@]}"
+check "a break, not in the source: removed, no line is named" $([ "$RC" -eq 0 ] && ! has 'the string, but not as' && only_deleted dom.pot && only_deleted dom-ja.po; echo $?)
+
+# ---- 14. calls that are easy to miss ---------------------------------------------
+# Missing one removes a translation in use.
+echo "14. calls that are easy to miss"
+fixtures
+cat > inc/class-d.php <<'EOF'
+<?php
+echo _x( 'Hi', 'greeting', 'dom' ) . __( "Hi\nthere", 'dom' );
+echo __( 'Hi', 'dom' ) . _x( "Hi\nyou", 'greeting', 'dom' );
+echo _x( 'Both', 'noun', 'dom' ) . __( 'Both', 'dom' );
+echo _x( 'Dear customer,
+
+thank you for your order.
+
+Regards', 'mail body', 'dom' );
+echo _nx( 'One line', '%d lines', max( 1, count( $rows ) /* :) */ ), 'table', 'dom' );
+echo __( "Total: $5\nThanks", 'dom' );
+echo __( 'Use App\Models here', 'dom' );
+echo __( "\x41 \u{3042} \xE3\x81\x84", 'dom' );
+echo '__(' . __( 'After a name in a string', 'dom' );
+echo __( 'Joined ' . /* it's */ "with\n"
+	. 'dots', 'dom' );
+echo _x( /* translators: it's a note */ 'After a comment', 'two ' . 'parts', 'dom' );
+echo __( "\u{D800}", 'dom' );
+echo '__(//' . __( 'After a slash in a string', 'dom' );
+'x';
+echo __( "Hello $name", 'dom' );
+echo _x( 'One', 'first', 'dom' ) . _x( 'Two', 'second', 'dom' );
+EOF
+printf "<?php\r\necho __( 'Real\r\nline', 'dom' );\r\n" > inc/class-e.php
+printf "<?php\necho __( 'In a\nnamed file', 'dom' );\n" > 'inc/メール.php'
+cp lang/dom.pot "$W/base.pot"
+# used NAME MSGID CONTEXT CALL: the entry is in the .pot and the string in the call.
+used() {
+	cp "$W/base.pot" lang/dom.pot
+	python3 "$(dirname "$SCRIPT")/po-add-entry.py" --msgid "$2" ${3:+--context "$3"} --ref inc/class-d.php:1 --pot lang/dom.pot > /dev/null 2>&1
+	run --msgid "$2" ${3:+--context "$3"} --pot lang/dom.pot
+	check "$1" $([ "$RC" -eq 1 ] && has 'refused: still used' && has "$4"; echo $?)
+}
+# unused NAME MSGID CONTEXT NOTE: no call passes the string (with that context).
+unused() {
+	cp "$W/base.pot" lang/dom.pot
+	python3 "$(dirname "$SCRIPT")/po-add-entry.py" --msgid "$2" ${3:+--context "$3"} --ref inc/class-d.php:1 --pot lang/dom.pot > /dev/null 2>&1
+	run --msgid "$2" ${3:+--context "$3"} --pot lang/dom.pot
+	check "$1" $([ "$RC" -eq 0 ] && has "$4" && cmp -s "$W/base.pot" lang/dom.pot; echo $?)
+}
+used "after _x() with the first line of the string" $'Hi\nthere' '' 'inc/class-d.php:2: __()'
+used "_x() after __() with the first line of the string" $'Hi\nyou' greeting 'inc/class-d.php:3: _x()'
+used "_x() and __() with the same string on one line" 'Both' '' 'inc/class-d.php:4: __()'
+used "the context after a string of five lines" $'Dear customer,\n\nthank you for your order.\n\nRegards' 'mail body' 'inc/class-d.php:5: _x()'
+used "the context after parentheses and a comment" 'One line' table 'inc/class-d.php:10: _nx()'
+used "a dollar sign that is not a variable" $'Total: $5\nThanks' '' 'inc/class-d.php:11: __()'
+used "one backslash in single quotes" 'Use App\Models here' '' 'inc/class-d.php:12: __()'
+used "characters written as numbers" 'A あ い' '' 'inc/class-d.php:13: __()'
+used "a function's name at the end of a string before the call" 'After a name in a string' '' 'inc/class-d.php:14: __()'
+used "strings joined with dots, over two lines" $'Joined with\ndots' '' 'inc/class-d.php:15: __()'
+used "a comment before the string, a context joined with dots" 'After a comment' 'two parts' 'inc/class-d.php:17: _x()'
+used "a call and a comment that begin inside a string" 'After a slash in a string' '' 'inc/class-d.php:19: __()'
+# shellcheck disable=SC2016  # the name of a variable, as the source has it
+unused "a string with a variable is not that text" 'Hello $name' '' 'Hello'
+unused "the context of the next call is not this call's" 'One' second 'without the context "second"'
+used "a break in a CRLF file" $'Real\r\nline' '' 'inc/class-e.php:2: __()'
+used "a file name that is not ASCII" $'In a\nnamed file' '' 'inc/メール.php:2: __()'
+
+# ---- 15. what is not a use ----------------------------------------------------------
+# Each text that is not a use stands next to calls that are: hiding one of those removes a translation in use.
+echo "15. contexts by position, calls in comments and strings"
+cat > inc/class-g.php <<'EOF'
+<?php
+echo _nx( 'Row', 'Rows', max( 1, 2 ), 'table', 'dom' );
+$x = _nx_noop( 'Cell', 'Cells', 'grid', 'dom' );
+echo _x( 'Named', domain: 'dom', context: 'by name' );
+echo _nx( 'Counted', 'Counts', <<<X
+1, it's
+X, 'after a heredoc', 'dom' );
+echo _nx( 'Listed', 'Lists', [ 1, 2 ][ $n ], 'after a list', 'dom' );
+EOF
+cat > inc/class-h.php <<'EOF'
+<p>It's __( 'In HTML', 'dom' ) here</p>
+<?= __( 'After HTML', 'dom' ) ?>
+<?php
+echo "documentation: __( 'Quoted', 'dom' )";
+// old: __( 'Commented', 'dom' )
+/** @example __( 'Documented', 'dom' ) */
+$a = <<<'X'
+it's __( 'In a nowdoc', 'dom' )
+X;
+echo __( 'After a nowdoc', 'dom' );
+// it's closed ?><b>it's</b><?php echo __( 'After a close tag', 'dom' );
+#[A( 'x' )] function f() { return __( 'After an attribute', 'dom' ); }
+echo "{$a["it's"]}" . __( 'After an array key', 'dom' );
+echo "{$a[ __( 'In braces', 'dom' ) ]}";
+/* __( 'Both ways', 'dom' ) */ echo __( 'Both ways', 'dom' );
+echo <<<X
+it's {$a[ __( 'In heredoc braces', 'dom' ) ]}
+X . __( 'After a heredoc', 'dom' );
+EOF
+printf "<?php\n\$x = 'it's wrong';\necho __( \"Half written\", 'dom' );\n" > inc/class-i.php
+cat > inc/class-m.php <<'EOF'
+<?php
+echo __ /* a note */ ( 'Comment first', 'dom' );
+echo __ // it's a note (
+	( 'Line comment first', 'dom' );
+echo ESC_HTML_X( 'Upper case', 'loud', 'dom' );
+echo __( text: 'By name', domain: 'dom' );
+echo _x( domain: 'dom', context: 'by name', text: 'Any order' );
+echo _nx( number: max( 1, 2 ), single: 'Single', plural: 'Plural', domain: 'dom', context: 'named' );
+$x = _nx_noop( /* a */ singular /* b */ : 'Singular', plural: 'Plurals', context: 'named', domain: 'dom' );
+echo __( domain: 'Only a domain', text: $x );
+echo _x( text: 'Left', context: 'one', domain: 'dom' ) . _x( text: 'Right', context: 'two', domain: 'dom' );
+EOF
+cat > inc/class-j.php <<'EOF'
+<?php
+// old: __( 'Joined ' . 'and gone', 'dom' )
+$a = <<<'X'
+{$b[ __( 'In nowdoc braces', 'dom' ) ]}
+X;
+?>
+<p>__( 'In the last HTML', 'dom' )</p>
+EOF
+printf "<?php\r\necho _nx( 'Lined', 'Lines', <<<X\r\n1, it's\r\nX, 'after a CRLF heredoc', 'dom' );\r\n" > inc/class-k.php
+printf "<?php\r// it's\recho __( 'CR only', 'dom' );\recho __( // it's\r 'CR gap', 'dom' );\recho _x( 'CR context', // it's, (\r 'verb', 'dom' );\recho _nx( 'CR count', 'CR counts', <<<X\r1, it's\rX, 'table', 'dom' );\r" > inc/class-l.php
+unused "_x(): the text domain is not the context" 'One' dom 'without the context "dom"'
+unused "_nx(): nor is the plural" 'Row' Rows 'without the context "Rows"'
+unused "_nx(): nor is the text domain" 'Row' dom 'without the context "dom"'
+unused "_nx_noop(): nor is the plural" 'Cell' Cells 'without the context "Cells"'
+unused "_nx_noop(): nor is the text domain" 'Cell' dom 'without the context "dom"'
+used "_nx(): the context is the fourth argument" 'Row' table 'inc/class-g.php:2: _nx()'
+used "_nx_noop(): the context is the third argument" 'Cell' grid 'inc/class-g.php:3: _nx_noop()'
+used "a context passed by name, after the text domain" 'Named' 'by name' 'inc/class-g.php:4: _x()'
+used "the context after a heredoc with a comma and a quote" 'Counted' 'after a heredoc' 'inc/class-g.php:5: _nx()'
+used "the context after a list with a comma" 'Listed' 'after a list' 'inc/class-g.php:8: _nx()'
+unused "a text domain passed by name is not the context" 'Named' dom 'without the context "dom"'
+used "a comment between the name and the parenthesis" 'Comment first' '' 'inc/class-m.php:2: __()'
+used "a line comment between the name and the parenthesis" 'Line comment first' '' 'inc/class-m.php:3: __()'
+used "a function's name in upper case" 'Upper case' loud 'inc/class-m.php:5: esc_html_x()'
+used "the string passed by name" 'By name' '' 'inc/class-m.php:6: __()'
+used "arguments passed by name in another order" 'Any order' 'by name' 'inc/class-m.php:7: _x()'
+unused "and the text domain before them is not the context" 'Any order' dom 'without the context "dom"'
+used "_nx() with every argument by name" 'Single' named 'inc/class-m.php:8: _nx()'
+used "_nx_noop() with every argument by name" 'Singular' named 'inc/class-m.php:9: _nx_noop()'
+unused "a context named in the next call is not this call's" 'Left' two 'without the context "two"'
+unused "a named argument that is not the string" 'Only a domain' '' 'inc/class-m.php:10 has the string'
+unused "a call in inline HTML" 'In HTML' '' 'inc/class-h.php:1 has the string'
+unused "a call in a string" 'Quoted' '' 'inc/class-h.php:4 has the string'
+unused "a call in a line comment" 'Commented' '' 'inc/class-h.php:5 has the string'
+unused "a call in a docblock" 'Documented' '' 'inc/class-h.php:6 has the string'
+unused "a call in a nowdoc" 'In a nowdoc' '' 'inc/class-h.php:8 has the string'
+unused "a call in a comment, with the string in two parts" 'Joined and gone' '' 'inc/class-j.php:2 has the string'
+unused "a call in braces in a nowdoc, which are text" 'In nowdoc braces' '' 'inc/class-j.php:4 has the string'
+unused "a call in the HTML after the last close tag" 'In the last HTML' '' 'inc/class-j.php:7 has the string'
+used "the context after a heredoc in a CRLF file" 'Lined' 'after a CRLF heredoc' 'inc/class-k.php:2: _nx()'
+used "after a comment in a file with CR line ends" 'CR only' '' 'inc/class-l.php:3: __()'
+used "a comment before the string, CR line ends" 'CR gap' '' 'inc/class-l.php:4: __()'
+used "a comment before the context, CR line ends" 'CR context' verb 'inc/class-l.php:6: _x()'
+used "a heredoc before the context, CR line ends" 'CR count' table 'inc/class-l.php:8: _nx()'
+used "after inline HTML with an apostrophe" 'After HTML' '' 'inc/class-h.php:2: __()'
+used "after a nowdoc with an apostrophe" 'After a nowdoc' '' 'inc/class-h.php:10: __()'
+used "after a close tag that ends a comment" 'After a close tag' '' 'inc/class-h.php:11: __()'
+used "after an attribute on the same line" 'After an attribute' '' 'inc/class-h.php:12: __()'
+used "after an apostrophe in braces in a string" 'After an array key' '' 'inc/class-h.php:13: __()'
+used "in braces in a string" 'In braces' '' 'inc/class-h.php:14: __()'
+used "in a comment and in code on one line" 'Both ways' '' 'inc/class-h.php:15: __()'
+used "in braces in a heredoc" 'In heredoc braces' '' 'inc/class-h.php:17: __()'
+used "after a heredoc with an apostrophe" 'After a heredoc' '' 'inc/class-h.php:18: __()'
+used "in a file with a string that does not end" 'Half written' '' 'inc/class-i.php:3: __()'
+
+# ---- 16. argument errors ----------------------------------------------------------
+echo "16. argument errors"
 fixtures
 run --msgid 'Gamma %s'
 check "neither --pot nor --po: exit 2" $([ "$RC" -eq 2 ]; echo $?)

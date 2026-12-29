@@ -7,9 +7,9 @@ regenerated for a while drops long-obsolete entries and rewraps the whole .po,
 so one new string becomes a diff of 1000+ lines. This script adds only the new
 entry instead:
 
-  * finds where the string is used (`git grep` in the PHP files, skipping
-    vendor/, node_modules/, test/ and tests/ like `wp i18n make-pot`), unless
-    --ref is given;
+  * finds where the string is used (in the PHP files, skipping vendor/,
+    node_modules/, test/ and tests/ like `wp i18n make-pot`), unless --ref is
+    given;
   * inserts the entry next to the entry with the nearest earlier reference in
     the same source file, in each file's own style: one `#:` line per
     reference and no wrapping for a WP-CLI .pot, gettext wrapping at 79
@@ -53,7 +53,17 @@ PLACEHOLDER_RE = re.compile(
 
 # ---- the entry -------------------------------------------------------------
 
-def entry_lines(args, refs, msgstrs, flag):
+def po_string(keyword, text, wp_cli):
+    """`keyword "text"`, on a line of its own per line break as gettext and
+    WP-CLI write it. WP-CLI alone counts the empty piece after a last break."""
+    *lines, last = text.split("\n")
+    pieces = [line + "\n" for line in lines] + ([last] if last or wp_cli else [])
+    if len(pieces) < 2:
+        return [keyword + " " + quote(text)]
+    return [keyword + ' ""'] + [quote(piece) for piece in pieces]
+
+
+def entry_lines(args, refs, msgstrs, flag, wp_cli=False):
     out = []
     if args.comment:
         out += ["#. " + c for c in args.comment.split("\n")]
@@ -62,14 +72,14 @@ def entry_lines(args, refs, msgstrs, flag):
     if flag:
         out.append("#, php-format")
     if args.context is not None:
-        out.append("msgctxt " + quote(args.context))
-    out.append("msgid " + quote(args.msgid))
+        out += ["msgctxt " + quote(args.context)] if wp_cli else po_string("msgctxt", args.context, wp_cli)
+    out += po_string("msgid", args.msgid, wp_cli)
     if args.msgid_plural is not None:
-        out.append("msgid_plural " + quote(args.msgid_plural))
+        out += po_string("msgid_plural", args.msgid_plural, wp_cli)
         for i, s in enumerate(msgstrs):
-            out.append("msgstr[%d] %s" % (i, quote(s)))
+            out += po_string("msgstr[%d]" % i, s, wp_cli)
     else:
-        out.append("msgstr " + quote(msgstrs[0]))
+        out += po_string("msgstr", msgstrs[0], wp_cli)
     return out
 
 
@@ -115,7 +125,7 @@ def main(argv):
     p.add_argument("--context", help="msgctxt (_x / _nx)")
     p.add_argument("--comment", help='translator comment, e.g. "translators: %%s: order number"')
     p.add_argument("--ref", action="append", default=[], metavar="PATH:LINE",
-                   help="source reference; repeatable (default: git grep the PHP files)")
+                   help="source reference; repeatable (default: search the PHP files)")
     p.add_argument("--source-root", help="directory references are relative to (default: the git top level)")
     p.add_argument("--pot", help="template to add the entry to (left alone if it already has the entry)")
     p.add_argument("--po", help="translation to add the entry to (must not have it yet)")
@@ -154,7 +164,8 @@ def main(argv):
                 raise SetupError("not in a git repository; pass --ref or --source-root")
         refs, loose = find_refs(root, args.msgid)
         for where in loose:
-            print("note: %s has the string, but not as the first argument of a gettext call; not used" % where)
+            print("note: %s has the string, but not as the first argument of a gettext call "
+                  "(a call in a comment or a string is not one); not used" % where)
         if not refs:
             raise SetupError("could not find %s in a gettext call in the PHP files under %s; pass --ref PATH:LINE"
                              % (quote(args.msgid), root))
@@ -175,7 +186,7 @@ def main(argv):
                 report.append("pot: %s already has this entry; left alone" % args.pot)
             else:
                 n = 2 if args.msgid_plural is not None else 1
-                lines = entry_lines(args, refs, [""] * n, flag)
+                lines = entry_lines(args, refs, [""] * n, flag, wp_cli=True)
                 if pot.is_width_wrapped():
                     lines = gettext_wrap(lines, tmp)
                 index, near, how = pot.position_for(refs, args.after)

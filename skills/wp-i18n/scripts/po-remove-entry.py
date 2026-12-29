@@ -8,10 +8,9 @@ the translation files (`msgmerge` against an old .pot rewraps the whole .po).
 This script removes only the entries named:
 
   * refuses while the string is still used: a gettext call in the PHP files
-    (`git grep`, skipping vendor/, node_modules/, test/ and tests/ like
-    `wp i18n make-pot`), or a referenced file that still has the text when
-    the reference is not a PHP line (a built script, block.json, the plugin
-    header);
+    (not one in a comment or a string; skipping vendor/, node_modules/, test/ and tests/ like `wp i18n
+    make-pot`), or a referenced file that still has the text when the reference
+    is not a PHP line (a built script, block.json, the plugin header);
   * deletes each entry's lines and one blank line next to it, nothing else;
   * rebuilds the .mo with `msgfmt` and compares it with the old .mo entry by
     entry; any difference besides the removed strings means the old .mo was
@@ -36,13 +35,10 @@ import tempfile
 sys.dont_write_bytecode = True  # no __pycache__ next to the skill
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from po_common import (  # noqa: E402
-    CONTEXT_CALLS, GETTEXT_CALLS, PoFile, Refused, SetupError, check_syntax, find_refs,
-    git_toplevel, mo_drift, mo_key_of, php_literals, quote, read_mo, run, short,
+    CONTEXT_ARGS, PoFile, Refused, SetupError, check_syntax, find_calls, git_toplevel,
+    mo_drift, mo_key_of, quote, read_mo, run, short,
 )
 
-# How many lines from a call's line its context argument is looked for in.
-CONTEXT_WINDOW = 4
-NAME_RE = re.compile(r"\b(" + "|".join(GETTEXT_CALLS) + r")\s*\(")
 SCRIPT_EXTENSIONS = (".js", ".jsx", ".mjs", ".ts", ".tsx")
 
 
@@ -78,14 +74,6 @@ def without_entries(po, entries):
 
 # ---- still used? ---------------------------------------------------------------
 
-def call_name(lines, line, msgid):
-    """The gettext function of the call reported at `line` (1-based), or None."""
-    text = lines[line - 1] if 0 < line <= len(lines) else ""
-    at = min([text.find(l) for l in php_literals(msgid) if l in text] or [len(text)])
-    names = [m.group(1) for m in NAME_RE.finditer(text) if m.start() < at]
-    return names[-1] if names else None
-
-
 def text_forms(msgid):
     """How the string can appear in a file that is not PHP source."""
     return {
@@ -115,28 +103,21 @@ def uses_of(root, msgid, ctx, refs):
     looks like it but is another entry or not a gettext call."""
     uses = []
     notes = []
-    hits, loose = find_refs(root, msgid)
-    for path, line in hits:
-        lines = read_lines(os.path.join(root, path)) or []
-        name = call_name(lines, line, msgid)
+    calls, loose = find_calls(root, msgid)
+    for path, line, name, strings in calls:
         where = "%s:%d" % (path, line)
-        if name is None:
-            uses.append("%s: a gettext call" % where)
-        elif ctx is None and name in CONTEXT_CALLS:
+        if ctx is None and name in CONTEXT_ARGS:
             notes.append("%s calls %s() with a context: another entry, not this one" % (where, name))
-        elif ctx is not None and name not in CONTEXT_CALLS:
+        elif ctx is not None and name not in CONTEXT_ARGS:
             notes.append("%s calls %s() without a context: another entry, not this one" % (where, name))
-        elif ctx is not None:
-            nearby = "\n".join(lines[line - 1:line - 1 + CONTEXT_WINDOW])
-            if any(l in nearby for l in php_literals(ctx)):
-                uses.append("%s: %s()" % (where, name))
-            else:
-                notes.append("%s calls %s() without the context %s in the next %d lines: "
-                             "taken as another context" % (where, name, quote(ctx), CONTEXT_WINDOW))
+        elif ctx is not None and ctx not in strings:
+            notes.append("%s calls %s() without the context %s: taken as another context"
+                         % (where, name, quote(ctx)))
         else:
             uses.append("%s: %s()" % (where, name))
     for where in loose:
-        notes.append("%s has the string, but not as the first argument of a gettext call" % where)
+        notes.append("%s has the string, but not as the first argument of a gettext call "
+                     "(a call in a comment or a string is not one)" % where)
     # A reference that is not a PHP line (a built script, block.json, the
     # plugin header) is not found by the PHP search: look in that file.
     for path in sorted({p for p, line in refs if line is None or not p.endswith(".php")}):
@@ -223,11 +204,11 @@ def main(argv):
     root = args.source_root or git_toplevel()
     if root is not None and not in_git_work_tree(root):
         if not args.allow_used:
-            raise SetupError("--source-root %s is not in a git repository: the check for uses runs git grep. "
+            raise SetupError("--source-root %s is not in a git repository: the check for uses lists the files with git. "
                              "Run it inside the plugin's repository, or pass --allow-used to skip the check" % root)
         root = None
     if root is None and not args.allow_used:
-        raise SetupError("not in a git repository: the check for uses runs git grep. Run it inside the plugin's "
+        raise SetupError("not in a git repository: the check for uses lists the files with git. Run it inside the plugin's "
                          "repository, or pass --allow-used to skip the check")
     uses = []
     if root is not None:

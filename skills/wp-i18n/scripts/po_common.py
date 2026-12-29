@@ -16,9 +16,41 @@ GETTEXT_CALLS = (
     "esc_html__", "esc_html_e", "esc_html_x",
     "esc_attr__", "esc_attr_e", "esc_attr_x",
 )
-# The calls whose entry has a msgctxt.
-CONTEXT_CALLS = ("_x", "_ex", "_nx", "_nx_noop", "esc_html_x", "esc_attr_x")
-CALL_RE = r"\b(?:" + "|".join(GETTEXT_CALLS) + r")\s*\(\s*"
+# The calls whose entry has a msgctxt, and which argument it is (the string is number 0).
+CONTEXT_ARGS = {"_x": 1, "_ex": 1, "esc_html_x": 1, "esc_attr_x": 1, "_nx": 3, "_nx_noop": 2}
+PHP_STRING = r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
+# Each comment can be read in one way only: with `.*?` or without the line's end, a row of
+# #### in a comment takes the search twice as long per character.
+PHP_COMMENT = r"(?:/\*(?:[^*]|\*(?!/))*\*/|(?://|#)[^\r\n]*[\r\n])"
+PHP_GAP = r"(?:\s|" + PHP_COMMENT + ")*"
+# One string, or several joined with dots.
+PHP_STRINGS = PHP_STRING + "(?:" + PHP_GAP + r"\." + PHP_GAP + PHP_STRING + ")*"
+# A named argument (PHP 8), not the `::` of a class constant.
+NAMED_ARG = r"[A-Za-z_]\w*" + PHP_GAP + ":(?!:)"
+# A call whose first argument is a string or a named one. What follows the parenthesis is only
+# looked at, not consumed: text like "__('" or "__(//" in a string must not hide the call after it.
+# PHP ignores the case of a function's name.
+CALL_RE = re.compile(r"\b(" + "|".join(GETTEXT_CALLS) + ")" + PHP_GAP + r"\((?=" + PHP_GAP +
+                     "(?:(" + PHP_STRINGS + ")|" + NAMED_ARG + "))", re.S | re.I)
+# What has to be told apart to find the arguments and the end of a call.
+CALL_TOKEN_RE = re.compile(PHP_STRINGS + "|" + PHP_COMMENT + r"|[()\[\]{},]|<<<", re.S)
+ARG_NAME_RE = re.compile(PHP_GAP + r"(?=(\w+))" + NAMED_ARG, re.S)
+ARG_STRINGS_RE = re.compile(PHP_GAP + "(" + PHP_STRINGS + ")", re.S)
+# What WordPress names the argument with the string.
+TEXT_ARGS = ("text", "single", "singular")
+PHP_PIECE_RE = re.compile(PHP_STRING + "|" + PHP_COMMENT, re.S)
+
+PHP_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "v": "\v", "e": "\x1b", "f": "\f", "\\": "\\", "$": "$", '"': '"'}
+# Any other backslash stays in the string.
+PHP_ESCAPE_RE = re.compile(r'\\([ntrvef\\$"]|[0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u\{[0-9A-Fa-f]+\})')
+
+# An open tag in inline HTML. `<?echo` is one where short_open_tag is on, `<?xml` is not meant as one.
+OPEN_TAG_RE = re.compile(r"<\?(?!xml)(?:php\b|=)?", re.I)
+# Where a comment, a string, a heredoc or the close tag may start in code. `#[` is an attribute.
+CODE_TOKEN_RE = re.compile(r"\?>|//|/\*|#(?!\[)|['\"`]|<<<")
+LINE_COMMENT_END_RE = re.compile(r"\n|\?>")
+NAME_START = r"A-Za-z_\x80-\U0010ffff"
+HEREDOC_RE = re.compile(r"<<<[ \t]*(['\"]?)([" + NAME_START + r"][0-9" + NAME_START + r"]*)\1\n")
 
 EXCLUDED_DIRS = ("vendor", "node_modules", "test", "tests")
 
@@ -290,56 +322,255 @@ def mo_drift(before, after, added=(), removed=()):
 
 # ---- references ------------------------------------------------------------
 
+def php_value(strings):
+    """What PHP makes of one string or several joined with dots, or None when a
+    variable is in it."""
+    values = [literal_value(p) for p in PHP_PIECE_RE.findall(strings) if p[0] in "'\""]
+    return None if None in values else "".join(values)
+
+
+def literal_value(literal):
+    body = literal[1:-1]
+    if literal[0] == "'":
+        return re.sub(r"\\([\\'])", r"\1", body)
+    if re.search(r"(?<!\\)(?:\\\\)*(?:\$[A-Za-z_{\x80-\U0010ffff]|\{\$)", body):
+        return None
+    value = PHP_ESCAPE_RE.sub(php_escape, body)
+    return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def php_escape(match):
+    seq = match.group(1)
+    if seq[0] in PHP_ESCAPES:
+        return PHP_ESCAPES[seq[0]]
+    if seq[0] == "u":
+        code = int(seq[2:-1], 16)
+        return "\ufffd" if 0xD800 <= code < 0xE000 or code > 0x10FFFF else chr(code)
+    byte = int(seq[1:], 16) if seq[0] == "x" else int(seq, 8) & 0xFF
+    return chr(byte) if byte < 0x80 else chr(0xDC00 + byte)  # one byte of a UTF-8 character
+
+
+# Text that looks like a call in a comment, in a string or outside <?php is not one. This reads PHP
+# as code_only() of the wc-am-internal-license skill does, but says "code" where it cannot tell:
+# hiding a call from po-remove-entry.py removes a translation in use.
+
+class Unclosed(Exception):
+    """A string, comment or heredoc without an end: not PHP, or read wrongly."""
+
+
+def code_map(source):
+    """One byte per character: 1 for code, 0 for comments, strings, heredocs and inline HTML. The
+    `{$...}` in a string counts as code. All 1 when something is left open at the end."""
+    source = source.replace("\r", "\n")
+    out = bytearray(len(source))
+    i = 0
+    try:
+        while i < len(source):
+            tag = OPEN_TAG_RE.search(source, i)
+            if not tag:
+                break
+            i = tag.end()
+            while i < len(source):
+                m = CODE_TOKEN_RE.search(source, i)
+                start = m.start() if m else len(source)
+                out[i:start] = b"\1" * (start - i)
+                i = start
+                if not m:
+                    break
+                if m.group() == "?>":
+                    i += 2
+                    break
+                inner = []
+                end = skipped(source, i, inner)
+                if end is None:     # `<<<` that starts no heredoc
+                    end = i + 3
+                for a, b in inner:
+                    out[a:b] = b"\1" * (b - a)
+                i = end
+    except Unclosed:
+        return bytearray(b"\1" * len(source))
+    return out
+
+
+def skipped(source, i, inner):
+    """The index after the comment, string or heredoc that starts at i, or None when none does. The
+    (start, end) of each `{$...}` in it is added to inner."""
+    if source.startswith("/*", i):
+        end = source.find("*/", i + 2)
+        if end < 0:
+            raise Unclosed()
+        return end + 2
+    if source.startswith("//", i) or source[i] == "#":
+        m = LINE_COMMENT_END_RE.search(source, i)
+        return m.start() if m else len(source)
+    if source[i] in "'\"`":
+        end = text_end(source, i + 1, source[i], None, inner)
+        return end + 1
+    m = HEREDOC_RE.match(source, i)
+    if m is None:
+        return None
+    # The label that ends it may be indented (PHP 7.3).
+    close = re.compile(r"^[ \t]*" + m.group(2) + r"(?![0-9" + NAME_START + r"])", re.M).search(source, m.end())
+    if close is None:
+        raise Unclosed()
+    if m.group(1) != "'":
+        text_end(source, m.end(), None, close.start(), inner)
+    return close.end()
+
+
+def text_end(source, i, quote, stop, inner):
+    """The index of the quote that ends a string read from i, or stop (the end of a heredoc's text)."""
+    while i != stop:
+        if i >= len(source) or (stop is not None and i > stop):
+            if stop is None:
+                raise Unclosed()
+            return stop
+        if quote is not None and source[i] == quote:
+            return i
+        if source[i] == "\\":
+            i += 2
+        elif quote != "'" and source.startswith(("{$", "${"), i):
+            end = interpolation_end(source, i + 2)
+            inner.append((i, end if stop is None else min(end, stop)))
+            i = end
+        else:
+            i += 1
+    return stop
+
+
+def interpolation_end(source, i):
+    """The index after the `}` that closes a `{$` or `${`; what is between them is code."""
+    depth = 1
+    while i < len(source):
+        end = skipped(source, i, []) if CODE_TOKEN_RE.match(source, i) and not source.startswith("?>", i) else None
+        if end is not None:
+            i = end
+            continue
+        if source[i] == "{":
+            depth += 1
+        elif source[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    raise Unclosed()
+
+
 def php_literals(text):
+    """The common ways PHP source spells a string, to look for it outside the
+    gettext calls. The calls themselves are compared by php_value()."""
     single = "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
     double = '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
-    return [single, double]
+    escaped = double.replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+    return {single, double, escaped}
+
+
+def php_sources(root):
+    """(path, text) of the PHP files, untracked ones too. Line ends are kept: a
+    line break inside a literal is part of the string."""
+    proc = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                           "--", "*.php"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        raise SetupError("git ls-files failed in %s: %s (pass --ref)" % (root, proc.stderr.decode("utf-8", "replace").strip()))
+    for path in sorted({os.fsdecode(p) for p in proc.stdout.split(b"\0") if p}):
+        if any(part in EXCLUDED_DIRS for part in path.split("/")[:-1]):
+            continue
+        try:
+            with open(os.path.join(root, path), encoding="utf-8", errors="replace", newline="") as fh:
+                yield path, fh.read()
+        except OSError:
+            continue  # deleted but not staged yet
+
+
+def find_calls(root, msgid):
+    """(calls, loose). A call is (path, line, function, the strings that can be
+    its context); its line is that of the function's name, as WP-CLI reports
+    it. loose: where else the string is, as "path:line", calls in a comment or
+    a string among them."""
+    calls = []
+    loose = []
+    for path, text in php_sources(root):
+        found = [(m, at) for m, at, strings in gettext_calls(text) if php_value(strings) == msgid]
+        if found:
+            code = code_map(text)
+            loose.extend((path, line_at(text, at)) for m, at in found if not code[m.start()])
+            found = [(m, at) for m, at in found if code[m.start()]]
+        for m, _ in found:
+            name = m.group(1).lower()
+            calls.append((path, line_at(text, m.start()), name, contexts(text, m.end(), CONTEXT_ARGS.get(name))))
+        in_calls = {at for _, at in found}
+        for literal in php_literals(msgid):
+            at = text.find(literal)
+            while at != -1:
+                if at not in in_calls:
+                    loose.append((path, line_at(text, at)))
+                at = text.find(literal, at + 1)
+    return calls, ["%s:%d" % where for where in sorted(set(loose))]
+
+
+def gettext_calls(text):
+    """(match of CALL_RE, start of the string, the string as written) for each call that passes one."""
+    for m in CALL_RE.finditer(text):
+        if m.group(2) is not None:
+            yield m, m.start(2), m.group(2)
+            continue
+        for name, start, _ in arguments(text, m.end()):
+            strings = ARG_STRINGS_RE.match(text, start) if name in TEXT_ARGS else None
+            if strings:
+                yield m, strings.start(1), strings.group(1)
+
+
+def contexts(text, at, number):
+    """The strings that can be the context of the call whose arguments start at `at`: those in
+    argument `number`, or in the one named context."""
+    if number is None:
+        return []
+    return [value for i, (name, _, strings) in enumerate(arguments(text, at)) for value in strings
+            if name == "context" or (name is None and i == number)]
+
+
+def arguments(text, at):
+    """[name or None, where its value starts, the strings in it] for each argument of a call."""
+    out = []
+    depth = 1
+    begins = True
+    while True:
+        if begins:
+            named = ARG_NAME_RE.match(text, at)
+            at = named.end() if named else at
+            out.append([named.group(1) if named else None, at, []])
+            begins = False
+        m = CALL_TOKEN_RE.search(text, at)
+        if m is None:
+            break
+        at = m.end()
+        token = m.group()
+        if token == "<<<":
+            try:
+                at = skipped(text.replace("\r", "\n"), m.start(), []) or at
+            except Unclosed:
+                break
+        elif token[0] in "'\"":
+            out[-1][2].append(php_value(token))
+        elif token in "([{":
+            depth += 1
+        elif token in ")]}":
+            depth -= 1
+            if depth == 0:
+                break
+        elif token == "," and depth == 1:
+            begins = True
+    return out
+
+
+def line_at(text, at):
+    # A line ends with LF, CRLF or CR, as PHP counts them.
+    return text.count("\n", 0, at) + text.count("\r", 0, at) - text.count("\r\n", 0, at) + 1
 
 
 def find_refs(root, msgid):
-    hits = []
-    loose = []
-    for literal in php_literals(msgid):
-        proc = subprocess.run(
-            # --untracked: the string is often in a file not added yet.
-            ["git", "-C", root, "grep", "--untracked", "-n", "-F", "-e", literal, "--", "*.php"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
-        )
-        if proc.returncode not in (0, 1):
-            raise SetupError("git grep failed in %s: %s (pass --ref)" % (root, proc.stderr.strip()))
-        for row in proc.stdout.splitlines():
-            path, _, rest = row.partition(":")
-            num, _, code = rest.partition(":")
-            if any(part in EXCLUDED_DIRS for part in path.split("/")[:-1]):
-                continue
-            line = int(num)
-            if re.search(CALL_RE + re.escape(literal), code):
-                hits.append((path, line))
-                continue
-            # `__(` alone on an earlier line: WP-CLI reports the call's line.
-            call_line = call_line_above(os.path.join(root, path), line, literal)
-            if call_line is not None:
-                hits.append((path, call_line))
-            else:
-                loose.append("%s:%d" % (path, line))
-    return sorted(set(hits)), loose
-
-
-def call_line_above(path, line, literal):
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().split("\n")
-    except OSError:
-        return None
-    if not lines[line - 1].lstrip().startswith(literal):
-        return None
-    for back in range(line - 1, max(0, line - 4), -1):
-        above = lines[back - 1]
-        if re.search(CALL_RE + r"$", above.rstrip()):
-            return back
-        if above.strip():
-            return None
-    return None
+    calls, loose = find_calls(root, msgid)
+    return sorted({(path, line) for path, line, _, _ in calls}), loose
 
 
 def parse_ref(text):
