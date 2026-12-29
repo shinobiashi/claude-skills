@@ -72,6 +72,8 @@ bash install.sh --check dev-cycle       # 名前を渡したものだけを比�
 スキルのシェルスクリプトを変えたら `bash shellcheck-diff.sh <スキル名>...` で、shellcheck の指摘が変更前（`origin/main` との merge-base）より増えていないことを確かめる（増えていれば exit 1。このスクリプトも配置されない）。
 `*.md` のコマンドを足す・直すときは `python3 placeholder-diff.py` で、シェルのコードブロックの中で単一引用符の外にあるプレースホルダー（`<…>`。バッククォートの中のものも）が変更前より増えていないことを確かめる（増えていれば、その行を挙げて exit 1。`--list <ファイル>...` は、比べずに今ある分を挙げる。このスクリプトも配置されない）。
 すべてのテストは `bash test-all.sh` で流す（トップの `test-*.sh` と `skills/*/scripts/test-*.sh` を並列に流し、結果の行の件数と `ok`・`FAIL` の行数が合うかも確かめる。合わなければ exit 1）。`bash test-all.sh <スキル名>...` でそのスキルだけ、`--matrix` で普段の bash・python3 と、`/bin/bash`・`/usr/bin/python3` の両方で流す。最後に、測ったコミットと未コミットの変更の有無を出す。
+`--all-checks` を付けると、テストの後に、`shellcheck-diff.sh`・`placeholder-diff.py`・`git diff --check`・Python の構文も調べて、1 つの結果にまとめる（どれかが落ちれば exit 1。旧版は `origin/main` との merge-base で、`--base <ref>` で変えられる）。
+テストを足したら `bash suite-diff.sh <修正前のコミット> <スキル名> [<test-x.sh>...]` で、今のテストを旧版のスキルに当て、旧版でだけ落ちる判定を挙げる（1 件以上あり、今の版ですべて通れば exit 0。このスクリプトも配置されない）。
 
 更新後は Claude Code を再起動する。プロジェクト固有のスキル（例: `spw-*`）は各リポジトリの `.claude/skills/` に置き、ここには入れない。
 
