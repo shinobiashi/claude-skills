@@ -155,9 +155,10 @@ python3 "$P" --msgid 'Payment failed. Please try again.' --msgid 'Retry' \
   the entry is removed. A referenced file that is not
   there is noted too: pass `--source-root` when the references are relative to a subdirectory (a plugin under
   `plugins/<slug>/`). git lists the files, so outside a git repository it needs `--allow-used`.
-- **What it cannot see**: a string passed as a heredoc, a constant or a variable, or in parentheses of its own (the
-  same for the context), counts as not used and is removed. WP-CLI 3.0.1 extracts a heredoc and parentheses, 2.12.0
-  neither, so such an entry can be in the `.pot`: search the code for part of the string first.
+- **What it cannot see**: a string passed as a heredoc, a constant or a variable, in parentheses of its own (the same
+  for the context), written `b'…'`, or chosen in the argument (`$x ? 'a' : 'b'`) counts as not used and is removed.
+  WP-CLI 3.0.1 extracts a heredoc and parentheses, 2.12.0 neither, so such an entry can be in the `.pot`: search the
+  code for part of the string first.
 - **Only those lines**: each entry and the blank line after it are deleted; wrapping, line ends and a missing final
   newline stay as they were. A block that holds two entries with no blank line between them is refused.
 - **The `.mo` check**: each `.po`'s `.mo` (or `--mo`, with one `--po`) is rebuilt and compared with the old one entry by
@@ -171,7 +172,7 @@ python3 "$P" --msgid 'Payment failed. Please try again.' --msgid 'Retry' \
   `.js` / `.ts` file, the script says to run `wp i18n make-json` or remove the key by hand.
 - Exit codes: `0` done (with `--dry-run`: would be done) / `1` refused or a check failed, nothing written / `2` usage or
   setup error.
-- Tests: `bash scripts/test-po-remove-entry.sh "$PWD/scripts/po-remove-entry.py"` (127 scenarios, no network; the path
+- Tests: `bash scripts/test-po-remove-entry.sh "$PWD/scripts/po-remove-entry.py"` (137 scenarios, no network; the path
   must be absolute). `scripts/po_common.py` holds the parser, the `.mo` reader and the gettext-call search both scripts
   use.
 

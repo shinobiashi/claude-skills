@@ -25,13 +25,19 @@ PHP_COMMENT = r"(?:/\*(?:[^*]|\*(?!/))*\*/|(?://|#)[^\r\n]*[\r\n])"
 PHP_GAP = r"(?:\s|" + PHP_COMMENT + ")*"
 # One string, or several joined with dots.
 PHP_STRINGS = PHP_STRING + "(?:" + PHP_GAP + r"\." + PHP_GAP + PHP_STRING + ")*"
-# A call and its first argument. What follows the parenthesis is only looked at, not
-# consumed: text like "__('" or "__(//" in a string must not hide the call after it.
-CALL_RE = re.compile(r"\b(" + "|".join(GETTEXT_CALLS) + r")\s*\((?=" + PHP_GAP + "(" + PHP_STRINGS + "))", re.S)
+# A named argument (PHP 8), not the `::` of a class constant.
+NAMED_ARG = r"[A-Za-z_]\w*" + PHP_GAP + ":(?!:)"
+# A call whose first argument is a string or a named one. What follows the parenthesis is only
+# looked at, not consumed: text like "__('" or "__(//" in a string must not hide the call after it.
+# PHP ignores the case of a function's name.
+CALL_RE = re.compile(r"\b(" + "|".join(GETTEXT_CALLS) + ")" + PHP_GAP + r"\((?=" + PHP_GAP +
+                     "(?:(" + PHP_STRINGS + ")|" + NAMED_ARG + "))", re.S | re.I)
 # What has to be told apart to find the arguments and the end of a call.
 CALL_TOKEN_RE = re.compile(PHP_STRINGS + "|" + PHP_COMMENT + r"|[()\[\]{},]|<<<", re.S)
-# After a comma: a named argument (PHP 8), not the `::` of a class constant.
-NAMED_ARG_RE = re.compile(PHP_GAP + r"[A-Za-z_]\w*" + PHP_GAP + r":(?!:)", re.S)
+ARG_NAME_RE = re.compile(PHP_GAP + r"(?=(\w+))" + NAMED_ARG, re.S)
+ARG_STRINGS_RE = re.compile(PHP_GAP + "(" + PHP_STRINGS + ")", re.S)
+# What WordPress names the argument with the string.
+TEXT_ARGS = ("text", "single", "singular")
 PHP_PIECE_RE = re.compile(PHP_STRING + "|" + PHP_COMMENT, re.S)
 
 PHP_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "v": "\v", "e": "\x1b", "f": "\f", "\\": "\\", "$": "$", '"': '"'}
@@ -484,15 +490,15 @@ def find_calls(root, msgid):
     calls = []
     loose = []
     for path, text in php_sources(root):
-        found = [m for m in CALL_RE.finditer(text) if php_value(m.group(2)) == msgid]
+        found = [(m, at) for m, at, strings in gettext_calls(text) if php_value(strings) == msgid]
         if found:
             code = code_map(text)
-            loose.extend((path, line_at(text, m.start(2))) for m in found if not code[m.start()])
-            found = [m for m in found if code[m.start()]]
-        for m in found:
-            calls.append((path, line_at(text, m.start()), m.group(1),
-                          context_strings(text, m.end(2), CONTEXT_ARGS.get(m.group(1)))))
-        in_calls = {m.start(2) for m in found}
+            loose.extend((path, line_at(text, at)) for m, at in found if not code[m.start()])
+            found = [(m, at) for m, at in found if code[m.start()]]
+        for m, _ in found:
+            name = m.group(1).lower()
+            calls.append((path, line_at(text, m.start()), name, contexts(text, m.end(), CONTEXT_ARGS.get(name))))
+        in_calls = {at for _, at in found}
         for literal in php_literals(msgid):
             at = text.find(literal)
             while at != -1:
@@ -502,16 +508,38 @@ def find_calls(root, msgid):
     return calls, ["%s:%d" % where for where in sorted(set(loose))]
 
 
-def context_strings(text, at, number):
-    """The strings in argument `number` of a call, read from `at` in its argument 0. With a named
-    argument the order says nothing: the strings of every argument after the first."""
+def gettext_calls(text):
+    """(match of CALL_RE, start of the string, the string as written) for each call that passes one."""
+    for m in CALL_RE.finditer(text):
+        if m.group(2) is not None:
+            yield m, m.start(2), m.group(2)
+            continue
+        for name, start, _ in arguments(text, m.end()):
+            strings = ARG_STRINGS_RE.match(text, start) if name in TEXT_ARGS else None
+            if strings:
+                yield m, strings.start(1), strings.group(1)
+
+
+def contexts(text, at, number):
+    """The strings that can be the context of the call whose arguments start at `at`: those in
+    argument `number`, or in the one named context."""
     if number is None:
         return []
+    return [value for i, (name, _, strings) in enumerate(arguments(text, at)) for value in strings
+            if name == "context" or (name is None and i == number)]
+
+
+def arguments(text, at):
+    """[name or None, where its value starts, the strings in it] for each argument of a call."""
+    out = []
     depth = 1
-    arg = 0
-    named = False
-    strings = []
+    begins = True
     while True:
+        if begins:
+            named = ARG_NAME_RE.match(text, at)
+            at = named.end() if named else at
+            out.append([named.group(1) if named else None, at, []])
+            begins = False
         m = CALL_TOKEN_RE.search(text, at)
         if m is None:
             break
@@ -523,7 +551,7 @@ def context_strings(text, at, number):
             except Unclosed:
                 break
         elif token[0] in "'\"":
-            strings.append((arg, php_value(token)))
+            out[-1][2].append(php_value(token))
         elif token in "([{":
             depth += 1
         elif token in ")]}":
@@ -531,9 +559,8 @@ def context_strings(text, at, number):
             if depth == 0:
                 break
         elif token == "," and depth == 1:
-            arg += 1
-            named = named or NAMED_ARG_RE.match(text, m.end()) is not None
-    return [value for arg, value in strings if arg == number or (named and arg > 0)]
+            begins = True
+    return out
 
 
 def line_at(text, at):
