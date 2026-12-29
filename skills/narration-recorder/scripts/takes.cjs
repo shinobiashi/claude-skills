@@ -27,9 +27,12 @@ const LEAD = 0.15; // Seconds kept before the voice.
 const TAIL = 0.3; // Seconds kept after the voice.
 const GAP = 0.15; // Silence added after each take when takes are joined.
 const BURST = 0.1; // A sound at the very start of a recording, no longer than this, is cut off.
-const TICK = 0.04; // A recording opens with such a sound by itself, no longer than this (109 of 110 real takes).
-const WAVE = 0.7; // A low sound from the very start that lasts longer is not the wave a recording opens with (0.56 s at most in 110 real takes).
+const TICK = 0.04; // A recording opens with such a sound by itself, no longer than this (219 of 220 real takes).
+const WAVE = 0.7; // A low sound from the very start that lasts longer is not the wave a recording opens with (0.62 s at most in 220 real takes).
 const VOICE_BAND = 'highpass=f=80'; // Leaves out what is too low to be a voice.
+const LOW_BAND = 'highpass=f=60,highpass=f=60,lowpass=f=300'; // Where a low voice is, and the opening wave is not.
+const LOW_OVER = 14; // A sound this many dB over the room noise of LOW_BAND is more than the room.
+const LOW_UNDER = 40; // And one that many dB under the voice there is not heard: the noise of a room that falls silent.
 const PACE = { words: 140 / 60, chars: 6.5 }; // Units per second assumed until a take has been recorded.
 
 const round = (n, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
@@ -132,11 +135,12 @@ function loudRuns(l, first = 0, least = 0.06) {
   return runs.filter((r) => r.end - r.start >= least);
 }
 
-// Where the voice starts and ends in a take.
+// Where the voice starts and ends in a take. voicedTo is where a quiet low voice from the very start ends (start when
+// there is none): the levels a pause is looked for in do not show it.
 //
 // A recording opens with a step of the signal, 3 to 12 ms in, and then a slow wave that takes half a second
-// to die away. It is far below hearing but as loud as a voice in the levels (110 real takes, from two sessions
-// whose voices were 11 dB apart: -32 dB in every one). So the start is looked for with everything below a
+// to die away. It is far below hearing but as loud as a voice in the levels (220 real takes, from three sessions
+// whose voices were up to 14 dB apart: -31 to -33 dB in every one). So the start is looked for with everything below a
 // voice filtered out, which leaves a tick of a few hundredths of a second. Only a sound that short, and there
 // from the first moment, is dropped. Anything later or longer may be a word ("So," and a breath)
 // and is kept: a noise left in a take is heard when it is played back, a word cut from it is not.
@@ -149,42 +153,57 @@ function voiceBounds(file) {
   for (let i = burst; burst && i < h.db.length && (i - burst) * h.step < 0.05; i++) if (h.db[i] > h.threshold) burst = i + 1;
   if (burst * h.step > BURST) burst = 0;
   const head = loudRuns(h, burst);
-  if (!head.length) return { ...base, start: 0, end: l.seconds, burstEnd: 0, dropped: false, found: false };
+  if (!head.length) return { ...base, start: 0, end: l.seconds, burstEnd: 0, dropped: false, lastShort: false, voicedTo: 0, found: false };
   const all = loudRuns(l);
   const long = (r) => r.end - r.start;
   const lasting = (r) => long(r) > 0.15; // As long as a word: a thump or a click is shorter.
+  // A low voice from the very start can be too short to be told from the opening wave by WAVE, and too quiet beside
+  // the word after it to be over a threshold. In LOW_BAND the wave is gone after 0.06 s (220 real takes), so a sound
+  // that is over the room noise there for as long as a word is kept. Only the time over it counts, not the gaps.
+  const v = levels(file, LOW_BAND);
+  const room = { ...v, threshold: Math.max(v.noise + LOW_OVER, v.voice - LOW_UNDER) };
+  const murmur = loudRuns(room).find((r) => r.start < 0.05);
+  const until = murmur ? Math.min(murmur.end, head[0].start) : 0;
+  const murmured = v.db.filter((x, i) => x > room.threshold && i * v.step < until).length * v.step > 0.15;
   // The start is the earlier of the two readings: a low voice under a steady higher sound can be over the
   // threshold only with its low frequencies. Without the filter, what is there from the start is the opening
   // wave, unless it is too long for that.
   const opening = all.find((r) => r.start < 0.05);
   const low = all.find((r) => (r === opening ? Math.min(r.end, head[0].start) - r.start > WAVE : lasting(r)));
-  const start = low ? Math.min(low.start, head[0].start) : head[0].start;
+  const start = Math.min(head[0].start, low ? low.start : Infinity, murmured ? murmur.start : Infinity);
   // Sounds too short to be taken for the voice, before the margin: they are cut off, but check() tells. So it
   // does of what opens the recording, if nothing that is left is as long as a word (a key press).
-  const opened = opening !== undefined && opening.end < head[0].start && !low && !head.some(lasting);
+  const opened = opening !== undefined && opening.end < head[0].start && !low && !murmured && !head.some(lasting);
   const dropped = opened || [...loudRuns(h, burst, 0), ...loudRuns(l, 0, 0).filter((r) => r.start >= 0.05)].some((r) => r.start < start - LEAD);
   // The end is the later of the two readings: a last syllable that fades out can be under the threshold in
-  // one of them. A short sound right at the end, after a pause, is the key press that stops the recording, but
-  // only when a longer sound before it is sure to be the voice. A short sound near the start may be a noise,
-  // and then the last one is the voice (a line of one word).
-  const sure = (r) => r.start >= 0.35 || long(r) >= 0.45;
-  const endOf = (runs) => {
-    const last = () => runs[runs.length - 1];
-    while (runs.length > 1 && l.seconds - last().end < 0.2 && long(last()) < 0.3 && last().start - runs[runs.length - 2].end >= 0.2 && runs.slice(0, -1).some((r) => sure(r) && long(r) > long(last()))) runs.pop();
-    return runs.length ? last().end : 0;
-  };
-  return { ...base, start, end: Math.max(endOf(all), endOf(head)), burstEnd: burst * h.step, dropped, found: true };
+  // one of them. A short sound right at the end, after a pause, may be the key press that stops the recording or
+  // the last word ("-masu", "-ts"): in real takes the two overlap in length and in pitch (220 last words, 67 key
+  // presses that can be measured), so it is kept, and check() tells. None of those key presses was loud enough to be
+  // taken for the voice. The pause before it is one in both readings,
+  // without the opening wave: it can last longer than a short first word.
+  const spans = [];
+  const voiced = all.filter((r) => r !== opening || r.end > WAVE);
+  for (const r of [...voiced, ...head, ...(murmured ? [{ start: murmur.start, end: until }] : [])].filter((r) => r.end > start).sort((a, b) => a.start - b.start)) {
+    const span = spans[spans.length - 1];
+    if (span && r.start - span.end < 0.12) span.end = Math.max(span.end, r.end);
+    else spans.push({ start: Math.max(r.start, start), end: r.end });
+  }
+  const last = spans[spans.length - 1];
+  const lastShort = spans.length > 1 && l.seconds - last.end < 0.2 && long(last) < 0.3 && last.start - spans[spans.length - 2].end >= 0.2;
+  return { ...base, start, end: Math.max(last.end, ...all.map((r) => r.end)), burstEnd: burst * h.step, dropped, lastShort, voicedTo: murmured ? until : start, found: true };
 }
 
-// The longest quiet stretch inside the voice, in seconds.
+// The longest quiet stretch inside the voice, in seconds. Quiet in both readings: beside a low sound (a fan), a
+// quiet voice is over the threshold only with the low frequencies filtered out.
 function longestPause(file, from, to) {
   const l = levels(file);
+  const h = levels(file, VOICE_BAND);
   let longest = 0;
   let run = 0;
   l.db.forEach((v, i) => {
     const t = i * l.step;
     if (t < from || t > to) return;
-    run = v > l.threshold ? 0 : run + l.step;
+    run = v > l.threshold || h.db[i] > h.threshold ? 0 : run + l.step;
     longest = Math.max(longest, run);
   });
   return longest;
@@ -342,7 +361,7 @@ function check(lines, dir) {
     const b = voiceBounds(r.file);
     const l = loudness(r.file);
     // The pace is taken from the length of the take: its voice fills it but for the margins.
-    const row = { id: r.id, length: r.length, count: r.count, unit: r.unit, pace: round(r.count / Math.max(0.2, r.length - LEAD - TAIL), 1), lufs: l.lufs, peak: l.peak, pause: round(longestPause(r.file, b.start, b.end)), stale: r.stale, flags: [] };
+    const row = { id: r.id, length: r.length, count: r.count, unit: r.unit, pace: round(r.count / Math.max(0.2, r.length - LEAD - TAIL), 1), lufs: l.lufs, peak: l.peak, pause: round(longestPause(r.file, b.voicedTo, b.end)), stale: r.stale, flags: [] };
     const old = path.join(dir, 'old');
     row.takes = (fs.existsSync(old) ? fs.readdirSync(old).filter((f) => f.startsWith(r.id + '-')).length : 0) + 1;
     const raw = path.join(dir, 'raw', r.id + '.wav');
@@ -353,6 +372,7 @@ function check(lines, dir) {
       // already on, if it goes on soon after.
       row.atOnce = row.before < (round(rb.burstEnd) > TICK ? 0.3 : 0.05);
       row.dropped = rb.dropped;
+      row.lastShort = rb.lastShort;
       row.after = round(rb.seconds - rb.end);
     }
     return row;
@@ -375,6 +395,7 @@ function check(lines, dir) {
     if (r.after !== undefined && r.after < 0.08) r.flags.push('voice runs to the end of the take (cut off?)');
     if (r.atOnce) r.flags.push('voice starts at the very start of the take (cut off?)');
     if (r.dropped) r.flags.push('short sound before the voice was cut off (a word?)');
+    if (r.lastShort) r.flags.push('short sound at the end of the take was kept (the key press?)');
     if (r.pause > 1.5) r.flags.push('pause of ' + r.pause + ' s inside');
     // A line of a few words is read faster or slower than the rest as a matter of course.
     const long = r.count >= (r.unit === 'chars' ? 20 : 6);

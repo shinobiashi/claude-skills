@@ -354,14 +354,16 @@ flags() {
 }
 AT_ONCE='voice starts at the very start of the take (cut off?)'
 DROPPED='short sound before the voice was cut off (a word?)'
+RUNS_OUT='voice runs to the end of the take (cut off?)'
+KEPT='short sound at the end of the take was kept (the key press?)'
 check "check flags a very short sound that is cut off before the voice" test "$(flags 3.4 0 0.1-0.14 0.6-2.6)" = "$DROPPED"
 check "check flags a very short sound that is cut off in the opening wave" test "$(flags 3.4 1 0.1-0.14:0.03:1000 0.6-2.6:0.03)" = "$DROPPED"
 check "check flags a low thump that is cut off before the voice" test "$(flags 3.8 0 0.5-0.62:0.1:30 1.0-3.0)" = "$DROPPED"
 check "check flags a very short thump that is cut off before the voice" test "$(flags 3.8 0 0.5-0.5333:0.1:30 1.0-3.0)" = "$DROPPED"
-check "check flags a low voice that is on from the very start" test "$(flags 2.95 0 0-3:0.01:4000 0.04-2.4:0.02:85 2.74-2.82:0.1:2000)" = "$AT_ONCE"
-check "check flags a short low voice that is on from the very start" test "$(flags 1.45 0 0-3:0.01:4000 0.04-0.9:0.02:85 1.24-1.32:0.1:2000)" = "$AT_ONCE"
-check "check flags a take cut down to what may be the key press that stops it" test "$(flags 1.05 0 0-3:0.01:4000 0.04-0.5:0.02:85 0.84-0.92:0.1:2000)" = "$DROPPED"
-check "check flags a take cut down to a click" test "$(flags 2.0 0 0-3:0.01:4000 0.04-0.5:0.02:85 0.84-0.92:0.1:2000)" = "$DROPPED"
+check "check flags a low voice that is on from the very start" test "$(flags 2.95 0 0-3:0.01:4000 0.04-2.4:0.02:85 2.74-2.82:0.1:2000)" = "$AT_ONCE; $KEPT"
+check "check flags a short low voice that is on from the very start" test "$(flags 1.45 0 0-3:0.01:4000 0.04-0.9:0.02:85 1.24-1.32:0.1:2000)" = "$AT_ONCE; $KEPT"
+check "check flags a take cut down to what may be the key press that stops it" test "$(flags 1.05 1 0.84-0.92:0.1:2000)" = "$DROPPED"
+check "check flags a take cut down to a click" test "$(flags 1.7 1 1.0-1.1)" = "$DROPPED"
 check "check passes a single word after the opening wave" test "$(flags 1.7 1 1.0-1.2)" = "clean"
 check "check passes a single word after the opening wave, stopped right after it" test "$(flags 1.32 1 1.0-1.2)" = "clean"
 check "check passes a very short word with nothing before it" test "$(flags 1.7 0 1.0-1.1)" = "clean"
@@ -382,6 +384,19 @@ check "a short first word that only the unfiltered levels show is kept" between 
 check "a low voice that is on from the very start is kept" between "$(cut 2.95 0 0-3:0.01:4000 0.04-2.4:0.02:85 2.74-2.82:0.1:2000)" 2.9 2.95
 check "a short low voice that is on from the very start is kept" between "$(cut 1.45 0 0-3:0.01:4000 0.04-0.9:0.02:85 1.24-1.32:0.1:2000)" 1.4 1.45
 check "a low voice from the very start is kept when a word follows" between "$(cut 2.6 0 0-3:0.01:4000 0.04-0.9:0.02:85 1.3-1.7)" 1.95 2.0
+# As short as the opening wave, and 14 dB or more under the word after it: only the band of a low voice shows it.
+check "a short quiet low voice from the very start is kept when a word follows" between "$(cut 2.6 1 0.04-0.4:0.015:85 1.3-2.1)" 2.35 2.4
+check "check flags a short quiet low voice from the very start" test "$(flags 2.6 1 0.04-0.4:0.015:85 1.3-2.1)" = "$AT_ONCE"
+check "a short low voice from the very start is kept when only a click follows" between "$(cut 2.0 0 0-3:0.01:4000 0.04-0.5:0.02:85 0.84-0.92:0.1:2000)" 1.15 1.25
+check "check flags that low voice" test "$(flags 2.0 0 0-3:0.01:4000 0.04-0.5:0.02:85 0.84-0.92:0.1:2000)" = "$AT_ONCE"
+# What makes it a low voice, beside a hum: how far it is over the hum, and how long it is.
+check "a low sound at the very start a little over the hum of the room is cut off" test "$(flags 2.6 0 0-3:0.002:120 0.04-0.4:0.012:85 1.3-2.1)" = "clean"
+check "a low sound at the very start well over the hum of the room is kept" test "$(flags 2.6 0 0-3:0.002:120 0.04-0.4:0.014:85 1.3-2.1)" = "$AT_ONCE"
+check "a low sound at the very start shorter than a word is cut off" test "$(flags 2.6 0 0-3:0.002:120 0.04-0.18:0.015:85 1.3-2.1)" = "clean"
+check "a low sound at the very start as long as a word is kept" test "$(flags 2.6 0 0-3:0.002:120 0.04-0.2:0.015:85 1.3-2.1)" = "$AT_ONCE"
+check "a low sound at the very start too faint to hear is cut off" test "$(flags 2.6 0 0.04-0.4:0.001:85 1.3-2.1)" = "clean"
+# The gap between the two is not a part of the sound: 0.1 s of it, not 0.2 s.
+check "check passes a voice soon after a very short low sound at the very start" test "$(flags 3.0 1 0.04-0.1:0.01:150 0.2-2.2)" = "clean"
 check "a single word stopped right after it is cut out of the opening wave" between "$(cut 1.32 1 1.0-1.2)" 0.45 0.5
 check "a low sound that goes on from the very start into the voice is kept" between "$(cut 3.0 0 0.04-1.4:0.05:40 1.4-2.4)" 2.65 2.7
 check "a tick at the very start is cut off" between "$(cut 3.4 0 0-0.09:0.1:1000 0.6-2.6)" 2.4 2.5
@@ -408,14 +423,36 @@ console.log(jump);
 ' "$WORK/scene-cut.wav")" 0.00001 0.005
 
 echo "the end of the voice"
-check "the key press that stops the recording is cut off" between "$(cut 3.05 0 0.5-2.5 2.9-2.98)" 2.4 2.5
-check "a single short word is not taken for that key press when a noise comes before it" between "$(cut 1.4 1 0.1-0.16:0.1:1000 1.0-1.25)" 1.3 1.4
-check "nor when that noise is longer than the word" between "$(cut 1.32 1 0.1-0.4:0.1:1000 1.0-1.2)" 1.2 1.32
-check "nor when a short noise comes later" between "$(cut 1.5 0 0.5-0.56:0.1:1000 1.1-1.35)" 1.1 1.2
-check "the key press that stops the recording is cut off after a voice that starts at once" between "$(cut 1.55 0 0.1-1.0 1.4-1.48)" 1.2 1.35
-check "the key press that stops the recording is cut off after a single short word" between "$(cut 1.35 0 0.5-0.75 1.2-1.28)" 0.65 0.75
+# A last word can be as short as a key press, and sound like one: what is there is kept, and check tells.
+check "a short last word is kept when the recording is stopped right after it" between "$(cut 2.85 0 0.5-2.1 2.45-2.7)" 2.45 2.55
+check "a very short last word is kept when the recording is stopped right after it" between "$(cut 2.65 0 0.5-2.1 2.45-2.55:0.1:2000)" 2.25 2.35
+check "check flags a short sound right at the end" test "$(flags 2.85 0 0.5-2.1 2.45-2.7)" = "$KEPT"
+check "a key press as long as the only word is flagged too" test "$(flags 1.6 0 0.5-0.6 1.4-1.5)" = "$KEPT"
+check "a click after a low voice that only the unfiltered levels show is flagged" test "$(flags 2.95 0 0-3:0.01:4000 0.5-2.4:0.02:85 2.74-2.82:0.1:2000)" = "$KEPT"
+check "a click after a short word that the opening wave outlasts is flagged" test "$(flags 0.9 1 0.16-0.24:0.01 0.6-0.8:0.01:2000)" = "$KEPT"
+check "a short word after a quiet low voice from the very start is flagged" test "$(flags 1.4 0 0.04-0.6:0.01:85 1.1-1.3)" = "$AT_ONCE; $KEPT"
+check "a short end in two parts, each in one of the two readings, is flagged" test "$(flags 2.4 0 0.5-1.6 2.0-2.08:0.02:85 2.14-2.24:0.02:2000)" = "$KEPT"
+check "a thump that is cut off is not a word before the only word" test "$(flags 1.4 0 0.4-0.48:0.05:30 1.05-1.25)" = "$DROPPED"
+check "check passes a last word after a low voice that the opening wave runs into" test "$(flags 1.8 1 0-3:0.01:4000 0.2-0.5 0.5-1.3:0.02:85 1.4-1.6)" = "clean"
+check "check passes a last word that such a low voice runs into" test "$(flags 2.3 0 0-3:0.01:4000 0.5-1.0 1.0-2.0:0.02:85 2.0-2.2)" = "clean"
+check "check passes a short last word with a wait after it" test "$(flags 2.95 0 0.5-2.1 2.45-2.7)" = "clean"
+check "check passes a longer last word" test "$(flags 2.95 0 0.5-2.1 2.45-2.8)" = "clean"
+check "check passes a short last word that follows the one before it closely" test "$(flags 2.6 0 0.5-2.1 2.25-2.45)" = "clean"
+check "the key press that stops the recording is kept" between "$(cut 3.05 0 0.5-2.5 2.9-2.98)" 2.65 2.75
+check "check flags the key press that stops the recording" test "$(flags 3.05 0 0.5-2.5 2.9-2.98)" = "$RUNS_OUT; $KEPT"
+check "a single short word is kept when a noise comes before it" between "$(cut 1.4 1 0.1-0.16:0.1:1000 1.0-1.25)" 1.3 1.4
+check "a single short word is kept when a longer noise comes before it" between "$(cut 1.32 1 0.1-0.4:0.1:1000 1.0-1.2)" 1.2 1.32
+check "a single short word is kept when a short noise comes later" between "$(cut 1.5 0 0.5-0.56:0.1:1000 1.1-1.35)" 1.1 1.2
 check "an ending that only the low frequencies carry is kept" between "$(cut 3.8 0 0.5-2.5 2.5-3.0:0.04:50)" 2.9 3.0
+check "a low ending is kept when the opening wave runs into it" between "$(cut 1.2 1 0-3:0.01:4000 0.1-0.3 0.3-0.6:0.02:85)" 0.82 0.94
 check "a quiet voice is kept to its end beside a low rumble" between "$(cut 3.3 0 0.5-2.5:0.01 0.5-1.2:0.1:30)" 2.4 2.5
+
+echo "the pause inside the voice"
+check "a quiet voice beside a low rumble is not a pause" test "$(flags 4.0 0 0.5-3.5:0.01 0.5-1.7:0.1:30)" = "clean"
+check "a low voice that only the unfiltered levels show is not a pause" test "$(flags 4.0 0 0-4:0.01:4000 0.5-0.9:0.02:220 0.9-3.1:0.02:85 3.1-3.5:0.02:220)" = "clean"
+check "a quiet low voice from the very start is not a pause" test "$(flags 4.4 0 0.04-1.6:0.01:85 1.8-3.8)" = "$AT_ONCE"
+check "check flags a pause of 2 s after a quiet low voice from the very start" test "$(flags 5.6 0 0.04-0.6:0.01:85 2.6-5.0)" = "$AT_ONCE; pause of 1.98 s inside"
+check "check flags a pause of 2 s" test "$(flags 5.0 0 0.5-1.5 3.5-4.5)" = "pause of 1.98 s inside"
 
 echo "takes replaced within the same second"
 node -e '
