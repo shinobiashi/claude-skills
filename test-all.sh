@@ -9,6 +9,10 @@
 #   bash test-all.sh --bash /bin/bash        # one environment, with another bash
 #   bash test-all.sh --python /usr/bin/python3   # one environment, with another python3
 #   bash test-all.sh --jobs 4                # suites at the same time (default: CPUs - 2, 1 to 8)
+#   bash test-all.sh --all-checks [<skill>...]   # the suites, then the checks that are not suites
+#   bash test-all.sh --all-checks --base <ref>   # compared with the merge-base of <ref> and HEAD
+#                                            # (default: origin/main)
+#   bash test-all.sh --record <file>         # also write the results to <file>, for a script to read
 #
 # The suites are test-*.sh at the top of the git working tree of the current directory (test-all.sh is
 # left out) and skills/*/scripts/test-*.sh there. A name must be a directory directly under skills/,
@@ -33,13 +37,30 @@
 # some suites read. A suite that sets PATH itself, or names an interpreter by its path, does not follow
 # them: the versions printed are the ones that PATH gives, not a record of what ran.
 #
+# --all-checks runs these after the suites, one after the other. Each fails if its exit status is not 0,
+# so also when it could not check (shellcheck is not installed). "The old version" is the merge-base.
+#   - shellcheck-diff.sh of the tree, for the skills that are named, or else for those with a file that
+#     differs from the old version. It reads skills/ only, not the scripts at the top.
+#   - placeholder-diff.py of the tree, for every *.md that differs from the old version.
+#   - git diff --check against the old version, for the whole tree, untracked files too.
+#   - the syntax of the *.py files that git tracks or would track, of the skills that are named or else
+#     of the whole tree, with the python3 of each environment. Nothing is run.
+# Files with lines that differ in white space only are named in a NOTE, and do not fail anything.
+# A skill without a suite cannot be named here either: run the checks by hand for it.
+#
+# --record writes lines of fields with a TAB between them, once the suites have ended (the file is
+# complete if this script exits with 0 or 1). The number is that of the environment; "-" is none.
+#   suite  <number>  <path of the suite>  PASS|FAIL  <passed>|-  <failed>|-  <reasons>|-
+#   FAIL   <number>  <path of the suite>  <name of the check>       (one for each "  FAIL - " line)
+# They are the results of the first run of a suite, not of the one alone after it failed.
+#
 # The last lines name the commit, and say whether the working tree had uncommitted changes and whether
 # HEAD or the changes (untracked files too) moved during the run: write the output to a file outside the
 # working tree, or it is one of them. A suite that git ignores is listed with the changes.
 #
 # Exit status:
 #   0  every suite passed
-#   1  a suite failed
+#   1  a suite failed, or a check of --all-checks
 #   2  usage error, nothing to run, or anything else failed (never 1 for a failure of this script)
 #   129, 130, 131, 141, 143  stopped by SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGTERM (the suites are stopped
 #      too; after a SIGKILL of this script they run on to their own end)
@@ -59,6 +80,9 @@ JOBS=
 WANT_BASH=
 WANT_PYTHON=
 MATRIX=0
+ALL_CHECKS=0
+BASE=
+RECORD=
 RAW=()
 NAMES=()
 WORK=
@@ -72,16 +96,19 @@ die() {
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--jobs | --bash | --python)
+		--jobs | --bash | --python | --base | --record)
 			if [ $# -lt 2 ] || [ -z "$2" ]; then die "$1 needs a value (see --help)"; fi
 			case "$1" in
 				--jobs) JOBS="$2" ;;
 				--bash) WANT_BASH="$2" ;;
 				--python) WANT_PYTHON="$2" ;;
+				--base) BASE="$2" ;;
+				--record) RECORD="$2" ;;
 			esac
 			shift
 			;;
 		--matrix) MATRIX=1 ;;
+		--all-checks) ALL_CHECKS=1 ;;
 		-h | --help)
 			usage
 			exit 0
@@ -114,6 +141,9 @@ fi
 if [ "$MATRIX" -eq 1 ] && [ -n "${WANT_BASH}${WANT_PYTHON}" ]; then
 	die "--matrix chooses the interpreters itself: leave out --bash and --python"
 fi
+if [ "$ALL_CHECKS" -eq 0 ] && [ -n "$BASE" ]; then die "--base goes with --all-checks"; fi
+BASE="${BASE:-origin/main}"
+case "$BASE" in -*) die "--base needs a ref, not '${BASE}'" ;; esac
 
 if ! TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || [ -z "$TOP" ]; then
 	die "not in a git working tree (run it inside the repository to test)"
@@ -124,6 +154,14 @@ if [ "${TEST_ALL_TOP:-}" = "$TOP" ]; then die "started by a suite of ${TOP} that
 LAUNCHER="$(cd "$TOP" && command -v python3)" || die "python3 is not installed (or only in a relative entry of PATH)"
 if ! HEAD_SHA="$(git -C "$TOP" rev-parse --verify --quiet 'HEAD^{commit}')"; then
 	die "no commit yet in ${TOP}"
+fi
+OLD=
+if [ "$ALL_CHECKS" -eq 1 ]; then
+	for f in shellcheck-diff.sh placeholder-diff.py; do
+		[ -f "${TOP}/${f}" ] || die "--all-checks: no ${f} at the top of ${TOP}"
+	done
+	if ! OLD="$(git -C "$TOP" rev-parse --verify --quiet "${BASE}^{commit}")"; then die "not a commit: ${BASE}"; fi
+	if ! OLD="$(git -C "$TOP" merge-base "$OLD" HEAD)"; then die "${BASE} and HEAD have no common ancestor"; fi
 fi
 
 # The suites -------------------------------------------------------------------------------------
@@ -281,6 +319,11 @@ fi
 # TMPDIR may be a relative path, and the suites run in another directory.
 WORK="$(cd "$WORK" && pwd)"
 
+if [ -n "$RECORD" ]; then
+	: >"$RECORD" || die "cannot write ${RECORD}"
+	: >"${WORK}/record"
+fi
+
 # The environments -------------------------------------------------------------------------------
 
 ENV_BIN=()    # a directory to put first in PATH, or empty
@@ -395,7 +438,7 @@ for suite in "${FOUND[@]}"; do
 	done
 done
 
-# What starts a suite: python3, which becomes its bash (the same process).
+# What starts a suite (or another check): python3, which becomes its bash (the same process).
 # - In a session of its own, so also a process group. Ctrl-C goes to the whole group in front of the
 #   terminal: the suite would end at once, and what it had started with & (which ignores INT) would stay,
 #   with nothing to find it by. Without a terminal, reading /dev/tty fails; it cannot stop the suite.
@@ -407,12 +450,13 @@ if os.getpgrp() != os.getpid():
     os.setsid()
 for name in ("SIGINT", "SIGQUIT", "SIGPIPE", "SIGXFSZ"):
     signal.signal(getattr(signal, name), signal.SIG_DFL)
-os.environ["PATH"] = sys.argv[2]
-os.execvp("bash", ["bash", sys.argv[1]])'
+os.environ["PATH"] = sys.argv[1]
+os.execvp(sys.argv[2], sys.argv[2:])'
 
-# start RUN LOG: start the suite of RUN in the background, with its output in LOG.
-start() {
-	local suite="${RUN_SUITE[$1]}" e="${RUN_ENV[$1]}"
+# launch ENV LOG COMMAND...: start COMMAND in the background, in an environment, with its output in LOG.
+launch() {
+	local e="$1" log="$2"
+	shift 2
 	(
 		unset PYTHON TEST_BASH
 		if [ -n "${ENV_BIN[$e]}" ]; then export PATH="${ENV_BIN[$e]}:${PATH}"; fi
@@ -420,18 +464,19 @@ start() {
 		if [ -n "${ENV_PYTHON[$e]}" ]; then export PYTHON="${ENV_PYTHON[$e]}"; fi
 		export TEST_ALL_TOP="$TOP"
 		cd "$TOP" || exit 126
-		exec "$LAUNCHER" -I -c "$LAUNCH" "$suite" "$PATH"
-	) </dev/null >"$2" 2>&1 &
+		exec "$LAUNCHER" -I -c "$LAUNCH" "$PATH" "$@"
+	) </dev/null >"$log" 2>&1 &
 }
 
 # judge RUN LOG: read the output of a finished run; set WHY (empty: it passed), PASSED (empty: no result
-# line) and COUNTS.
+# line), COUNTS, SKIPS and FAILED_COUNT. The names of the checks that failed go into WORK/names.
 judge() {
 	local rc="${RUN_RC[$1]}" ok fail skip found failed
+	: >"${WORK}/names"
 	# The awk of macOS ends a line at a NUL byte: a FAIL line after one would not be seen.
-	LC_ALL=C tr -d '\000' <"$2" | LC_ALL=C awk '
+	LC_ALL=C tr -d '\000' <"$2" | LC_ALL=C awk -v names="${WORK}/names" '
 		/^  ok +- / { ok++ }
-		/^  FAIL +- / { fail++ }
+		/^  FAIL +- / { fail++; name = $0; sub(/^  FAIL +- /, "", name); print name >names }
 		/^ +\(?[Ss][Kk][Ii][Pp]([Pp][Ee][Dd])?[ :]/ { skip++ }
 		/^passed: [0-9]+, failed: [0-9]+$/ || /^passed: [0-9]+  failed: [0-9]+$/ ||
 		/^[0-9]+ passed, [0-9]+ failed$/ || /^passed=[0-9]+ failed=[0-9]+$/ {
@@ -461,6 +506,7 @@ judge() {
 	fi
 	WHY="${WHY#; }"
 	SKIPS="$skip"
+	FAILED_COUNT="$failed"
 }
 
 # label RUN: the suite, with the number of its environment if there are two.
@@ -472,6 +518,18 @@ label() {
 	fi
 }
 
+# record RUN VERDICT: the lines of --record for a run that judge has just read.
+record() {
+	local at failed="-" name
+	at="$((RUN_ENV[$1] + 1))"$'\t'"${RUN_SUITE[$1]}"
+	if [ -n "$PASSED" ]; then failed="$FAILED_COUNT"; fi
+	{
+		printf 'suite\t%s\t%s\t%s\t%s\t%s\n' "$at" "$2" \
+			"${PASSED:--}" "$failed" "${WHY:--}"
+		while IFS= read -r name; do printf 'FAIL\t%s\t%s\n' "$at" "$name"; done <"${WORK}/names"
+	} >>"${WORK}/record"
+}
+
 # report RUN: the line of a finished run, with the checks that it skipped.
 SKIP_LINES=0
 report() {
@@ -480,6 +538,7 @@ report() {
 	RUN_WHY[$1]="$WHY"
 	RUN_PASSED[$1]="$PASSED"
 	if [ -n "$WHY" ]; then verdict=FAIL; fi
+	if [ -n "$RECORD" ]; then record "$1" "$verdict"; fi
 	echo "${verdict}  $(label "$1")  ${COUNTS}  ${RUN_SECS[$1]}s${WHY:+  <- ${WHY}}"
 	if [ "$SKIPS" -gt 0 ]; then
 		SKIP_LINES=$((SKIP_LINES + SKIPS))
@@ -497,7 +556,7 @@ run_all() {
 	local pids=() runs=() since=() keep_pids keep_runs keep_since
 	while [ $# -gt 0 ] || [ "${#pids[@]}" -gt 0 ]; do
 		while [ $# -gt 0 ] && [ "${#pids[@]}" -lt "$limit" ]; do
-			start "$1" "${WORK}/$1.${suffix}"
+			launch "${RUN_ENV[$1]}" "${WORK}/$1.${suffix}" bash "${RUN_SUITE[$1]}"
 			pids+=("$!")
 			runs+=("$1")
 			since+=("$SECONDS")
@@ -602,6 +661,118 @@ for i in ${FAILED[@]+"${FAILED[@]}"}; do
 	fi
 	show "$log"
 done
+if [ -n "$RECORD" ]; then cat "${WORK}/record" >"$RECORD" || die "cannot write ${RECORD}"; fi
+
+# The other checks -------------------------------------------------------------------------------
+
+CHECKS=0
+FAILED_CHECKS=()
+# check NAME ENV COMMAND...: run COMMAND from the top, in an environment. It passes with exit status 0.
+check() {
+	local name="$1" e="$2" rc=0 began="$SECONDS" log
+	shift 2
+	CHECKS=$((CHECKS + 1))
+	log="${WORK}/check${CHECKS}.log"
+	launch "$e" "$log" "$@"
+	wait "$!" || rc=$?
+	if [ "$rc" -eq 0 ]; then
+		echo "PASS  ${name}  $((SECONDS - began))s"
+	else
+		echo "FAIL  ${name}  $((SECONDS - began))s  <- exit ${rc}"
+		FAILED_CHECKS+=("${name}: exit ${rc}")
+		LC_ALL=C awk '{ print "    | " $0 }' "$log"
+	fi
+}
+
+# git_list FILE ARGS...: the output of git with these arguments, at the top, into FILE.
+git_list() {
+	local out="$1"
+	shift
+	git --no-optional-locks --literal-pathspecs -C "$TOP" "$@" >"$out" || die "git $1 failed in ${TOP}"
+}
+
+SYNTAX='import ast, sys
+bad = 0
+with open(sys.argv[1], "rb") as f:
+    paths = [p for p in f.read().split(b"\0") if p]
+for path in paths:
+    try:
+        with open(path, "rb") as f:
+            ast.parse(f.read())
+    except (OSError, SyntaxError, ValueError, RecursionError) as e:
+        bad = 1
+        print("%s: %s: %s" % (path.decode("utf-8", "backslashreplace"), type(e).__name__, e))
+sys.exit(bad)'
+
+if [ "$ALL_CHECKS" -eq 1 ]; then
+	echo
+	echo "Other checks (old version: $(git -C "$TOP" rev-parse --short "$OLD"), from ${BASE})"
+
+	SKILLS=(${NAMES[@]+"${NAMES[@]}"})
+	if [ "${#SKILLS[@]}" -eq 0 ]; then
+		git_list "${WORK}/changed" diff -z --name-only --no-renames --no-ext-diff "$OLD" -- skills
+		git_list "${WORK}/new" ls-files -z --others --exclude-standard --full-name -- skills
+		cat "${WORK}/new" >>"${WORK}/changed"
+		while IFS= read -r -d '' f; do
+			f="${f#skills/}"
+			case "$f" in */*) f="${f%%/*}" ;; *) continue ;; esac
+			# One that is gone, or is a link now, has no script to check.
+			if [ ! -d "${TOP}/skills/${f}" ] || [ -L "${TOP}/skills/${f}" ]; then continue; fi
+			seen=0
+			for n in ${SKILLS[@]+"${SKILLS[@]}"}; do
+				if [ "$n" = "$f" ]; then seen=1; fi
+			done
+			if [ "$seen" -eq 0 ]; then SKILLS+=("$f"); fi
+		done <"${WORK}/changed"
+	fi
+	if [ "${#SKILLS[@]}" -eq 0 ]; then
+		echo "----  shellcheck-diff.sh: not run, no skill differs from the old version"
+	else
+		check "shellcheck-diff.sh (${SKILLS[*]})" 0 bash shellcheck-diff.sh --base "$OLD" -- "${SKILLS[@]}"
+	fi
+
+	check "placeholder-diff.py" 0 python3 placeholder-diff.py --base "$OLD"
+
+	# A copy of the index, where the untracked files are known: git diff leaves them out otherwise.
+	INDEX="$(git -C "$TOP" rev-parse --path-format=absolute --git-path index)"
+	if [ -f "$INDEX" ]; then cp "$INDEX" "${WORK}/index"; fi
+	GIT_INDEX_FILE="${WORK}/index" git -C "$TOP" add --intent-to-add -- . ||
+		die "git could not read the untracked files of ${TOP}"
+	check "git diff --check" 0 env GIT_INDEX_FILE="${WORK}/index" \
+		git --no-optional-locks diff --no-color --no-ext-diff --no-textconv --check "$OLD"
+
+	files=()
+	if [ "${#NAMES[@]}" -gt 0 ]; then
+		for n in "${NAMES[@]}"; do files+=("skills/${n}"); done
+	fi
+	git_list "${WORK}/tracked" ls-files -z --cached --others --exclude-standard --full-name \
+		-- ${files[@]+"${files[@]}"}
+	: >"${WORK}/python"
+	count=0
+	while IFS= read -r -d '' f; do
+		case "$f" in *.py) ;; *) continue ;; esac
+		if [ -f "${TOP}/${f}" ] && [ ! -L "${TOP}/${f}" ]; then
+			printf '%s\0' "$f" >>"${WORK}/python"
+			count=$((count + 1))
+		fi
+	done <"${WORK}/tracked"
+	e=0
+	while [ "$e" -lt "${#ENV_BIN[@]}" ]; do
+		check "Python syntax (${count} files, python3 ${ENV_VERSIONS[$e]##* })" "$e" \
+			python3 -I -B -W ignore -c "$SYNTAX" "${WORK}/python"
+		e=$((e + 1))
+	done
+
+	for f in "" -w; do
+		GIT_INDEX_FILE="${WORK}/index" git --no-optional-locks -C "$TOP" diff --no-color --no-ext-diff \
+			--no-textconv --no-renames --numstat ${f:+"$f"} "$OLD" >"${WORK}/numstat${f}" ||
+			die "git diff --numstat failed in ${TOP}"
+	done
+	LC_ALL=C awk '
+		FILENAME == ARGV[1] { same[$0] = 1; next }
+		!($0 in same) { sub(/^[^\t]*\t[^\t]*\t/, ""); print "NOTE: lines that differ in white space only: " $0 }
+	' "${WORK}/numstat-w" "${WORK}/numstat"
+fi
 
 # The summary ------------------------------------------------------------------------------------
 
@@ -624,7 +795,11 @@ fi
 for i in ${FAILED[@]+"${FAILED[@]}"}; do
 	echo "FAILED: $(label "$i"): ${RUN_WHY[$i]}${NOTES[$i]:+ (${NOTES[$i]})}"
 done
+for f in ${FAILED_CHECKS[@]+"${FAILED_CHECKS[@]}"}; do echo "FAILED: ${f}"; done
 echo "runs: $((${#RUN_SUITE[@]} - ${#FAILED[@]})) passed, ${#FAILED[@]} failed; checks: ${total} passed; skip lines: ${SKIP_LINES}; ${SECONDS}s"
+if [ "$ALL_CHECKS" -eq 1 ]; then
+	echo "other checks: $((CHECKS - ${#FAILED_CHECKS[@]})) passed, ${#FAILED_CHECKS[@]} failed"
+fi
 if [ -z "$CHANGES" ]; then
 	echo "commit: ${HEAD_SHA} (no uncommitted changes)"
 else
@@ -635,4 +810,4 @@ state "${WORK}/after"
 if ! cmp -s "${WORK}/before" "${WORK}/after"; then
 	echo "WARNING: HEAD or the uncommitted changes moved during the run: these counts are of no single version"
 fi
-[ "${#FAILED[@]}" -eq 0 ] || exit 1
+if [ "${#FAILED[@]}" -gt 0 ] || [ "${#FAILED_CHECKS[@]}" -gt 0 ]; then exit 1; fi

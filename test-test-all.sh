@@ -599,6 +599,161 @@ EOS
 run
 expect "an untracked link that points elsewhere" has_line "$MOVED"
 
+echo "== --record"
+repo record
+good skills/a/scripts/test-1.sh 2
+suite skills/a/scripts/test-2.sh <<'EOS'
+echo "  ok   - one"
+printf '  FAIL - two\twith a tab\n'
+printf '\000  FAIL - after a NUL byte\n'
+echo "         |   FAIL - not a check of this suite"
+echo "passed: 1, failed: 2"
+exit 1
+EOS
+suite skills/a/scripts/test-3.sh <<'EOS'
+echo "  FAIL - before the end"
+exit 3
+EOS
+commit first
+TAB="$(printf '\t')"
+# recorded LINE: the file has this line, with a TAB for each "|".
+recorded() { LC_ALL=C grep -qxF -- "${1//|/$TAB}" "$W/record.tsv"; }
+run --jobs 4 --record "$W/record.tsv"
+expect "--record: exit 1 as without it" exited 1
+expect "--record: a suite that passed" recorded 'suite|1|skills/a/scripts/test-1.sh|PASS|2|0|-'
+expect "--record: a suite that failed" recorded 'suite|1|skills/a/scripts/test-2.sh|FAIL|1|2|exit 1; failed is 2'
+expect "--record: a suite without a result line" recorded 'suite|1|skills/a/scripts/test-3.sh|FAIL|-|-|exit 3; no result line'
+expect "--record: a check that failed, with a tab in its name" recorded 'FAIL|1|skills/a/scripts/test-2.sh|two|with a tab'
+expect "--record: a check after a NUL byte" recorded 'FAIL|1|skills/a/scripts/test-2.sh|after a NUL byte'
+expect "--record: a check of a suite that stopped" recorded 'FAIL|1|skills/a/scripts/test-3.sh|before the end'
+lines_are() { [ "$(LC_ALL=C awk 'END { print NR }' "$W/record.tsv")" = "$1" ]; }
+expect "--record: nothing else, also after the runs alone" lines_are 6
+run --matrix --record "$W/record.tsv" a
+expect "--record: the file is written anew" lines_are 12
+expect "--record: the second environment" recorded 'suite|2|skills/a/scripts/test-1.sh|PASS|2|0|-'
+expect "--record: a file that cannot be written: exit 2" usage_error 'cannot write ' --record "$W/none/record.tsv"
+
+echo "== --all-checks"
+repo checks
+good skills/a/scripts/test-a.sh 1
+good skills/b/scripts/test-b.sh 1
+mkdir -p skills/c skills/gone skills/turned
+echo x >skills/c/SKILL.md
+echo x >skills/gone/SKILL.md
+echo x >skills/turned/SKILL.md
+echo 'print("a")' >skills/a/scripts/a.py
+echo 'print("b")' >skills/b/scripts/b.py
+echo 'print("top")' >top.py
+printf 'one\ntwo\n' >text.txt
+cat >shellcheck-diff.sh <<'EOS'
+echo "shellcheck $*" >>"$MARKS/checks"
+echo "words of shellcheck-diff"
+exit "${FAKE_SHELLCHECK:-0}"
+EOS
+cat >placeholder-diff.py <<'EOS'
+import os, sys
+with open(os.environ["MARKS"] + "/checks", "a") as f:
+    print("placeholder", *sys.argv[1:], file=f)
+sys.exit(int(os.environ.get("FAKE_PLACEHOLDER", "0")))
+EOS
+commit first
+FIRST="$(git rev-parse HEAD)"
+git update-ref refs/remotes/origin/main HEAD
+called() { LC_ALL=C grep -qxF -- "$1" "$MARKS/checks"; }
+not_called() { [ -s "$MARKS/checks" ] && ! LC_ALL=C grep -q -- "$1" "$MARKS/checks"; }
+run
+expect "without --all-checks: no other check" lacks 'ther checks'
+run --all-checks
+expect "nothing changed: exit 0" exited 0
+expect "nothing changed: shellcheck-diff.sh is not run, and that is said" has_line \
+	'----  shellcheck-diff.sh: not run, no skill differs from the old version'
+expect "nothing changed: placeholder-diff.py runs" called "placeholder --base $FIRST"
+expect "nothing changed: the count" has_line 'other checks: 3 passed, 0 failed'
+expect "nothing changed: the suites ran too" has_re '^runs: 2 passed, 0 failed'
+expect "the old version is named" has_line "Other checks (old version: $(git rev-parse --short HEAD), from origin/main)"
+expect "Python syntax: every file of the tree" has_re '^PASS  Python syntax \(4 files, python3 [0-9.]+\)  [0-9]+s$'
+# A commit on another line of origin/main: the merge-base stays the first commit.
+git checkout -q -b other && echo more >>text.txt && commit other
+git update-ref refs/remotes/origin/main HEAD
+git checkout -q -
+echo y >skills/c/SKILL.md
+rm -r skills/gone skills/turned
+ln -s c skills/turned
+commit second
+mkdir -p "skills/d d"
+echo new >"skills/d d/new.txt"
+echo loose >skills/loose.txt
+run --all-checks
+expect "changed skills: committed and untracked, not one that is gone or a link now, nor a file" \
+	called "shellcheck --base $FIRST -- c d d"
+run --all-checks b
+expect "a named skill: only this one" called "shellcheck --base $FIRST -- b"
+expect "a named skill: Python syntax of its files only" has_re '^PASS  Python syntax \(1 files, '
+run --all-checks --base HEAD a
+expect "--base: the version of that ref" called "shellcheck --base $(git rev-parse HEAD) -- a"
+FAKE_SHELLCHECK=1 run --all-checks a
+expect "a check that fails: exit 1" exited 1
+expect "a check that fails: in its line" has_re '^FAIL  shellcheck-diff\.sh \(a\)  [0-9]+s  <- exit 1$'
+expect "a check that fails: its output" has_line '    | words of shellcheck-diff'
+expect "a check that fails: named at the end" has_line 'FAILED: shellcheck-diff.sh (a): exit 1'
+expect "a check that fails: the others run" has_line 'other checks: 3 passed, 1 failed'
+expect "a check that fails: the suites passed" has_re '^runs: 1 passed, 0 failed'
+FAKE_PLACEHOLDER=2 run --all-checks a
+expect "a check that could not be made: exit 1" exited 1
+expect "a check that could not be made: its status" has_line 'FAILED: placeholder-diff.py: exit 2'
+run --all-checks a
+expect "a check that passes: not its output" lacks 'words of shellcheck-diff'
+
+printf 'if 1:\n  print(\n' >skills/b/scripts/b.py
+run --all-checks
+expect "Python syntax: exit 1" exited 1
+expect "Python syntax: the file and the error" has_re '^    \| skills/b/scripts/b\.py: SyntaxError: '
+run --all-checks a
+expect "Python syntax: not of a skill that is not named" exited 0
+git checkout -q -- skills/b
+printf 'match 1:\n    case 1:\n        pass\n' >skills/a/scripts/a.py
+run --all-checks --matrix a
+if /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info >= (3, 10))' &&
+	python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+	expect "Python syntax: with the python3 of each environment" has_re '^FAIL  Python syntax \(1 files, python3 3\.9'
+	expect "Python syntax: the other python3 reads it" has_line 'other checks: 4 passed, 1 failed'
+else
+	echo "  skip - syntax that only the python3 in PATH reads (it is older than 3.10, or /usr/bin/python3 is not)"
+fi
+echo 'open("run-by-the-check", "w")' >skills/a/scripts/a.py
+run --all-checks a
+expect "Python syntax: nothing is run" test ! -e run-by-the-check
+git checkout -q -- skills/a
+no_cache() { [ -z "$(find . -name __pycache__)" ]; }
+expect "no __pycache__ is left" no_cache
+
+INDEX="$(cksum <.git/index)"
+printf 'trailing \n' >untracked.txt
+run --all-checks a
+expect "white space at the end of a line of an untracked file: exit 1" exited 1
+expect "white space at the end of a line: where" has_line '    | untracked.txt:1: trailing whitespace.'
+expect "the index is as before" test "$(cksum <.git/index)" = "$INDEX"
+expect "the version did not move" lacks 'WARNING'
+rm untracked.txt
+printf 'one \ntwo\n' >text.txt
+run --all-checks a
+expect "white space at the end of a line of a tracked file" has_line '    | text.txt:1: trailing whitespace.'
+printf '\tone\ntwo\n' >text.txt
+printf 'print("other")\n' >top.py
+run --all-checks a
+expect "lines that differ in white space only: named" has_line 'NOTE: lines that differ in white space only: text.txt'
+expect "lines that differ in white space only: exit 0" exited 0
+expect "a file with another change: not named" lacks 'white space only: top.py'
+git checkout -q -- .
+
+expect "--base without --all-checks" usage_error '--base goes with --all-checks' --base HEAD
+expect "--base that is no commit" usage_error 'not a commit: nope' --all-checks --base nope
+expect "--base that is an option" usage_error "--base needs a ref, not '--all'" --all-checks --base --all
+git checkout -q --orphan apart && git commit -qm apart
+expect "--base without a common ancestor" usage_error "$FIRST and HEAD have no common ancestor" --all-checks --base "$FIRST"
+rm placeholder-diff.py
+expect "a tree without one of the checks" usage_error '--all-checks: no placeholder-diff.py at the top' --all-checks
+
 echo "== the script itself among the suites"
 repo self
 good test-a.sh 1
@@ -691,6 +846,22 @@ rm "$FAKEBIN/ps"
 expect "ps fails: said" has 'ps failed: processes of the suites may be left'
 sleep 0.5
 expect "ps fails: the process groups are stopped" gone
+mv skills/s/scripts/test-long.sh "$W/long.sh"
+good skills/s/scripts/test-short.sh 1
+cat >shellcheck-diff.sh <<'EOS'
+echo $$ >>"$MARKS/pids"
+sleep 30 &
+echo $! >>"$MARKS/pids"
+wait
+EOS
+: >placeholder-diff.py
+WANT_PIDS=2
+signalled TERM --all-checks --base HEAD s
+expect "a signal during another check: exit 143" exited 143
+expect "a signal during another check: it and what it started are gone" gone
+expect "a signal during another check: work directory removed" cleaned
+rm shellcheck-diff.sh placeholder-diff.py skills/s/scripts/test-short.sh
+mv "$W/long.sh" skills/s/scripts/test-long.sh
 # Its parent ends at TERM; the child ignores it.
 suite skills/s/scripts/test-long.sh <<'EOS'
 echo $$ >>"$MARKS/pids"
