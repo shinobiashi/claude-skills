@@ -172,7 +172,7 @@ python3 "$P" --msgid 'Payment failed. Please try again.' --msgid 'Retry' \
   `.js` / `.ts` file, the script says to run `wp i18n make-json` or remove the key by hand.
 - Exit codes: `0` done (with `--dry-run`: would be done) / `1` refused or a check failed, nothing written / `2` usage or
   setup error.
-- Tests: `bash scripts/test-po-remove-entry.sh "$PWD/scripts/po-remove-entry.py"` (137 scenarios, no network; the path
+- Tests: `bash scripts/test-po-remove-entry.sh "$PWD/scripts/po-remove-entry.py"` (138 scenarios, no network; the path
   must be absolute). `scripts/po_common.py` holds the parser, the `.mo` reader and the gettext-call search both scripts
   use.
 

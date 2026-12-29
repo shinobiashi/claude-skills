@@ -627,6 +627,7 @@ echo _x( domain: 'dom', context: 'by name', text: 'Any order' );
 echo _nx( number: max( 1, 2 ), single: 'Single', plural: 'Plural', domain: 'dom', context: 'named' );
 $x = _nx_noop( /* a */ singular /* b */ : 'Singular', plural: 'Plurals', context: 'named', domain: 'dom' );
 echo __( domain: 'Only a domain', text: $x );
+echo _x( text: 'Left', context: 'one', domain: 'dom' ) . _x( text: 'Right', context: 'two', domain: 'dom' );
 EOF
 cat > inc/class-j.php <<'EOF'
 <?php
@@ -658,6 +659,7 @@ used "arguments passed by name in another order" 'Any order' 'by name' 'inc/clas
 unused "and the text domain before them is not the context" 'Any order' dom 'without the context "dom"'
 used "_nx() with every argument by name" 'Single' named 'inc/class-m.php:8: _nx()'
 used "_nx_noop() with every argument by name" 'Singular' named 'inc/class-m.php:9: _nx_noop()'
+unused "a context named in the next call is not this call's" 'Left' two 'without the context "two"'
 unused "a named argument that is not the string" 'Only a domain' '' 'inc/class-m.php:10 has the string'
 unused "a call in inline HTML" 'In HTML' '' 'inc/class-h.php:1 has the string'
 unused "a call in a string" 'Quoted' '' 'inc/class-h.php:4 has the string'
