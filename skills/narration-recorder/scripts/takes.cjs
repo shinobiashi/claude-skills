@@ -32,6 +32,7 @@ const WAVE = 0.7; // A low sound from the very start that lasts longer is not th
 const VOICE_BAND = 'highpass=f=80'; // Leaves out what is too low to be a voice.
 const LOW_BAND = 'highpass=f=60,highpass=f=60,lowpass=f=300'; // Where a low voice is, and the opening wave is not.
 const LOW_OVER = 14; // A sound this many dB over the room noise of LOW_BAND is more than the room.
+const LOW_UNDER = 40; // And one that many dB under the voice there is not heard: the noise of a room that falls silent.
 const PACE = { words: 140 / 60, chars: 6.5 }; // Units per second assumed until a take has been recorded.
 
 const round = (n, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
@@ -134,7 +135,8 @@ function loudRuns(l, first = 0, least = 0.06) {
   return runs.filter((r) => r.end - r.start >= least);
 }
 
-// Where the voice starts and ends in a take.
+// Where the voice starts and ends in a take. voicedTo is where a quiet low voice from the very start ends (start when
+// there is none): the levels a pause is looked for in do not show it.
 //
 // A recording opens with a step of the signal, 3 to 12 ms in, and then a slow wave that takes half a second
 // to die away. It is far below hearing but as loud as a voice in the levels (220 real takes, from three sessions
@@ -151,7 +153,7 @@ function voiceBounds(file) {
   for (let i = burst; burst && i < h.db.length && (i - burst) * h.step < 0.05; i++) if (h.db[i] > h.threshold) burst = i + 1;
   if (burst * h.step > BURST) burst = 0;
   const head = loudRuns(h, burst);
-  if (!head.length) return { ...base, start: 0, end: l.seconds, burstEnd: 0, dropped: false, lastShort: false, found: false };
+  if (!head.length) return { ...base, start: 0, end: l.seconds, burstEnd: 0, dropped: false, lastShort: false, voicedTo: 0, found: false };
   const all = loudRuns(l);
   const long = (r) => r.end - r.start;
   const lasting = (r) => long(r) > 0.15; // As long as a word: a thump or a click is shorter.
@@ -159,7 +161,7 @@ function voiceBounds(file) {
   // the word after it to be over a threshold. In LOW_BAND the wave is gone after 0.06 s (220 real takes), so a sound
   // that is over the room noise there for as long as a word is kept. Only the time over it counts, not the gaps.
   const v = levels(file, LOW_BAND);
-  const room = { ...v, threshold: v.noise + LOW_OVER };
+  const room = { ...v, threshold: Math.max(v.noise + LOW_OVER, v.voice - LOW_UNDER) };
   const murmur = loudRuns(room).find((r) => r.start < 0.05);
   const until = murmur ? Math.min(murmur.end, head[0].start) : 0;
   const murmured = v.db.filter((x, i) => x > room.threshold && i * v.step < until).length * v.step > 0.15;
@@ -175,12 +177,18 @@ function voiceBounds(file) {
   const dropped = opened || [...loudRuns(h, burst, 0), ...loudRuns(l, 0, 0).filter((r) => r.start >= 0.05)].some((r) => r.start < start - LEAD);
   // The end is the later of the two readings: a last syllable that fades out can be under the threshold in
   // one of them. A short sound right at the end, after a pause, may be the key press that stops the recording or
-  // the last word ("-masu", "-ts"): the two are as long as each other and as high (220 real takes), so it is kept,
-  // and check() tells. In those takes the key press never was loud enough to be taken for the voice.
-  const ending = (runs) => runs.slice(-1).map((r) => ({ ...r, pause: runs.length > 1 ? r.start - runs[runs.length - 2].end : 0 }));
-  const last = [...ending(all), ...ending(head)].reduce((a, b) => (a.end > b.end ? a : b));
-  const lastShort = l.seconds - last.end < 0.2 && long(last) < 0.3 && last.pause >= 0.2;
-  return { ...base, start, end: last.end, burstEnd: burst * h.step, dropped, lastShort, found: true };
+  // the last word ("-masu", "-ts"): in real takes the two overlap in length and in pitch (220 last words, 67 key
+  // presses that can be measured), so it is kept, and check() tells. None of those key presses was loud enough to be
+  // taken for the voice. The pause before it is one in both readings.
+  const spans = [];
+  for (const r of [...all, ...head, ...(murmured ? [{ start: murmur.start, end: until }] : [])].filter((r) => r.end > start).sort((a, b) => a.start - b.start)) {
+    const span = spans[spans.length - 1];
+    if (span && r.start - span.end < 0.12) span.end = Math.max(span.end, r.end);
+    else spans.push({ start: Math.max(r.start, start), end: r.end });
+  }
+  const last = spans[spans.length - 1];
+  const lastShort = spans.length > 1 && l.seconds - last.end < 0.2 && long(last) < 0.3 && last.start - spans[spans.length - 2].end >= 0.2;
+  return { ...base, start, end: last.end, burstEnd: burst * h.step, dropped, lastShort, voicedTo: murmured ? until : start, found: true };
 }
 
 // The longest quiet stretch inside the voice, in seconds. Quiet in both readings: beside a low sound (a fan), a
@@ -351,7 +359,7 @@ function check(lines, dir) {
     const b = voiceBounds(r.file);
     const l = loudness(r.file);
     // The pace is taken from the length of the take: its voice fills it but for the margins.
-    const row = { id: r.id, length: r.length, count: r.count, unit: r.unit, pace: round(r.count / Math.max(0.2, r.length - LEAD - TAIL), 1), lufs: l.lufs, peak: l.peak, pause: round(longestPause(r.file, b.start, b.end)), stale: r.stale, flags: [] };
+    const row = { id: r.id, length: r.length, count: r.count, unit: r.unit, pace: round(r.count / Math.max(0.2, r.length - LEAD - TAIL), 1), lufs: l.lufs, peak: l.peak, pause: round(longestPause(r.file, b.voicedTo, b.end)), stale: r.stale, flags: [] };
     const old = path.join(dir, 'old');
     row.takes = (fs.existsSync(old) ? fs.readdirSync(old).filter((f) => f.startsWith(r.id + '-')).length : 0) + 1;
     const raw = path.join(dir, 'raw', r.id + '.wav');
