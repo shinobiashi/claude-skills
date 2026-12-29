@@ -113,8 +113,8 @@ python3 "$P" --msgid 'Payment failed. Please try again.' \
   inline HTML is only noted. For `__(` alone on a line, the
   reference is the call's line, as WP-CLI writes it. Each literal is read as PHP reads it, so escapes, quotes and line
   breaks do not matter: pass the string itself, with real line breaks (`$'a\nb'` in bash and zsh; a break inside a
-  literal of a CRLF file is `\r\n`). Strings joined with `.` are found too; a heredoc, a constant or a string in
-  parentheses is not: pass `--ref`.
+  literal of a CRLF file is `\r\n`). Strings joined with `.` and named arguments are found too; a heredoc, a constant,
+  a string in parentheses, `b'…'` or one chosen in the argument (`$x ? 'a' : 'b'`) is not: pass `--ref`.
 - **Placement and style**: next to the entry with the nearest earlier reference in the same source file, in each file's
   own style — one `#:` line per reference and no wrapping for a WP-CLI `.pot`, gettext wrapping at 79 columns (`msgcat`,
   which matches Poedit and `msgmerge`) for a wrapped `.po`. `#, php-format` is added the way `make-pot` decides it
