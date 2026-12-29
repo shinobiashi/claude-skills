@@ -786,6 +786,24 @@ expect "git cannot compare: exit 1" exited 1
 expect "git cannot compare: a check that failed" has_re '^FAIL  git diff --check  '
 expect "git cannot compare: the summary is there" has_re '^runs: 1 passed, 0 failed'
 rm -rf nested
+# With a commit, git takes it for one entry: what is in it is not checked, and nothing fails.
+IN=skills/a/nested
+in_nested() { git --git-dir="$IN/.git" --work-tree="$IN" "$@"; }
+nested() {
+	git init -q "$IN" && printf 'trailing \n' >"$IN/bad.txt" && echo 'print(' >"$IN/bad.py" &&
+		in_nested add -A . && in_nested commit -qm nested
+}
+expect "a repository with a commit in the tree: it was made" nested
+run --all-checks a
+expect "a repository with a commit in the tree: exit 0" exited 0
+expect "a repository with a commit in the tree: every check ran" has_line 'other checks: 4 passed, 0 failed'
+expect "a repository with a commit in the tree: its files are not read" has_re '^PASS  Python syntax \(1 files, '
+expect "a repository with a commit in the tree: named with the changes" has_line "    ?? $IN/"
+rm "$IN/.git/HEAD"
+run --all-checks a
+expect "the same files, no longer a repository: they are read" has_line "    | $IN/bad.txt:1: trailing whitespace."
+expect "the same files, no longer a repository: Python syntax too" has_re "^    \\| $IN/bad\\.py: SyntaxError: "
+rm -rf "$IN"
 
 expect "--base without --all-checks" usage_error '--base goes with --all-checks' --base HEAD
 expect "--base that is no commit" usage_error 'not a commit: nope' --all-checks --base nope

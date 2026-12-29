@@ -45,6 +45,7 @@
 #   - git diff --check against the old version, for the whole tree, untracked files too.
 #   - the syntax of the *.py files that git tracks or would track, of the skills that are named or else
 #     of the whole tree, with the python3 of each environment. Nothing is run.
+# None of them looks into an untracked repository in the tree (without a commit, git diff --check fails).
 # Files with lines that differ in white space only are named in a NOTE, and do not fail anything (only if
 # git cannot compare them, that counts as a check that failed).
 # A skill without a suite cannot be named here either: run the checks by hand for it.
