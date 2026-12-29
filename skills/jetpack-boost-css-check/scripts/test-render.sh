@@ -89,6 +89,15 @@ function apply_filters( $hook, ...$args ) {
 	}
 	return $args[0];
 }
+function remove_filter( $hook, $callback, $priority = 10 ) {
+	foreach ( $GLOBALS['jbcc_test_hooks'][ $hook ][ $priority ] ?? array() as $i => $entry ) {
+		if ( $entry[0] === $callback ) {
+			unset( $GLOBALS['jbcc_test_hooks'][ $hook ][ $priority ][ $i ] );
+			return true;
+		}
+	}
+	return false;
+}
 function remove_all_actions( $hook ) {
 	unset( $GLOBALS['jbcc_test_hooks'][ $hook ] );
 	return true;
@@ -218,9 +227,9 @@ function get_file_data( $file, $headers ) {
 function is_404() {
 	return (bool) getenv( 'FAKE_404' );
 }
+// Like WordPress's wp_redirect(): no redirect without a location.
 function wp_redirect( $location, $status = 302 ) {
-	apply_filters( 'wp_redirect', $location, $status );
-	return true;
+	return (bool) apply_filters( 'wp_redirect', $location, $status );
 }
 // Like WordPress's status_header(), which passes the code to the filter.
 function status_header( $code ) {
@@ -239,6 +248,31 @@ if ( 'constant' === getenv( 'FAKE_ACTIVE' ) ) {
 } elseif ( getenv( 'FAKE_ACTIVE' ) ) {
 	// Defined by an active Boost's minify helpers.
 	function jetpack_boost_page_optimize_generate_concat_path() {}
+}
+
+// WP-CLI 3 answers the "wp_redirect" filter with false, from a closure of its Runner, and a
+// plugin may do the same to call a redirect off (from a closure of its own).
+class Jbcc_Test_Plugin {
+	public function init() {
+		return function () {
+			return false;
+		};
+	}
+}
+eval( 'namespace WP_CLI; class Runner extends \Jbcc_Test_Plugin {}' );
+if ( getenv( 'FAKE_WP_CLI_3' ) ) {
+	add_filter( 'wp_redirect', ( new \WP_CLI\Runner() )->init() );
+}
+if ( getenv( 'FAKE_NO_REDIRECT' ) ) {
+	add_filter( 'wp_redirect', ( new Jbcc_Test_Plugin() )->init() );
+}
+// The part of $wp_filter that render.php reads: each callback under its hook and priority.
+$wp_filter = array();
+foreach ( $GLOBALS['jbcc_test_hooks']['wp_redirect'] ?? array() as $jbcc_test_priority => $jbcc_test_entries ) {
+	foreach ( $jbcc_test_entries as $jbcc_test_entry ) {
+		$wp_filter['wp_redirect'] = $wp_filter['wp_redirect'] ?? (object) array( 'callbacks' => array() );
+		$wp_filter['wp_redirect']->callbacks[ $jbcc_test_priority ][] = array( 'function' => $jbcc_test_entry[0] );
+	}
 }
 
 $wpdb      = new Jbcc_Test_Wpdb();
@@ -297,6 +331,12 @@ switch ( getenv( 'FAKE_PAGE' ) ) {
 	case 'redirect':
 		wp_redirect( getenv( 'FAKE_REDIRECT' ) ? getenv( 'FAKE_REDIRECT' ) : home_url( '/cart/?step=1' ), 302 );
 		exit;
+	case 'redirect-if':
+		// Code that ends the request only when wp_redirect() has redirected.
+		if ( wp_redirect( home_url( '/cart/?step=1' ), 302 ) ) {
+			exit;
+		}
+		break;
 	case 'exit':
 		exit;
 	case 'fatal':
@@ -469,6 +509,19 @@ FAKE_HOME="http://example.test:8080/sub/" FAKE_PAGE=redirect run
 has "a redirect under a home path: the --path is relative to the home" 'Pass --path /cart/\?step=1 to render the destination\.$'
 FAKE_REDIRECT="https://other.example/login/" FAKE_PAGE=redirect run
 has "a redirect to another site says so" '^run\.sh: The page redirected to another site \(302 https://other\.example/login/\)\.$'
+
+FAKE_WP_CLI_3=1 FAKE_PAGE=redirect run
+status "WP-CLI 3, which calls every redirect off: a redirect exits 2" 2
+has "WP-CLI 3: names the destination and the --path for it" '^run\.sh: The page redirected \(302 http://localhost:8881/cart/\?step=1\)\. Pass --path /cart/\?step=1 to render the destination\.$'
+FAKE_WP_CLI_3=1 FAKE_PAGE=redirect-if run
+status "WP-CLI 3: code that ends the request when wp_redirect() returns true ends it" 2
+has "WP-CLI 3: names the destination there too" '^run\.sh: The page redirected \(302 http://localhost:8881/cart/\?step=1\)'
+FAKE_NO_REDIRECT=1 FAKE_PAGE=redirect-if run --present theme-css
+status "a redirect that a plugin calls off: the page renders" 0
+FAKE_NO_REDIRECT=1 FAKE_PAGE=redirect run
+status "a redirect that a plugin calls off, then an exit: exits 2" 2
+has "a redirect that a plugin calls off, then an exit: says the page stopped" '^run\.sh: The page stopped before it finished rendering'
+hasnt "a redirect that a plugin calls off, then an exit: names no destination" 'The page redirected'
 
 FAKE_PAGE="exit" run
 status "an exit exits 2" 2
