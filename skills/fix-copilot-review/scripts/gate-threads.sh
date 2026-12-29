@@ -226,7 +226,7 @@ copilot_severities() {
 copilot_reviews() {
 	local pr="${1:?PR number required}" since="${2:-}" head_sha
 
-	head_sha="$(gh pr view "$pr" --json headRefOid --jq '.headRefOid')" || return 1
+	head_sha="$(gh pr view "$pr" --json headRefOid --jq '.headRefOid')"
 	[ -n "$head_sha" ] || { echo "gate-threads: gh did not name the head of PR #$pr" >&2; return 1; }
 
 	all_copilot_reviews "$pr" | jq -c --arg since "$since" --arg head "$head_sha" '

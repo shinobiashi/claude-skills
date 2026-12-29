@@ -17,10 +17,12 @@ expect()   { local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name";
 has()      { LC_ALL=C grep -qF -- "$1" <<<"$OUT"; }
 hasnt()    { ! has "$1"; }
 has_line() { LC_ALL=C grep -qxF -- "$1" <<<"$OUT"; }
+no_output() { [ ! -s "$W/out" ]; }
 err_has()  { LC_ALL=C grep -qF -- "$1" <<<"$ERR"; }
 rc_is()    { [ "$RC" -eq "$1" ]; }
 out_is()   { [ "$OUT" = "$1" ]; }
 sorted_is() { [ "$(LC_ALL=C sort <<<"$OUT")" = "$(LC_ALL=C sort <<<"$1")" ]; }
+no_odd_call() { ! err_has "unexpected gh call"; }
 calls_are() { [ "$(cat "$LOG" 2>/dev/null)" = "$1" ]; }
 # The severity column of one thread; the line has to be there with 6 columns.
 severity_is() { # thread id, severity
@@ -31,8 +33,9 @@ headings_are() { [ "$(LC_ALL=C grep '^=== ' <<<"$OUT")" = "$1" ]; }
 
 run() { # args for gate-threads.sh
 	: > "$LOG"
-	OUT="$("$SCRIPT" "$@" 2>"$W/err")"
+	"$SCRIPT" "$@" >"$W/out" 2>"$W/err"
 	RC=$?
+	OUT="$(cat "$W/out")"
 	ERR="$(cat "$W/err")"
 }
 
@@ -131,6 +134,8 @@ printf '### 🔵 Needs a closer look\n\nThe fix commit changes a public default.
 	printf -- '- %s %s\n' "$(image High high)" "$(link 'First title' 101)"
 	printf -- '- %s %s · New\n' "$(bare_image Medium medium)" "$(link 'Third title' 103)"
 	printf -- '- %s %s · New\n</details>\n' "$(bare_image 'Very odd' odd)" "$(link 'Fourth title' 104)"
+	# A finding with a severity but no link, then a link without a severity.
+	printf -- '- %s A finding without a thread\n- %s\n' "$(bare_image High high)" "$(link 'Codex title' 10)"
 	printf '\n| File | Summary |\n| --- | --- |\n| `src/a.php` | Plain row |\n| `src/b.php` | **Moderate (1 vote):** Row with a finding |\n'
 	printf '\n**src/zero\xe2\x80\x8bwidth.php:3**\n* Suppressed text\n\n💡 Tip line\n'
 } > "$W/b3"
@@ -159,7 +164,7 @@ expect "severity from an image with <source>, the newer review winning over the 
 expect "severity that only a review of an earlier commit gives" severity_is T102 Low
 expect "severity from an image without <source>" severity_is T103 Medium
 expect "a severity name nobody has seen is kept as written" severity_is T104 "Very odd"
-expect "a thread no Copilot review names gets -, though 10 is a prefix of other ids" severity_is T10 -
+expect "a thread named without a severity gets -, not the one of the line above" severity_is T10 -
 expect "resolved threads stay out" hasnt T100
 expect "a thread without a line shows -" has "T104${TAB}copilot-pull-request-reviewer${TAB}src/a.php${TAB}-${TAB}"
 
@@ -193,7 +198,7 @@ expect "a review of another commit in the very second of SINCE counts" has "=== 
 
 run bodies 7 2026-12-22T00:00:00Z
 expect "nothing to print is not an error" rc_is 0
-expect "and prints nothing" out_is ""
+expect "and prints nothing, not even an empty line" no_output
 
 echo "== status"
 line() { printf '%-34s %s' "$1" "$2"; }
@@ -237,6 +242,7 @@ for how in FAKE_FAIL_HEAD FAKE_NO_HEAD FAKE_FAIL_REPO; do
 	run status 7 "$SINCE"
 	expect "status stops too ($how)" rc_is 1
 	expect "and counts no review ($how), status" hasnt "review bodies"
+	expect "and asks for nothing without a repository name ($how)" no_odd_call
 	unset "$how"
 done
 export FAKE_FAIL_THREADS=1
