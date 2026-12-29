@@ -106,21 +106,23 @@ FAKE
 chmod +x "$W/fake-wp"
 mkdir -p "$W/site" "$W/bin"
 
-# An awk that fails at one of run.sh's readings of the WP-CLI output (FAKE_AWK, a piece of
-# that awk program): no output, and the exit status FAKE_AWK_RC. The others go to the real awk.
-REAL_AWK="$(command -v awk)"
-cat >"$W/bin/awk" <<FAKE
+# An awk and a sed that fail at one of run.sh's readings of the WP-CLI output (FAKE_TOOL, a
+# piece of that program): they print FAKE_TOOL_OUT (default: nothing) and exit FAKE_TOOL_RC
+# (default: 2). The other calls go to the real tools.
+for tool in awk sed; do
+    cat >"$W/bin/$tool" <<FAKE
 #!/usr/bin/env bash
-if [ -n "\${FAKE_AWK:-}" ]; then
+if [ -n "\${FAKE_TOOL:-}" ]; then
     for arg in "\$@"; do
-        case "\$arg" in *"\$FAKE_AWK"*) : >"$W/awk-failed"; exit "\${FAKE_AWK_RC:-2}" ;; esac
+        case "\$arg" in *"\$FAKE_TOOL"*) : >"$W/tool-failed"; printf '%s' "\${FAKE_TOOL_OUT:-}"; exit "\${FAKE_TOOL_RC:-2}" ;; esac
     done
 fi
-exec "$REAL_AWK" "\$@"
+exec "$(command -v "$tool")" "\$@"
 FAKE
-chmod +x "$W/bin/awk"
-run_awk() { rm -f "$W/awk-failed"; PATH="$W/bin:$PATH" run "$@"; }
-awk_failed() { if [ -e "$W/awk-failed" ]; then ok "$1"; else bad "$1"; fi }
+    chmod +x "$W/bin/$tool"
+done
+run_failing() { rm -f "$W/tool-failed"; PATH="$W/bin:$PATH" run "$@"; }
+tool_failed() { if [ -e "$W/tool-failed" ]; then ok "$1"; else bad "$1"; fi }
 
 run --after global-styles-inline-css:theme-inline-css --not-async theme-inline-css
 status "a rendered page with passing checks exits 0" 0
@@ -225,22 +227,33 @@ FAKE_MODE=bodybeginstatus run --present after-begin-css
 status "a start marker and a status line inside the page: renders" 0
 hasnt "a start marker inside the page: the status line before it is not read" '^status: 404$'
 
-echo "run.sh: awk fails (these checks would pass on an empty page, or on a page read without its errors)"
-FAKE_AWK='HTML-BEGIN' run_awk --absent missing-css
-awk_failed "awk fails at looking for the page"
+echo "run.sh: awk or sed fails (these checks would pass on an empty page, or on a page read without its errors)"
+FAKE_TOOL='HTML-BEGIN' run_failing --absent missing-css
+tool_failed "awk fails at looking for the page"
 status "awk fails at looking for the page: exits 2" 2
 has "awk fails at looking for the page: says so" '^run\.sh: could not look for the page in the WP-CLI output'
-FAKE_AWK='HTML-BEGIN' FAKE_AWK_RC=0 run_awk --absent missing-css
+FAKE_TOOL='HTML-BEGIN' FAKE_TOOL_RC=0 run_failing --absent missing-css
 status "awk prints nothing when looking for the page: exits 2" 2
 has "awk prints nothing when looking for the page: says so" '^run\.sh: could not look for the page in the WP-CLI output'
-FAKE_MODE=rollback FAKE_AWK='NR < b' run_awk --present theme-inline-css
-awk_failed "awk fails at reading around the page"
+FAKE_TOOL='HTML-BEGIN' FAKE_TOOL_OUT='3 5' run_failing --absent missing-css
+status "awk fails after printing a page range: exits 2" 2
+has "awk fails after printing a page range: says so" '^run\.sh: could not look for the page in the WP-CLI output'
+FAKE_MODE=rollback FAKE_TOOL='NR < b' run_failing --present theme-inline-css
+tool_failed "awk fails at reading around the page"
 status "awk fails at reading around the page, where a failed ROLLBACK is: exits 2" 2
 has "awk fails at reading around the page: says so" '^run\.sh: could not look for errors in the WP-CLI output'
-FAKE_AWK='NR > b' run_awk --absent theme-inline-css
-awk_failed "awk fails at taking the page out"
+FAKE_TOOL='NR > b' run_failing --absent theme-inline-css
+tool_failed "awk fails at taking the page out"
 status "awk fails at taking the page out: exits 2" 2
 has "awk fails at taking the page out: says so" '^run\.sh: could not take the page out of the WP-CLI output'
+FAKE_MODE=status503 FAKE_TOOL='[a-z_]' run_failing --present theme-inline-css
+tool_failed "sed fails at the info lines"
+status "sed fails at the info lines: exits 2" 2
+has "sed fails at the info lines: says so" '^run\.sh: could not read the info lines in the WP-CLI output'
+FAKE_MODE=status503 FAKE_TOOL='^status: ' run_failing --present theme-inline-css
+tool_failed "sed fails at the status"
+status "sed fails at the status: exits 2" 2
+has "sed fails at the status: says so" '^run\.sh: could not read the status in the WP-CLI output'
 
 # A locale in which LC_ALL=C makes a difference: sed, as run.sh calls it, does not find an error
 # after bytes that are not valid UTF-8. In any other (one that is not installed reads bytes
@@ -291,7 +304,8 @@ status "--help exits 0" 0
 has "--help shows the options" '--no-critical'
 has "--help says B comes after A for --after A:B" '^  --after A:B +every A comes before the first B \(B is after A\)$'
 has "--help shows the exit codes" 'could not render \(Boost missing or active, an https site without --url,$'
-has "--help shows what else exits 2" '^ +redirect, fatal error, no HTML\), or the page has no stylesheet at all\.$'
+has "--help shows what else exits 2" '^ +redirect, fatal error, no HTML, a failed transaction, a WP-CLI failure$'
+has "--help shows that a page without any stylesheet exits 2" '^ +after the page, unreadable output\), or the page has no stylesheet at all\.$'
 has "--help says when a page without any stylesheet is checked" '^A page without any stylesheet is still checked, with a warning, when there is at least$'
 has "--help shows the exit codes to the end" '^A page that answers with another status than 200 .* is rendered with a warning\.$'
 has "--help says how to render an https site" 'for an https site add --url=<home URL>'

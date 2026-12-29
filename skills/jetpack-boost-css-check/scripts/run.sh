@@ -28,7 +28,8 @@
 #
 # Exit codes: 0 rendered and every check passed, 1 a check failed,
 #             2 could not render (Boost missing or active, an https site without --url,
-#               redirect, fatal error, no HTML), or the page has no stylesheet at all.
+#               redirect, fatal error, no HTML, a failed transaction, a WP-CLI failure
+#               after the page, unreadable output), or the page has no stylesheet at all.
 # A page without any stylesheet is still checked, with a warning, when there is at least
 # one check and every check is --absent.
 # A page that answers with another status than 200 (404, 503, ...) is rendered with a warning.
@@ -159,8 +160,11 @@ fi
 
 LC_ALL=C awk -v b="$PAGE_FIRST" -v e="$PAGE_LAST" 'NR > b && NR < e' "$OUT" >"$HTML" ||
     die "could not take the page out of the WP-CLI output"
-outside_page | LC_ALL=C sed -n 's/^@@JBCC \([a-z_]*\)=/\1: /p'
-STATUS="$(outside_page | LC_ALL=C sed -n 's/^@@JBCC status=//p')"
+INFO="$(outside_page | LC_ALL=C sed -n 's/^@@JBCC \([a-z_]*\)=/\1: /p')" ||
+    die "could not read the info lines in the WP-CLI output (awk or sed failed)"
+STATUS="$(LC_ALL=C sed -n 's/^status: //p' <<<"$INFO")" ||
+    die "could not read the status in the WP-CLI output (sed failed)"
+[ -z "$INFO" ] || printf '%s\n' "$INFO"
 STATUS="${STATUS%%$'\n'*}"
 case "$STATUS" in
     200) ;;

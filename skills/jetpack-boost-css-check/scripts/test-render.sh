@@ -263,6 +263,19 @@ eval( 'namespace WP_CLI; class Runner extends \Jbcc_Test_Plugin {}' );
 if ( getenv( 'FAKE_WP_CLI_3' ) ) {
 	add_filter( 'wp_redirect', ( new \WP_CLI\Runner() )->init() );
 }
+// Callbacks that are not closures: a method, and WP-CLI 2's function; both leave the location.
+class Jbcc_Test_Redirects {
+	public function keep( $location ) {
+		return $location;
+	}
+}
+function jbcc_test_redirect_handler( $location ) {
+	return $location;
+}
+if ( getenv( 'FAKE_REDIRECT_FILTERS' ) ) {
+	add_filter( 'wp_redirect', array( new Jbcc_Test_Redirects(), 'keep' ) );
+	add_filter( 'wp_redirect', 'jbcc_test_redirect_handler' );
+}
 if ( getenv( 'FAKE_NO_REDIRECT' ) ) {
 	add_filter( 'wp_redirect', ( new Jbcc_Test_Plugin() )->init() );
 }
@@ -516,6 +529,10 @@ has "WP-CLI 3: names the destination and the --path for it" '^run\.sh: The page 
 FAKE_WP_CLI_3=1 FAKE_PAGE=redirect-if run
 status "WP-CLI 3: code that ends the request when wp_redirect() returns true ends it" 2
 has "WP-CLI 3: names the destination there too" '^run\.sh: The page redirected \(302 http://localhost:8881/cart/\?step=1\)'
+FAKE_REDIRECT_FILTERS=1 run --present theme-css
+status "a method and a function on the wp_redirect filter: a page renders" 0
+FAKE_REDIRECT_FILTERS=1 FAKE_PAGE=redirect run
+has "a method and a function on the wp_redirect filter: a redirect names the destination" '^run\.sh: The page redirected \(302 http://localhost:8881/cart/\?step=1\)'
 FAKE_NO_REDIRECT=1 FAKE_PAGE=redirect-if run --present theme-css
 status "a redirect that a plugin calls off: the page renders" 0
 FAKE_NO_REDIRECT=1 FAKE_PAGE=redirect run
