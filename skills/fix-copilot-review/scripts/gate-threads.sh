@@ -17,14 +17,19 @@
 #      -> list walks every page
 #
 # Usage:
-#   gate-threads.sh list <PR> [SINCE_ISO8601]           print unresolved threads as TSV
+#   gate-threads.sh list <PR> [SINCE_ISO8601]           print unresolved threads as TSV; the
+#                                                       last column is the severity Copilot
+#                                                       gave the finding ("-" when it gave none)
 #   gate-threads.sh show <THREAD_ID>                    print one thread's full body
 #   gate-threads.sh status <PR> [SINCE_ISO8601]         count unresolved threads per bot,
 #                                                       plus Copilot review bodies to read
-#   gate-threads.sh bodies <PR> [SINCE_ISO8601]         print Copilot review bodies of the current
-#                                                       head (URL, verdict headline, Suppressed
-#                                                       comments, and any File summaries table
-#                                                       cell with a bold severity marker)
+#   gate-threads.sh bodies <PR> [SINCE_ISO8601]         print Copilot review bodies: those of the
+#                                                       current head and, with SINCE, those of
+#                                                       any other commit too, marked "(not head)"
+#                                                       (URL, verdict headline, severity of each
+#                                                       finding, Suppressed comments, and any
+#                                                       File summaries table cell with a bold
+#                                                       severity marker)
 #   gate-threads.sh reply <PR> <THREAD_ID> <BODY_FILE|-> reply to a thread
 #   gate-threads.sh done <PR> <THREAD_ID> <BODY_FILE|->  reply, then resolve
 #
@@ -46,6 +51,12 @@
 # like threads; `status` counts how many such reviews arrived since SINCE so
 # a "0 new threads" round is not mistaken for convergence.
 #
+# Copilot also reviews pushes nobody asked it to review, and such a review can
+# arrive after the next push has moved the head (issue #79: the review of a fix
+# commit landed 2 min 43 s after the push of the record commit on top of it).
+# With SINCE, `status` counts those on a line of their own and `bodies` prints
+# them: they are this round's findings too, but not the answer of the head.
+#
 # `list` / `status` / `bodies` depend on `jq` (not bundled with `gh`).
 set -euo pipefail
 
@@ -61,7 +72,7 @@ done
 set -- "${ARGS[@]+"${ARGS[@]}"}"
 
 usage() {
-	sed -n '3,44p' "$0" | sed 's/^# \{0,1\}//'
+	awk 'NR < 3 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"
 	exit 64
 }
 
@@ -84,20 +95,21 @@ require_jq() {
 # are already judged. The cutoff is inclusive: SINCE is the push time at
 # second precision, and a bot comment in that same second still belongs to
 # this round. Does not include the comment body (use `show` for that).
-cmd_list() {
-	local pr="${1:?PR number required}" since="${2:-}"
+# SEVERITIES is the object copilot_severities prints; a thread it does not name
+# gets "-".
+list_threads() {
+	local pr="${1:?PR number required}" since="${2:-}" severities="${3:?severities object required}"
 	local slug owner repo cursor="null" page rc
 
-	require_jq
 	slug="$(repo_slug)"
 	owner="${slug%%/*}"
 	repo="${slug##*/}"
 
-	printf 'thread_id\tauthor\tpath\tline\turl\n'
+	printf 'thread_id\tauthor\tpath\tline\turl\tseverity\n'
 
 	while :; do
 		# A failing `gh` here would otherwise go unnoticed: this function runs
-		# inside `cmd_status`'s `rows="$(cmd_list ...)"`, and bash does not
+		# inside `cmd_status`'s `rows="$(list_threads ...)"`, and bash does not
 		# apply -e to a command substitution assigned to a variable, so a
 		# failure here would silently fall through to the next line instead
 		# of aborting. Check the exit status by hand instead.
@@ -120,18 +132,27 @@ cmd_list() {
 		rc=$?
 		[ "$rc" -eq 0 ] || { echo "gate-threads: gh api graphql failed (exit $rc)" >&2; return "$rc"; }
 
-		jq -r --arg since "$since" '
+		jq -r --arg since "$since" --argjson severities "$severities" '
 			.nodes[]
 			| select(.isResolved == false)
 			| .c = .comments.nodes[0]
 			| select($since == "" or .c.createdAt >= $since)
-			| [ .id, .c.author.login, (.path // "-"), (.line // "-" | tostring), .c.url ]
+			| ((.c.url // "") | [scan("#discussion_r([0-9]+)$")] | .[0][0] // "") as $comment
+			| [ .id, .c.author.login, (.path // "-"), (.line // "-" | tostring), .c.url, ($severities[$comment] // "-") ]
 			| @tsv
 		' <<<"$page"
 
 		[ "$(jq -r '.pageInfo.hasNextPage' <<<"$page")" = "true" ] || break
 		cursor="$(jq -r '.pageInfo.endCursor' <<<"$page")"
 	done
+}
+
+cmd_list() {
+	local pr="${1:?PR number required}" since="${2:-}" severities
+
+	require_jq
+	severities="$(copilot_severities "$pr")" || { echo "gate-threads: failed to read the severities in the Copilot reviews" >&2; return 1; }
+	list_threads "$pr" "$since" "$severities"
 }
 
 cmd_show() {
@@ -150,11 +171,49 @@ cmd_show() {
 		}' -F id="$thread_id" --jq '.data.node'
 }
 
-# Copilot reviews of the PR's current head submitted after SINCE, as JSON
-# lines ({id, url, submitted_at, commit, headline, has_findings, body}).
-# Filtered by commit_id as well as time, for the same reason the gate wait matches
-# responses by commit: a delayed review of an *older* push can land after
-# SINCE and would otherwise count as this round's findings.
+# Every Copilot review of the PR, as one JSON array, oldest first.
+# `--paginate` pages are flattened with `jq -s`.
+# A review with no summary body has `body: null`; it is normalized to ""
+# so the parsing never aborts the whole listing.
+# The callers run this where bash ignores -e, so each step reports its own
+# failure: a list of reviews that could not be read must not look like none.
+# A PR without reviews answers `[]`, so no page at all is a failure too.
+all_copilot_reviews() {
+	local pr="${1:?PR number required}" slug
+
+	slug="$(repo_slug)" || return 1
+
+	gh api --paginate "repos/$slug/pulls/$pr/reviews" | jq -c -s '
+		if length == 0 then error("the reviews API answered with nothing") else . end
+		| [ .[][]
+		  | select(.user.login == "copilot-pull-request-reviewer[bot]")
+		  | .body = (.body // "") ]
+		| sort_by(.submitted_at)'
+}
+
+# {"<comment id>": "<severity>"} for each finding a Copilot review body lists
+# with a severity image (v2 layout: `<img ... alt="High severity" ...>` and a
+# link to `#discussion_r<comment id>` on the same line). The thread itself does
+# not say how severe Copilot thinks it is. All reviews are read, whatever their
+# commit, because each one lists only the findings still open at that point:
+# the last review of payjp-for-wc PR #67 named 4 of its 23 threads, all of them
+# together named 23. When two disagree, the newer one wins.
+# The name comes from `alt`, not from the file name, which changes with the
+# color scheme.
+copilot_severities() {
+	local pr="${1:?PR number required}"
+
+	all_copilot_reviews "$pr" | jq -c '
+		reduce ( .[].body | scan("alt=\"([^\"]+) severity\"[^\n]*?#discussion_r([0-9]+)") ) as $m
+			( {}; .[$m[1]] = $m[0] )'
+}
+
+# Copilot reviews to read, as JSON lines
+# ({id, url, submitted_at, commit, is_head, headline, has_findings, body}):
+# without SINCE those of the PR's current head, with SINCE every one submitted
+# at or after it. `is_head` tells the two apart, for the same reason the gate
+# wait matches responses by commit: a review of an *older* push is worth
+# reading, but it is not the answer to a request made for the head.
 # `headline` is the verdict line ("### 🟡 Changes recommended");
 # `has_findings` is true when the body carries a Suppressed comments section,
 # a "Previously missed (N)" section, a non-approving verdict, or a bold severity
@@ -166,35 +225,28 @@ cmd_show() {
 # review" / "What changed in this PR"): findings in code that has not changed
 # since the last review, with no inline thread, and it can sit under an approving
 # headline ("🟢 Approval recommended") that the verdict test alone would miss.
-# `--paginate` pages are flattened with `jq -s`.
-# A review with no summary body has `body: null`; it is normalized to ""
-# so the parsing never aborts the whole listing.
 copilot_reviews() {
-	local pr="${1:?PR number required}" since="${2:-}" slug head_sha
+	local pr="${1:?PR number required}" since="${2:-}" head_sha
 
-	require_jq
-	slug="$(repo_slug)"
 	head_sha="$(gh pr view "$pr" --json headRefOid --jq '.headRefOid')"
+	[ -n "$head_sha" ] || { echo "gate-threads: gh did not name the head of PR #$pr" >&2; return 1; }
 
-	gh api --paginate "repos/$slug/pulls/$pr/reviews" | jq -c -s --arg since "$since" --arg head "$head_sha" '
-		[.[][]]
-		| .[]
-		| select(.user.login == "copilot-pull-request-reviewer[bot]")
-		| select(.commit_id == $head)
-		| select($since == "" or .submitted_at >= $since)
-		| .body = (.body // "")
+	all_copilot_reviews "$pr" | jq -c --arg since "$since" --arg head "$head_sha" '
+		.[]
+		| select(if $since == "" then .commit_id == $head else .submitted_at >= $since end)
 		| {
 			id,
 			url: .html_url,
 			submitted_at,
 			commit: .commit_id[0:7],
+			is_head: (.commit_id == $head),
 			headline: ((.body | [match("###[^\n]*")] | .[0].string) // "(no headline)"),
 			has_findings: ((.body | test("Suppressed comments \\(")) or (.body | test("Previously missed \\(")) or (.body | test("Changes recommended|Needs a closer look")) or (.body | test("\\*\\*(Critical|High|Moderate|Medium|Minor|Low)( \\(\\d+ votes?\\))?:\\*\\*"))),
 			body
 		}'
 }
 
-# Prints each Copilot review body (current head, since SINCE) with the HTML
+# Prints each Copilot review body copilot_reviews selects with the HTML
 # and the merely-cosmetic file summary table rows stripped, so the verdict,
 # its sentence and the Suppressed comments read like a thread. A table row
 # that itself carries a finding as a bold severity marker
@@ -204,25 +256,32 @@ copilot_reviews() {
 # so a body-only finding can be cited in G<n>.md, where a thread URL would go.
 # Zero-width spaces (U+200B) that Copilot inserts into file paths are removed
 # so a finding's `path:line` can be matched against a thread's path.
+# The severity of a finding is an image, so it is turned into text ("[High]")
+# before the HTML goes.
 cmd_bodies() {
-	local pr="${1:?PR number required}" since="${2:-}" line
+	local pr="${1:?PR number required}" since="${2:-}" reviews line
 
-	copilot_reviews "$pr" "$since" | while IFS= read -r line; do
-		jq -r '"=== review \(.id) \(.submitted_at) \(.commit) has_findings=\(.has_findings) ===\n\(.url)"' <<<"$line"
+	require_jq
+	reviews="$(copilot_reviews "$pr" "$since")" || { echo "gate-threads: failed to read Copilot reviews" >&2; return 1; }
+	[ -n "$reviews" ] || return 0
+
+	while IFS= read -r line; do
+		jq -r '"=== review \(.id) \(.submitted_at) \(.commit)\(if .is_head then "" else " (not head)" end) has_findings=\(.has_findings) ===\n\(.url)"' <<<"$line"
 		jq -r '.body' <<<"$line" \
-			| sed -e 's/<[^>]*>//g' -e $'s/\xe2\x80\x8b//g' \
+			| sed -e 's/<img[^>]*alt="\([^"]*\) severity"[^>]*>/[\1]/g' -e 's/<[^>]*>//g' -e $'s/\xe2\x80\x8b//g' \
 			| grep -v -e 'Get a fresh assessment' -e '^💡' -e '^[[:space:]]*$' \
 			| awk '!/^\|/ || /\*\*(Critical|High|Moderate|Medium|Minor|Low)( \([0-9]+ votes?\))?:\*\*/' \
 			|| true
 		echo
-	done
+	done <<<"$reviews"
 }
 
 cmd_status() {
 	local pr="${1:?PR number required}" since="${2:-}"
 	local rows bodies
 
-	rows="$(cmd_list "$pr" "$since")" || { echo "gate-threads: failed to list threads" >&2; return 1; }
+	require_jq
+	rows="$(list_threads "$pr" "$since" '{}')" || { echo "gate-threads: failed to list threads" >&2; return 1; }
 
 	printf '%s\n' "$rows" | tail -n +2 | awk -F'\t' '
 		{ n[$2]++; total++ }
@@ -232,8 +291,12 @@ cmd_status() {
 		}
 	'
 
-	bodies="$(copilot_reviews "$pr" "$since" | jq -s '{ reviews: length, with_findings: (map(select(.has_findings)) | length) }')" || { echo "gate-threads: failed to read Copilot reviews" >&2; return 1; }
-	printf '%-34s %s\n' "copilot review bodies (head, since)" "$(jq -r '"\(.reviews) reviews, \(.with_findings) with findings to read — see: bodies"' <<<"$bodies")"
+	bodies="$(copilot_reviews "$pr" "$since" | jq -s '
+		def tally: "\(length) reviews, \(map(select(.has_findings)) | length) with findings to read — see: bodies";
+		{ head: (map(select(.is_head)) | tally), other: (map(select(.is_head | not)) | tally) }')" || { echo "gate-threads: failed to read Copilot reviews" >&2; return 1; }
+	printf '%-34s %s\n' "copilot review bodies (head, since)" "$(jq -r '.head' <<<"$bodies")"
+	# Without SINCE the other commits are not looked at, so there is nothing to count.
+	[ -z "$since" ] || printf '%-34s %s\n' "copilot review bodies (other commits, since)" "$(jq -r '.other' <<<"$bodies")"
 }
 
 read_body() {
