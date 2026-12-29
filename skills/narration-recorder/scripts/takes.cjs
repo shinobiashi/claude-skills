@@ -182,7 +182,7 @@ function voiceBounds(file) {
   // taken for the voice. The pause before it is one in both readings,
   // without the opening wave: it can last longer than a short first word.
   const spans = [];
-  const voiced = all.filter((r) => r !== opening || r === low || r.end > WAVE);
+  const voiced = all.filter((r) => r !== opening || r.end > WAVE);
   for (const r of [...voiced, ...head, ...(murmured ? [{ start: murmur.start, end: until }] : [])].filter((r) => r.end > start).sort((a, b) => a.start - b.start)) {
     const span = spans[spans.length - 1];
     if (span && r.start - span.end < 0.12) span.end = Math.max(span.end, r.end);
