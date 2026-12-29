@@ -71,21 +71,33 @@ Copilot は判定が **`Needs a closer look`** のとき、インラインコメ
   この種の事故を防ぐ。
 
 ```bash
-S=<Base directory for this skill>/scripts/gate-threads.sh
+S='<Base directory for this skill>/scripts/gate-threads.sh'
 
-"$S" list <PR> [SINCE_ISO8601]              # 未解決スレッドを TSV で一覧（50件超も自動でページング）
-"$S" show <THREAD_ID>                        # 1件の全文を読む（評価に使う）
-"$S" status <PR> [SINCE_ISO8601]             # bot ごとの未解決件数 + 現 HEAD への Copilot レビュー本文の件数
-"$S" bodies <PR> [SINCE_ISO8601]             # 現 HEAD への Copilot レビュー本文（URL / 判定見出し / Suppressed comments）
-"$S" done  <PR> <THREAD_ID> <BODY_FILE|->    # 修正した指摘: 返信してから Resolve
-"$S" reply <PR> <THREAD_ID> <BODY_FILE|->    # 保留した指摘: 返信のみ（Resolve しない）
+"$S" list '<PR>' [SINCE_ISO8601]              # 未解決スレッドを TSV で一覧（50件超も自動でページング。末尾の列は Copilot の重大度）
+"$S" show '<THREAD_ID>'                        # 1件の全文を読む（評価に使う）
+"$S" status '<PR>' [SINCE_ISO8601]             # bot ごとの未解決件数 + Copilot レビュー本文の件数（現 HEAD / ほかのコミット）
+"$S" bodies '<PR>' [SINCE_ISO8601]             # Copilot レビュー本文（URL / 判定見出し / 指摘ごとの重大度 / Suppressed comments）
+"$S" done  '<PR>' '<THREAD_ID>' '<BODY_FILE|->'    # 修正した指摘: 返信してから Resolve
+"$S" reply '<PR>' '<THREAD_ID>' '<BODY_FILE|->'    # 保留した指摘: 返信のみ（Resolve しない）
 ```
 
 `status` / `bodies` は系統 B（レビュー本文）の入口で、手順 2b の GraphQL を手書きせずに済む
 （`bodies` は HTML を落とし、File summaries の表は指摘の無い行だけ落として判定見出し・総評・
 `**Critical/High/Moderate/Medium/Minor/Low:**` 付きの表セル・`Suppressed comments` を表示する
-— 表セルにしか指摘が無い回（PR #60 の G1 ラウンド）を読み落とさないため。`SINCE` は包含比較、
-対象は PR の現 HEAD への review のみ）。
+— 表セルにしか指摘が無い回（PR #60 の G1 ラウンド）を読み落とさないため。`SINCE` は包含比較）。
+
+どのコミットへの review を対象にするかは、`SINCE` の有無で変わる:
+
+- `SINCE` なし: PR の現 HEAD への review だけ
+- `SINCE` あり: 現 HEAD へのものに加えて、`SINCE` 以降に提出された、ほかのコミットへの review も。`bodies` は見出しに
+  `(not head)` を付け、`status` は `copilot review bodies (other commits, since)` の行で別に数える。
+  Copilot は依頼していない push もレビューし、その review が次の push の後に届くことがある（saai-knowledge PR #122 では、
+  修正のコミットへの review が、次の push の約 3 分後に届いた）。HEAD へのものではなくても、読んで評価する
+
+`list` の末尾の `severity` は、Copilot が review の本文で指摘ごとに付けた重大度（`High`・`Medium`・`Low` など。画像の `alt` の
+文字列そのまま）。スレッドのコメントには書かれていないので、`show` では分からない。review は、その時点で未解決の指摘しか
+並べないので、PR の全部の review から拾い、食い違えば新しい review のものを採る。`-` は、重大度がどの本文にも無かったもの
+（Codex などほかの bot のスレッドは、いつも `-`）。review を読めなかったときは `-` にせず、エラーで止まる。
 
 `--dry-run` を付けると書き込み系コマンドの実行内容だけを表示する。`done` は返信が失敗したら
 Resolve しない（説明のないままスレッドを閉じないため）。PR 本文への対応サマリコメント
@@ -192,7 +204,9 @@ query {
 `<details><summary>Suppressed comments (N)</summary>` が続く）でも、指摘 1 件の書式は同じ。
 
 **新形式（`<!-- ccr-overview-v2 -->`）**では、`Suppressed comments` も `File summaries` も無く、次の `<details>` 節が
-並ぶ。判定見出し（`### 🟢 Approval recommended` を含む）と `**Findings:**`（重要度別の件数。`None` のこともある）の下に:
+並ぶ。判定見出し（`### 🟢 Approval recommended` を含む）と `**Findings:**`（重要度別の件数。`None` のこともある）の下に
+（`**Findings:**` が無く、`Open (N)`・`Resolved since last review (N)` の代わりに `N open issues`・`N resolved since last review` と
+書く形もある。payjp-for-wc PR #67）:
 
 | 節 | 意味 | 扱い |
 |---|---|---|
@@ -200,6 +214,9 @@ query {
 | `Previously missed (N)` | **スレッドの無い新規指摘**（変更していないコードへの指摘）。タイトル + `` `path:line` `` + 本文 | **本文指摘として `B<k>` を振って評価する**（下記 1）。判定が承認系（`🟢 Approval recommended`）でも入りうる |
 | `Resolved since last review (N)` | 前回の指摘の解消確認 | 指摘ではない |
 | `What changed in this PR` | ファイル要約の表 | ノイズ |
+
+`Open` などの各項目の頭には、重大度が画像で付くことがある（`<picture>…<img … alt="High severity" …></picture>`）。`bodies` は、
+HTML を落とす前にこれを `[High]` の形の文字にする。スレッドごとの重大度は `list` の `severity` の列で読む。
 
 `gate-threads.sh` の `status` / `bodies` は `Previously missed (` を含む本文を `has_findings` として数える。パスに混ざる
 ゼロ幅スペース（U+200B）は `bodies` が除去する（スレッドの `path` と突合するため）。
@@ -219,8 +236,10 @@ Codex など他の bot の review 本文にも「スレッドの無い path:line
 
 #### 2c. 提示と早期終了の判定
 
-- 対象一覧（系統 A: path / line / 要旨、系統 B: `B<k>` / path:line / 要旨、および Copilot の
-  判定見出しと総評）を先にユーザーへ簡潔に提示してから修正に入る。
+- 対象一覧（系統 A: path / line / Copilot の重大度 / 要旨、系統 B: `B<k>` / path:line / Copilot の重大度 / 要旨、
+  および Copilot の判定見出しと総評）を先にユーザーへ簡潔に提示してから修正に入る。重大度は、系統 A は
+  `gate-threads.sh list` の `severity` の列、系統 B は `bodies` の `[High]` や `**Moderate (1 vote):**` から取る。
+  無ければ「なし」と書く。
 - **終了してよいのは「未解決スレッド 0 件 かつ 本文指摘 0 件」のときだけ**。その旨を日本語で
   報告して終了する。
 - 判定が `Needs a closer look` で本文指摘も 0 件の場合（総評だけが「人間の最終確認を求める」
@@ -235,6 +254,9 @@ Codex など他の bot の review 本文にも「スレッドの無い path:line
    Copilot の指摘は鵜呑みにしない（誤検知・既に対応済み・仕様上問題なし、がありうる）。
    Copilot が付けた重大度（`Critical` / `Moderate` 等）や「Suppressed（抑制された）」という
    扱いも判断材料にすぎない。**抑制されていた＝軽微、ではない**。内容で判断する。
+   自分の判断が Copilot の重大度と違うとき（Copilot は `High`、自分は Low など）は、両方を並べてユーザーに見せる。
+   「Critical / High だけ相談する」のような取り決めがあるときは、**どちらかが High 以上なら相談する**
+   （payjp-for-wc PR #67 では、自分の重大度だけで Low として見送った指摘のうち 6 件を、Copilot は High としていた）。
 2. **妥当** → 修正する。修正はプロジェクトのコーディング規約（CLAUDE.md、WPCS 等）に従い、
    指摘の趣旨に対する最小限の変更にとどめる。
 3. **妥当でない／対応不要と判断** → 修正せず、**AskUserQuestion で 1 件ずつユーザーに
