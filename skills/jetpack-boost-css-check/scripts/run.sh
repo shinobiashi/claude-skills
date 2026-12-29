@@ -28,7 +28,10 @@
 #
 # Exit codes: 0 rendered and every check passed, 1 a check failed,
 #             2 could not render (Boost missing or active, an https site without --url,
-#               redirect, fatal error, no HTML).
+#               redirect, fatal error, no HTML, a failed transaction, a WP-CLI failure
+#               after the page, unreadable output), or the page has no stylesheet at all.
+# A page without any stylesheet is still checked, with a warning, when there is at least
+# one check and every check is --absent.
 # A page that answers with another status than 200 (404, 503, ...) is rendered with a warning.
 
 set -uo pipefail
@@ -121,14 +124,18 @@ WP_RC=$?
 # The rendered page's lines: from the first begin marker to the last end marker, as
 # the page itself may hold a line that looks like a marker (or like an error or an
 # info line, which must not count). "0 0" when there is no whole page.
-read -r PAGE_FIRST PAGE_LAST <<<"$(LC_ALL=C awk '
+# Without these lines, the errors after the page cannot be told from the page: stop.
+PAGE_LINES="$(LC_ALL=C awk '
     /^@@JBCC-HTML-BEGIN@@$/ && !b { b = NR }
     /^@@JBCC-HTML-END@@$/ { e = NR }
-    END { if (b && e > b) print b, e; else print 0, 0 }' "$OUT")"
+    END { if (b && e > b) print b, e; else print 0, 0 }' "$OUT")" && [ -n "$PAGE_LINES" ] ||
+    die "could not look for the page in the WP-CLI output (awk failed)"
+read -r PAGE_FIRST PAGE_LAST <<<"$PAGE_LINES"
 
 # render.php prints each error on a line of its own (a failed ROLLBACK comes after
 # the page); still find one after output that did not end with a newline.
-ERRORS="$(outside_page | LC_ALL=C sed -n 's/^.*@@JBCC error=//p')"
+ERRORS="$(outside_page | LC_ALL=C sed -n 's/^.*@@JBCC error=//p')" ||
+    die "could not look for errors in the WP-CLI output (awk or sed failed)"
 if [ -n "$ERRORS" ]; then
     printf '%s\n' "$ERRORS" | LC_ALL=C sed 's/^/run.sh: /' >&2
     case "$ERRORS" in
@@ -151,9 +158,13 @@ if [ "$WP_RC" -ne 0 ]; then
     exit 2
 fi
 
-LC_ALL=C awk -v b="$PAGE_FIRST" -v e="$PAGE_LAST" 'NR > b && NR < e' "$OUT" >"$HTML"
-outside_page | LC_ALL=C sed -n 's/^@@JBCC \([a-z_]*\)=/\1: /p'
-STATUS="$(outside_page | LC_ALL=C sed -n 's/^@@JBCC status=//p')"
+LC_ALL=C awk -v b="$PAGE_FIRST" -v e="$PAGE_LAST" 'NR > b && NR < e' "$OUT" >"$HTML" ||
+    die "could not take the page out of the WP-CLI output"
+INFO="$(outside_page | LC_ALL=C sed -n 's/^@@JBCC \([a-z_]*\)=/\1: /p')" ||
+    die "could not read the info lines in the WP-CLI output (awk or sed failed)"
+STATUS="$(LC_ALL=C sed -n 's/^status: //p' <<<"$INFO")" ||
+    die "could not read the status in the WP-CLI output (sed failed)"
+[ -z "$INFO" ] || printf '%s\n' "$INFO"
 STATUS="${STATUS%%$'\n'*}"
 case "$STATUS" in
     200) ;;

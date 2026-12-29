@@ -206,12 +206,29 @@ add_filter(
 	2
 );
 
+// WP-CLI 3 answers this filter with false, from a closure of its Runner, so that no
+// wp_redirect() redirects: the destination is lost, and code that ends the request only
+// when wp_redirect() returns true goes on. Take it out, to end where production does.
+if ( isset( $GLOBALS['wp_filter']['wp_redirect'] ) ) {
+	foreach ( $GLOBALS['wp_filter']['wp_redirect']->callbacks as $jbcc_priority => $jbcc_callbacks ) {
+		foreach ( $jbcc_callbacks as $jbcc_callback ) {
+			$jbcc_function = $jbcc_callback['function'];
+			if ( $jbcc_function instanceof Closure && ( new ReflectionFunction( $jbcc_function ) )->getClosureThis() instanceof \WP_CLI\Runner ) {
+				remove_filter( 'wp_redirect', $jbcc_function, $jbcc_priority );
+			}
+		}
+	}
+}
+
 // The shutdown function names the destination of a redirect, and the --path for it.
+// Without a location (a filter took it away), wp_redirect() does not redirect.
 add_filter(
 	'wp_redirect',
 	static function ( $location, $status ) use ( $jbcc_site_path ) {
-		$GLOBALS['jbcc_state']['redirect']      = $status . ' ' . $location;
-		$GLOBALS['jbcc_state']['redirect_path'] = $jbcc_site_path( $location );
+		if ( $location ) {
+			$GLOBALS['jbcc_state']['redirect']      = $status . ' ' . $location;
+			$GLOBALS['jbcc_state']['redirect_path'] = $jbcc_site_path( $location );
+		}
 		return $location;
 	},
 	PHP_INT_MAX,
@@ -227,8 +244,12 @@ if ( $jbcc_config['concat'] ) {
 if ( '' !== (string) $jbcc_config['critical_css'] ) {
 	// Same hooks as Boost's Critical_CSS and Cloud_CSS modules, added where they add
 	// them: in the "wp" action at priority 10, so that the filters other plugins add
-	// in that action keep their order around Boost's. Boost 4.7 hooks
-	// display_critical_css() at priority 0; newer versions use HEAD_PRIORITY (7).
+	// in that action at another priority keep their order around Boost's. Within
+	// priority 10 this callback comes after all that WordPress has registered by now,
+	// while Boost registers its own at "plugins_loaded": on a site with Boost active, a
+	// callback registered later (at "init", say) runs after Boost's.
+	// Boost 4.7 hooks display_critical_css() at priority 0; newer versions use
+	// HEAD_PRIORITY (7).
 	add_action(
 		'wp',
 		static function () use ( $jbcc_critical_class, $jbcc_config ) {

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Scenario tests for run.sh with a fake WP-CLI (no WordPress, no network).
 # Usage: bash test-run.sh [path/to/run.sh]
+#   UTF8_LOCALES='...'  the locales to look for one in which sed trips on bytes that are not valid
+#                       UTF-8 (default: en_US.UTF-8, C.UTF-8 and what `locale -a` lists)
 # run.sh must sit next to render.php and head-report.py (it reads them from its own directory).
 set -uo pipefail
 
@@ -77,6 +79,10 @@ case "${FAKE_MODE:-ok}" in
     bodybegin)
         printf '@@JBCC boost_version=4.7.0\n@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n<html><head><style id="before-marker-css">:root{}</style>\n'
         printf '@@JBCC error=quoted in a post\n@@JBCC status=404\n@@JBCC-HTML-BEGIN@@\n<style id="after-begin-css">.a{}</style></head><body></body></html>\n@@JBCC-HTML-END@@\n' ;;
+    bodybeginstatus)
+        # As bodybegin, without an error line: that one alone would end run.sh with exit 2.
+        printf '@@JBCC boost_version=4.7.0\n@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n<html><head><style id="before-marker-css">:root{}</style>\n'
+        printf '@@JBCC status=404\n@@JBCC-HTML-BEGIN@@\n<style id="after-begin-css">.a{}</style></head><body></body></html>\n@@JBCC-HTML-END@@\n' ;;
     # Bytes that are not valid UTF-8 (a page or a message in another encoding).
     badpage)
         printf '@@JBCC boost_version=4.7.0\n@@JBCC status=200\n@@JBCC-HTML-BEGIN@@\n<html><head><style id="first-css">x</style><!-- \xff\xfe -->\n'
@@ -98,7 +104,25 @@ case "${FAKE_MODE:-ok}" in
 esac
 FAKE
 chmod +x "$W/fake-wp"
-mkdir -p "$W/site"
+mkdir -p "$W/site" "$W/bin"
+
+# An awk and a sed that fail at one of run.sh's readings of the WP-CLI output (FAKE_TOOL, a
+# piece of that program): they print FAKE_TOOL_OUT (default: nothing) and exit FAKE_TOOL_RC
+# (default: 2). The other calls go to the real tools.
+for tool in awk sed; do
+    cat >"$W/bin/$tool" <<FAKE
+#!/usr/bin/env bash
+if [ -n "\${FAKE_TOOL:-}" ]; then
+    for arg in "\$@"; do
+        case "\$arg" in *"\$FAKE_TOOL"*) : >"$W/tool-failed"; printf '%s' "\${FAKE_TOOL_OUT:-}"; exit "\${FAKE_TOOL_RC:-2}" ;; esac
+    done
+fi
+exec "$(command -v "$tool")" "\$@"
+FAKE
+    chmod +x "$W/bin/$tool"
+done
+run_failing() { rm -f "$W/tool-failed"; PATH="$W/bin:$PATH" run "$@"; }
+tool_failed() { if [ -e "$W/tool-failed" ]; then ok "$1"; else bad "$1"; fi }
 
 run --after global-styles-inline-css:theme-inline-css --not-async theme-inline-css
 status "a rendered page with passing checks exits 0" 0
@@ -199,33 +223,75 @@ FAKE_MODE=bodybegin run --present before-marker-css --present after-begin-css
 status "a start marker inside the page: the page runs from the first start marker" 0
 has "a start marker inside the page: the HTML before it is kept" '^2/2 checks passed$'
 hasnt "a start marker inside the page: the lines before it are not errors" 'quoted in a post'
-hasnt "a start marker inside the page: its status line is not read" 'WARNING|^status: 404$'
+FAKE_MODE=bodybeginstatus run --present after-begin-css
+status "a start marker and a status line inside the page: renders" 0
+hasnt "a start marker inside the page: the status line before it is not read" '^status: 404$'
 
-echo "run.sh: bytes that are not valid UTF-8, in a UTF-8 locale"
-LC_ALL=en_US.UTF-8 FAKE_MODE=badpage run --present first-css --present after-bad-bytes-css
-status "a page with invalid bytes is read whole" 0
-has "a page with invalid bytes: both checks pass" '^2/2 checks passed$'
+echo "run.sh: awk or sed fails (these checks would pass on an empty page, or on a page read without its errors)"
+FAKE_TOOL='HTML-BEGIN' run_failing --absent missing-css
+tool_failed "awk fails at looking for the page"
+status "awk fails at looking for the page: exits 2" 2
+has "awk fails at looking for the page: says so" '^run\.sh: could not look for the page in the WP-CLI output'
+FAKE_TOOL='HTML-BEGIN' FAKE_TOOL_RC=0 run_failing --absent missing-css
+status "awk prints nothing when looking for the page: exits 2" 2
+has "awk prints nothing when looking for the page: says so" '^run\.sh: could not look for the page in the WP-CLI output'
+FAKE_TOOL='HTML-BEGIN' FAKE_TOOL_OUT='3 5' run_failing --absent missing-css
+status "awk fails after printing a page range: exits 2" 2
+has "awk fails after printing a page range: says so" '^run\.sh: could not look for the page in the WP-CLI output'
+FAKE_MODE=rollback FAKE_TOOL='NR < b' run_failing --present theme-inline-css
+tool_failed "awk fails at reading around the page"
+status "awk fails at reading around the page, where a failed ROLLBACK is: exits 2" 2
+has "awk fails at reading around the page: says so" '^run\.sh: could not look for errors in the WP-CLI output'
+FAKE_TOOL='NR > b' run_failing --absent theme-inline-css
+tool_failed "awk fails at taking the page out"
+status "awk fails at taking the page out: exits 2" 2
+has "awk fails at taking the page out: says so" '^run\.sh: could not take the page out of the WP-CLI output'
+FAKE_MODE=status503 FAKE_TOOL='[a-z_]' run_failing --present theme-inline-css
+tool_failed "sed fails at the info lines"
+status "sed fails at the info lines: exits 2" 2
+has "sed fails at the info lines: says so" '^run\.sh: could not read the info lines in the WP-CLI output'
+FAKE_MODE=status503 FAKE_TOOL='^status: ' run_failing --present theme-inline-css
+tool_failed "sed fails at the status"
+status "sed fails at the status: exits 2" 2
+has "sed fails at the status: says so" '^run\.sh: could not read the status in the WP-CLI output'
 
-LC_ALL=en_US.UTF-8 FAKE_MODE=badnoise run --present theme-inline-css
-status "invalid bytes before a rendered page: exits 0" 0
-has "invalid bytes before a rendered page: prints the info lines" '^boost_version: 4\.7\.0$'
-hasnt "invalid bytes before a rendered page: reads the status" 'WARNING'
+# A locale in which LC_ALL=C makes a difference: sed, as run.sh calls it, does not find an error
+# after bytes that are not valid UTF-8. In any other (one that is not installed reads bytes
+# too, like C), these scenes would pass without LC_ALL=C in run.sh.
+finds_error() { LC_ALL="$1" sed -n 's/^.*@@JBCC error=//p' <<<$'x \xff\xfe @@JBCC error=found'; }
+U8=""
+for l in ${UTF8_LOCALES-en_US.UTF-8 C.UTF-8 $(locale -a 2>/dev/null | LC_ALL=C grep -iE 'utf-?8')}; do
+    if [ "$(finds_error C)" = found ] && [ "$(finds_error "$l" 2>/dev/null)" != found ]; then U8="$l"; break; fi
+done
+if [ -z "$U8" ]; then
+    echo "  skip - bytes that are not valid UTF-8 (no locale here in which sed trips on them)"
+else
+    echo "run.sh: bytes that are not valid UTF-8, in $U8"
+    LC_ALL="$U8" FAKE_MODE=badpage run --present first-css --present after-bad-bytes-css
+    status "a page with invalid bytes is read whole" 0
+    has "a page with invalid bytes: both checks pass" '^2/2 checks passed$'
 
-LC_ALL=en_US.UTF-8 FAKE_MODE=badrollback run --present theme-inline-css
-status "invalid bytes before a failed ROLLBACK: exits 2" 2
-has "invalid bytes before a failed ROLLBACK: reports it" '^run\.sh: ROLLBACK failed \(Lost connection\)'
+    LC_ALL="$U8" FAKE_MODE=badnoise run --present theme-inline-css
+    status "invalid bytes before a rendered page: exits 0" 0
+    has "invalid bytes before a rendered page: prints the info lines" '^boost_version: 4\.7\.0$'
+    hasnt "invalid bytes before a rendered page: reads the status" 'WARNING'
 
-LC_ALL=en_US.UTF-8 FAKE_MODE=badredirect run
-status "invalid bytes before a redirect error: exits 2" 2
-has "invalid bytes before a redirect error: reports it" '^run\.sh: The page redirected \(302 http://example\.test/cart/\)'
+    LC_ALL="$U8" FAKE_MODE=badrollback run --present theme-inline-css
+    status "invalid bytes before a failed ROLLBACK: exits 2" 2
+    has "invalid bytes before a failed ROLLBACK: reports it" '^run\.sh: ROLLBACK failed \(Lost connection\)'
 
-LC_ALL=en_US.UTF-8 FAKE_MODE=badstopped run
-status "invalid bytes in a page that stopped: exits 2" 2
-has "invalid bytes in a page that stopped: says so" '^run\.sh: The page stopped before it finished rendering'
-has "invalid bytes in a page that stopped: shows PHP's fatal error" '^  \| Fatal error: +Uncaught Error: Call to undefined function foo\(\)'
-has "invalid bytes in a page that stopped: shows the half page" '^  \| <html><head>'
-if printf '%s\n' "$OUT" | LC_ALL=C awk 'length > 310 { bad = 1 } END { exit bad }'; then ok "invalid bytes: still cuts long lines"; else bad "invalid bytes: still cuts long lines"; fi
-hasnt "cut does not complain" 'Illegal byte sequence|illegal byte sequence|multibyte conversion'
+    LC_ALL="$U8" FAKE_MODE=badredirect run
+    status "invalid bytes before a redirect error: exits 2" 2
+    has "invalid bytes before a redirect error: reports it" '^run\.sh: The page redirected \(302 http://example\.test/cart/\)'
+
+    LC_ALL="$U8" FAKE_MODE=badstopped run
+    status "invalid bytes in a page that stopped: exits 2" 2
+    has "invalid bytes in a page that stopped: says so" '^run\.sh: The page stopped before it finished rendering'
+    has "invalid bytes in a page that stopped: shows PHP's fatal error" '^  \| Fatal error: +Uncaught Error: Call to undefined function foo\(\)'
+    has "invalid bytes in a page that stopped: shows the half page" '^  \| <html><head>'
+    if printf '%s\n' "$OUT" | LC_ALL=C awk 'length > 310 { bad = 1 } END { exit bad }'; then ok "invalid bytes: still cuts long lines"; else bad "invalid bytes: still cuts long lines"; fi
+    hasnt "cut does not complain" 'Illegal byte sequence|illegal byte sequence|multibyte conversion'
+fi
 
 run --bogus
 status "an unknown option exits 2" 2
@@ -238,7 +304,10 @@ status "--help exits 0" 0
 has "--help shows the options" '--no-critical'
 has "--help says B comes after A for --after A:B" '^  --after A:B +every A comes before the first B \(B is after A\)$'
 has "--help shows the exit codes" 'could not render \(Boost missing or active, an https site without --url,$'
-has "--help shows the exit codes to the end" '^ +redirect, fatal error, no HTML\)\.$'
+has "--help shows what else exits 2" '^ +redirect, fatal error, no HTML, a failed transaction, a WP-CLI failure$'
+has "--help shows that a page without any stylesheet exits 2" '^ +after the page, unreadable output\), or the page has no stylesheet at all\.$'
+has "--help says when a page without any stylesheet is checked" '^A page without any stylesheet is still checked, with a warning, when there is at least$'
+has "--help shows the exit codes to the end" '^A page that answers with another status than 200 .* is rendered with a warning\.$'
 has "--help says how to render an https site" 'for an https site add --url=<home URL>'
 
 echo

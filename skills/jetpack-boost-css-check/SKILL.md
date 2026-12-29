@@ -15,7 +15,7 @@ Jetpack Boost の「CSS の連結」と「Critical CSS」は、本番でだけ `
 
 | ファイル | 役割 |
 |---|---|
-| `scripts/run.sh` | 入口。WP-CLI の `eval` で `render.php` を実行し、描画した HTML を取り出して `head-report.py` に渡す。exit 0 判定がすべて合格 / 1 不合格がある / 2 描画できなかった（Boost が無い・有効・https のサイトを WP-CLI の `--url` 無しで動かした・リダイレクト・`exit`・致命的なエラー・`START TRANSACTION` か `ROLLBACK` の失敗・ページの後の WP-CLI の失敗。`exit`・致命的なエラーでは、PHP のエラーと出力の最後を表示する）。ページが 200 以外を返したときは警告して続ける |
+| `scripts/run.sh` | 入口。WP-CLI の `eval` で `render.php` を実行し、描画した HTML を取り出して `head-report.py` に渡す。exit 0 判定がすべて合格 / 1 不合格がある / 2 描画できなかった（Boost が無い・有効・https のサイトを WP-CLI の `--url` 無しで動かした・リダイレクト・`exit`・致命的なエラー・`START TRANSACTION` か `ROLLBACK` の失敗・ページの後の WP-CLI の失敗・WP-CLI の出力を読む awk や sed の失敗。`exit`・致命的なエラーでは、PHP のエラーと出力の最後を表示する）か、ページに CSS が 1 つも無い。ページが 200 以外を返したときは警告して続ける。CSS が 1 つも無くても、判定が 1 つ以上あり、そのすべてが `--absent` なら、警告を出して判定する（合格なら exit 0） |
 | `scripts/render.php` | WordPress の中で動く。`$wp_styles` を Boost の `Concatenate_CSS` に差し替え、`Display_Critical_CSS::asynchronize_stylesheets()` を `style_loader_tag` に、`display_critical_css()` を `wp_head` に（優先度は `Display_Critical_CSS::HEAD_PRIORITY` があればそれ、無ければ Boost 4.7 と同じ 0）掛けてから、指定したページを `template-loader.php` で描画する。Boost を読み込んでからプロセスの終わりまでの DB への書き込みを 1 つのトランザクションにまとめ、WordPress の `shutdown` アクションが終わった後に巻き戻す（`START TRANSACTION` が失敗したら、`shutdown` アクションも外して何も書かずに、Boost を読み込まずに止め、`ROLLBACK` が失敗したらエラーにする）。Boost は連結のパスを `jb_transient_concat_paths_*` の option に書き、Boost の Jetpack autoloader は `shutdown` アクションで、無効な Boost を含むプラグインのパスを `jetpack_autoloader_plugin_paths` の transient に書く（巻き戻せないものは「再現しないもの」） |
 | `scripts/head-report.py` | HTML の `<link rel=stylesheet>` と `<style>` を文書の順に並べる。各行には、場所（head/body）・`<noscript>` の中か・`async`（Boost の非同期）・`concat`（`/_jb_static/` か `/boost-cache/static/`）の印を付ける。指定した判定の結果を `PASS`/`FAIL` で出す |
 | `scripts/test-head-report.sh`・`scripts/test-run.sh` | シナリオテスト（偽の WP-CLI と HTML の雛形で動く。WordPress もネットワークも不要） |
@@ -25,7 +25,10 @@ Jetpack Boost の「CSS の連結」と「Critical CSS」は、本番でだけ `
 - ローカルの WordPress（Studio・wp-env など）に、Boost が**無効のまま**インストールされていること。
 - WP-CLI と Python 3。
 
-確かめた環境は、Boost 4.7.0・WordPress 7.1.5・Studio（SQLite）。
+確かめた環境:
+- Boost 4.7.0・WordPress 7.1.5・Studio（SQLite）。
+- Boost 4.10.3・WordPress 7.2・WP-CLI 3.0.1・MySQL 8.0（使い捨ての Docker。`docker exec` 越しの WP-CLI）。同じサイトで Boost を有効にして HTTP で取った HTML と比べ、http の 2 ページと https の 1 ページで `head-report.py` の一覧が同じだった。巻き戻し（描画の前後で DB の行が同じ）・404 と 503 の `status:`・リダイレクト・https で `--url` が無いときの停止も確かめた。
+- 確かめていないもの: `npx wp-env run` 越しの実行、Cloud CSS、プラグインの多いサイトでの MySQL。
 
 ## 手順
 
@@ -56,16 +59,16 @@ bash "$S" --wp "studio wp" --cwd ~/Studio/<site> --path / \
 # https のサイト（WP-CLI の --url で、WordPress を最初から HTTPS で読み込ませる）
 bash "$S" --wp "studio wp --url=https://<site>.local/" --cwd ~/Studio/<site> --path / --present 'all-css-*'
 
-# wp-env（未検証。確かめたのは Studio だけ）
+# wp-env（wp-env run 越しは未検証。確かめたのは Studio と docker exec 越しの WP-CLI）
 bash "$S" --wp "npx wp-env run cli wp" --cwd <project> --path /shop/ --present 'all-css-*'
 ```
 
-- **https のサイト**（`home` が `https://`）は、`--wp` に WP-CLI の `--url=<home の URL>` を付ける。付けないと exit 2 で止まる（Boost も読み込まず、何も書かない）。
-  - WP-CLI は `--url` が無いと HTTPS 無しで WordPress を読み込み、URL を http で作る。Boost の連結はスキームまで `site_url()` と同じ URL だけを取るので、`/wp-includes/` の相対 src のコア CSS（`wp-block-library` など）が連結から外れ、本番と違う並びになる。
+- **https のサイト**（`home` が `https://`）は、`--wp` に WP-CLI の `--url=<home の URL>` を付ける。付けないと exit 2 で止まる（Boost を読み込まず、描画もしない。このスクリプトは DB に何も書かないが、`START TRANSACTION` の前に止まるので、ほかのプラグインが `shutdown` アクションで書き込む分は、普通の WP-CLI のコマンドと同じく残る）。
+  - WP-CLI は `--url` が無いと HTTPS 無しで WordPress を読み込み、URL を http で作る。Boost の連結はスキームまで `site_url()` と同じ URL だけを取るので、`/` で始まる相対 src の CSS（`/wp-includes/` のコア CSS など。プラグインが同じ形で登録したものも）が連結から外れ、本番と違う並びになる。相対 src は Boost が `home_url()` で絶対 URL にし、これは `home` に従って https になるが、`site_url()`・`content_url()` は `is_ssl()` に従って http のままになるため。`content_url()` などで作った URL の CSS は、比べる相手と同じ http なので連結に残る。
   - 描画の途中で `$_SERVER['HTTPS']` を立てても直らない。読み込みの間に作った URL は http のまま残り、ほかの CSS まで連結から外れた（Studio で確認）。
 
 - **`--path`**: サイトのルートからのパス。クエリも付けられる（`/?p=22`）。同じサイト（ホストとポートが同じ）の URL も渡せ、パスとクエリだけを使う。別のサイトの URL は exit 2 で断る。
-  - リダイレクトするページ（空のカートのチェックアウトなど）は exit 2 になり、行き先と、その行き先を描画するための `--path` を表示する。表示された `--path` で描画し直す。
+  - リダイレクトするページ（空のカートのチェックアウトなど）は exit 2 になり、行き先と、その行き先を描画するための `--path` を表示する。表示された `--path` で描画し直す。WP-CLI 3 は `wp_redirect()` をすべて止める（行き先が消え、戻り値も `false` になる）ので、`render.php` がそのフィルターを外している。
   - `exit`・`die`・致命的なエラーで止まったページも exit 2 になり、PHP のエラー（最初の 1 行）と出力の最後の数行を表示する。
   - 200 以外（404・403・503 など）は警告を出して描画を続ける。`status:` には、ページが最後に設定したステータスを出す。下書きの投稿は 404 になる。
 - **判定**（id はシェルのワイルドカード可。連結した CSS は `all-css-*` のように id が毎回変わる）:
@@ -93,6 +96,7 @@ bash "$S" --wp "npx wp-env run cli wp" --cwd <project> --path /shop/ --present '
 
 - **JS の連結と「JS の後回し」**（render-blocking-js の出力バッファーでの書き換え）・画像の CDN・ページキャッシュ: どれも通していない。
 - **本物の Critical CSS の中身と、`load` での無効化**: 中身はダミーで、`load` での無効化はブラウザーの JS で行う。
+- **`wp` アクションの優先度 10 の中の順番**: Boost は `plugins_loaded` で `wp`（優先度 10）にフックを登録するので、それより後（`init` など）に登録された優先度 10 の `wp` のコールバックは、本番では Boost の後に走る。`render.php` は WordPress の読み込みの後に登録するので、ここでは Boost の前に走る。そのコールバックが足す `style_loader_tag` のフィルター（優先度 10）は、本番では非同期化された後のタグを、ここでは前のタグを受け取る（Boost 4.10.3 で確認）。ほかの優先度と、`plugins_loaded` より前に登録されたものは、本番と同じ順番になる。
 - **キャッシュのあるローカル**: 永続的なオブジェクトキャッシュ（Redis など）があると、巻き戻した option がキャッシュに残る（Boost が連結の URL を解くときに読むだけで、害は小さい）。Jetpack の autoloader の transient（`jetpack_autoloader_plugin_paths`）は DB に入らずキャッシュに残るので、巻き戻らない。次のリクエストで、他のプラグインの autoloader が無効な Boost のパッケージも読み込みの候補にすることがある（そのリクエストの終わりに書き直される）。
 - **巻き戻せない書き込み**: MyISAM の表。MySQL では、DDL（`CREATE TABLE`・`ALTER TABLE` など。初めての表示で表を作るプラグイン）と `START TRANSACTION` が暗黙にコミットするので、それを実行するプラグインがあると（`COMMIT` も同じ）、それまでの書き込みも巻き戻らない。描画中に PHP の `register_shutdown_function()` で登録された処理は、巻き戻しの後に動くので、その書き込みも巻き戻らない。`shutdown` アクションの中で致命的なエラーが起きると、PHP は残りの shutdown 関数を飛ばすので `ROLLBACK` は送られない（コミットしないまま接続が切れるので DB が捨てる。`run.sh` は exit 2）。
 - **ログイン状態**: WP-CLI からの描画なので、ログインしていない訪問者のページになる。

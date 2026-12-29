@@ -20,7 +20,8 @@ Checks (IDs may be shell-style globs, e.g. "all-css-*"; elements inside
 
 Exit codes: 0 all checks pass (or no checks), 1 a check failed,
 2 the file is unreadable or has no stylesheet at all. A page without any
-stylesheet is still checked, with a warning, when every check is --absent.
+stylesheet is still checked, with a warning, when there is at least one check
+and every check is --absent (exit 0 if they pass).
 """
 
 import argparse
