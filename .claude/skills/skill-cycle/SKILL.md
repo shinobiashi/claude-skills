@@ -42,8 +42,8 @@ description: >
 - 見た目の確認・同梱の言語での表示・E2E（Step 2-5、Step 3・7-4 の測り直し）。最終報告の「見た目」は「対象外」
 - 記録用の `docs:` コミット。記録は `$(git rev-parse --path-format=absolute --git-common-dir)/dev-cycle/<ブランチ>/` に置く
   （worktree の中では `.git` がファイルなので、`.git/dev-cycle/…` のままでは作れない）
-- `sequential`。Copilot は push のたびに自動でレビューするので、1 体ずつにならない（Codex のターンの間に届いた Copilot の指摘は、
-  次の `T` より前なので `gate-threads.sh list` に出ない）。指定されたら、そう伝えて同時依頼で回してよいか確認する
+- `sequential`。Copilot は push のたびに自動でレビューするので、1 体ずつにならない（Codex のターンの間に届いた Copilot の指摘も、
+  そのターンで仕分けることになる）。指定されたら、そう伝えて同時依頼で回してよいか確認する
 - ローカル環境・`.nvmrc` の確認（どちらも無い）
 - PR の途中の Obsidian のノートの更新。マージの後、配置（`install.sh`）と `main` の pull が済んでから 1 回書く
   （PR #113 では、マージまでに 4 回書いていた。新規 1 回、上書き 3 回）
