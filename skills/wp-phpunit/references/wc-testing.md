@@ -363,14 +363,12 @@ export WC_UNIT_TESTS_DIR="${WC_DIR}/tests/legacy"
 export WP_CORE_DIR=/tmp/wordpress
 ```
 
-For wp-env, run inside the container:
+For wp-env, run inside the container. `WP_TESTS_DIR` is already set there. Set `WORDPRESS_TABLE_PREFIX` in
+`phpunit.xml.dist` first, or the run wipes the site (`setup.md`, "wp-env integration"):
 
 ```bash
-npx wp-env run tests-cli bash -c "
-  WP_TESTS_DIR=/tmp/wp-tests \
-  WC_DIR=/var/www/html/wp-content/plugins/woocommerce \
-  vendor/bin/phpunit
-"
+npx wp-env run tests-cli --env-cwd='wp-content/plugins/my-wc-plugin' \
+  env WC_DIR=/var/www/html/wp-content/plugins/woocommerce vendor/bin/phpunit
 ```
 
 ---

@@ -61,7 +61,8 @@ Add to `.wp-env.json` any plugins needed for E2E (WooCommerce, etc.):
   "config": {
     "WP_DEBUG": true,
     "WP_DEBUG_LOG": true,
-    "SCRIPT_DEBUG": true
+    "SCRIPT_DEBUG": true,
+    "WP_MEMORY_LIMIT": "256M"
   }
 }
 ```
@@ -116,6 +117,7 @@ Add to `package.json`:
 ```json
 {
   "scripts": {
+    "pretest:e2e": "bash bin/wp-env-prepare-e2e.sh",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:debug": "playwright test --debug",
@@ -123,6 +125,11 @@ Add to `package.json`:
   }
 }
 ```
+
+`pretest:e2e` puts the tests site into the state the specs need (plugins, theme, permalinks) before every
+`npm run test:e2e`. Copy the script from `references/setup.md`, "Restoring the tests site before E2E". npm runs it
+only for `npm run test:e2e`: before `npx playwright test`, `test:e2e:ui` or `test:e2e:debug`, run it by hand when
+the site may have been reset.
 
 Run a single spec:
 
@@ -164,6 +171,8 @@ See `references/setup.md` for a full CI workflow with environment variables and 
 
 ## Failure modes / debugging
 
+- **E2E fails right after PHPUnit ran in wp-env** (pages answer 200 with an empty body, `/wp-json/` returns no JSON, plugins are inactive): PHPUnit reinstalled WordPress over the tests site. Run `bash bin/wp-env-prepare-e2e.sh`, and stop it from happening again by giving PHPUnit its own table prefix (`wp-phpunit` skill, step 2, Option C). Posts and options are not restored; create what the specs need again.
+- **Your WooCommerce extension is inactive on a freshly started wp-env**: with WP-CLI 3, WooCommerce's redirect to its setup wizard ends the next `wp plugin activate` with exit 0 before it activates anything. The same script fixes it.
 - **Tests time out on login**: increase `timeout` in `playwright.config.ts`, verify wp-env is running (`npx wp-env status`), check `baseURL` port (frontend: 8889, admin: 8889/wp-admin).
 - **"Page not found" for checkout**: WooCommerce not configured; use `RequestUtils` to set up WC settings programmatically (currency, country, payment methods).
 - **Flaky tests due to animation or network**: use `page.waitForLoadState('networkidle')`, add explicit `await expect(locator).toBeVisible()` waits, or increase `actionTimeout`.
