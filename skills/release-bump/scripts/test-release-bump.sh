@@ -1216,6 +1216,7 @@ id_scene() { # $1 = the Project-Id-Version line (printf format)
 	run check
 }
 ID_OK="OK       $POT: Project-Id-Version ends in 1.1.0"
+ID_NONE="WARN     $POT has no Project-Id-Version (expected one that ends in 1.1.0)"
 id_stale() { says "WARN     $POT: Project-Id-Version '$1' does not end in 1.1.0 — set that line, or regenerate the POT"; }
 id_scene '"Project-Id-Version: Potted 1.1.0\\n"\n'
 expect "project id: a .pot at the version is OK" says "$ID_OK"
@@ -1234,6 +1235,14 @@ expect "project id: a value wrapped twice, CRLF, is read whole" id_stale 'Potted
 { printf 'msgid ""\nmsgstr ""\n"Project-Id-Version: Potted 1.1.0"\nmsgid "Potted"\nmsgstr ""\n'; } > "$POT"
 run check
 expect "project id: a header that ends without a line break ends at the next entry" says "$ID_OK"
+# a string of the plugin with such a line: below a header without it, and without a header
+STRING='msgid ""\n"Project-Id-Version: 1.1.0\\n"\n"more"\nmsgstr ""\n'
+for head in 'msgid ""\nmsgstr ""\n"X-Domain: potted\\n"\n\n' '# no header\n'; do
+	# shellcheck disable=SC2059
+	printf "$head$STRING" > "$POT"
+	run check
+	expect "project id: a string is not the header (${head%%\\n*})" says "$ID_NONE"
+done
 id_scene '"Project-Id-Version: Potted 1.1.0.1\\n"\n'
 expect "project id: 1.1.0.1 does not end in 1.1.0" id_stale 'Potted 1.1.0.1'
 id_scene '"Project-Id-Version: Potted 1.110\\n"\n'
@@ -1241,7 +1250,7 @@ expect "project id: the dots of the version are dots" id_stale 'Potted 1.110'
 id_scene '"Project-Id-Version: Potted\\n"\n'
 expect "project id: a name without a version is warned" id_stale 'Potted'
 id_scene ''
-expect "project id: a .pot without the line is warned" says "WARN     $POT has no Project-Id-Version (expected one that ends in 1.1.0)"
+expect "project id: a .pot without the line is warned" says "$ID_NONE"
 rm "$POT"
 run check
 no_id() { [ "$RC" -eq 0 ] && has '^DONE$' && ! has 'Project-Id-Version'; }

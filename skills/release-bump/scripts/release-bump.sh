@@ -904,14 +904,17 @@ pot_regens() { # $1 = since, $2 = .pot (relative to the root)
 
 # The Project-Id-Version of a .pot in the working tree ("" when it has none). A
 # long value may go on in the next lines (msgcat wraps it before the version).
+# Only the header is read, what follows the msgstr "" of the first entry: a string
+# of the plugin can have such a line too.
 pot_project_id() { # $1 = .pot
 	LC_ALL=C awk '
-		on && !/^"/ { exit }
-		on || /^"Project-Id-Version:/ {
+		header && !/^"/ { exit }
+		header && (on || /^"Project-Id-Version:/) {
 			on = 1; sub(/[ \t\r]+$/, ""); last = /\\n"$/
 			sub(/^"/, ""); sub(/(\\n)?"$/, ""); v = v $0
 			if (last) exit
 		}
+		/^msgstr ""/ { header = 1 }
 		END { sub(/^Project-Id-Version:[ \t]*/, "", v); sub(/[ \t]+$/, "", v); print v }' "$1"
 }
 
