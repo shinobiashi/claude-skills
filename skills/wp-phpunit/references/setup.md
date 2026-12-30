@@ -44,7 +44,7 @@ Add `phpunit.xml` and `coverage/` to `.gitignore`.
   convertNoticesToExceptions="true"
   convertWarningsToExceptions="true"
 >
-  <!-- Test suites: run separately with --testsuite=unit -->
+  <!-- Test suites: run one with `composer test:unit` (no double hyphen in here: XML comments can't hold one) -->
   <testsuites>
     <testsuite name="unit">
       <directory suffix="Test.php">tests/unit</directory>
@@ -72,6 +72,8 @@ Add `phpunit.xml` and `coverage/` to `.gitignore`.
   <php>
     <env name="WP_TESTS_DIR" value="/tmp/wordpress-tests-lib"/>
     <env name="WP_PHPUNIT__TESTS_CONFIG" value="tests/wp-tests-config.php"/>
+    <!-- wp-env only: keeps PHPUnit from reinstalling WordPress over the site (see "wp-env integration") -->
+    <env name="WORDPRESS_TABLE_PREFIX" value="wptests_"/>
   </php>
 </phpunit>
 ```
@@ -239,18 +241,68 @@ mysql -u "$DB_USER" -p"$DB_PASS" -h "$DB_HOST" -e "CREATE DATABASE IF NOT EXISTS
 
 ## wp-env integration
 
-When using `@wordpress/env`, the test database is already running inside Docker.
+`@wordpress/env` already has the WordPress test library in its containers, with `WP_TESTS_DIR` pointing at it.
+There is nothing to install, and `bin/install-wp-tests.sh` is not needed (the database is in another container,
+so its `localhost` default does not work there).
 
 1. Start wp-env: `npx wp-env start`
-2. Install the WP test library inside wp-env:
-   ```bash
-   npx wp-env run tests-cli bash -c "bash /var/www/html/wp-content/plugins/my-plugin/bin/install-wp-tests.sh wordpress_test root password localhost"
+2. Keep PHPUnit out of the site's tables. In `phpunit.xml.dist`:
+   ```xml
+   <php>
+     <env name="WORDPRESS_TABLE_PREFIX" value="wptests_"/>
+   </php>
    ```
-3. Run PHPUnit inside wp-env:
+3. Run PHPUnit from the plugin's directory (without `--env-cwd` the working directory is the WordPress root, and
+   `vendor/bin/phpunit` is not found):
    ```bash
-   npx wp-env run tests-cli vendor/bin/phpunit
+   npx wp-env run tests-cli --env-cwd='wp-content/plugins/my-plugin' vendor/bin/phpunit
    ```
-4. Alternatively, map `WP_TESTS_DIR` to the path inside the container if running PHPUnit locally against a remote DB.
+   For a WooCommerce extension whose WooCommerce comes from `.wp-env.json`, put
+   `env WC_DIR=/var/www/html/wp-content/plugins/woocommerce` before `vendor/bin/phpunit`: the bootstrap above looks in
+   `vendor/` otherwise.
+4. Check once that the site survives: run this before and after step 3. A run that wipes the site leaves `Test Blog`,
+   the test library's title. (If it prints `Test Blog` before step 3 too, an earlier run wiped the site: restore it first.)
+   ```bash
+   npx wp-env run tests-cli wp --skip-plugins option get blogname
+   ```
+
+### Why the prefix matters
+
+wp-env generates `wp-tests-config.php` from the site's own `wp-config.php`, so both use the same database and the
+same prefix (`wp_`). At the start of every run the test library's `includes/install.php` drops the core tables and
+calls `wp_install()`. Without step 2, this is what a run leaves behind on the site of that container (`tests-cli`:
+the tests site; `cli`: the development site):
+
+| | After a run with the default prefix |
+|---|---|
+| Plugins | all inactive, WooCommerce included |
+| Theme | none active (`stylesheet` is `default`, which does not exist), so front-end pages are blank |
+| `permalink_structure` | not set |
+| Posts, comments, terms, users, options, site title | gone; they can't be restored, only created again |
+| Tables of plugins (WooCommerce's HPOS orders, for example) | kept, with their old rows |
+| HPOS | off. WooCommerce, once active again, turns it on at the next wp-admin page load (`admin_init`), but not if an active WooCommerce extension does not declare HPOS compatibility or the site already has orders |
+
+CI does not show it when the E2E job starts from a fresh environment. It shows up locally, when E2E runs after PHPUnit.
+
+Step 2 works because the `wp-config.php` of the Docker image reads the prefix from the `WORDPRESS_TABLE_PREFIX`
+environment variable, and the copy keeps that line. Run with wp-env 12.4.1; 10.39.0 and 11.16.0 build the file the
+same way, but that was only read in their source. If step 4 shows that step 3 wiped the site, use the hook that the
+wp-env README documents: define `WP_TESTS_CONFIG_FILE_PATH` in `tests/bootstrap.php`, before loading the test
+library, with the path of a config file of your own that sets another `$table_prefix`.
+
+- `<env>` does not override a variable that is already set, so
+  `env WORDPRESS_TABLE_PREFIX=other_ vendor/bin/phpunit` still wins.
+- Outside wp-env the line does nothing: the config written by `bin/install-wp-tests.sh` sets `wptests_` itself.
+- Tables that your plugin creates on activation don't exist under the new prefix, because the test library does not
+  run activation hooks. Create them in the bootstrap. (WooCommerce creates its own tables when it loads; the first
+  run logs `Table 'wptests_…' doesn't exist` errors before it does.)
+- Files are still shared: `wp-content/uploads` is the site's.
+- With `WP_MEMORY_LIMIT` in `.wp-env.json`, the test library prints `Constant WP_MEMORY_LIMIT already defined`. The tests
+  still run.
+
+A site that is already wiped stays wiped after you add the prefix. Restore it once with the script in the
+`wp-e2e-playwright` skill (`references/setup.md`, "Restoring the tests site before E2E"). It restores the tests site;
+for a development site that was wiped from `cli`, run it with `cli` as its argument.
 
 ---
 
@@ -263,4 +315,4 @@ When using `@wordpress/env`, the test database is already running inside Docker.
 | `WC_DIR` | `vendor/woocommerce/woocommerce` | Path to WooCommerce plugin |
 | `WC_UNIT_TESTS_DIR` | `$WC_DIR/tests/legacy` | Path to WC test helpers |
 | `WP_PHP_BINARY` | `php` | PHP binary to use when running tests |
-| `WP_TESTS_TABLE_PREFIX` | `wptests_` | Table prefix for test database |
+| `WORDPRESS_TABLE_PREFIX` | `wp_` | wp-env only: table prefix for the tests. The default is the site's own prefix; set `wptests_` |

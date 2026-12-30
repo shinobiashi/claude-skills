@@ -158,7 +158,8 @@ module.exports = defineConfig( {
     "WP_DEBUG": true,
     "WP_DEBUG_LOG": true,
     "SCRIPT_DEBUG": true,
-    "WP_ENVIRONMENT_TYPE": "local"
+    "WP_ENVIRONMENT_TYPE": "local",
+    "WP_MEMORY_LIMIT": "256M"
   },
   "mappings": {}
 }
@@ -172,6 +173,66 @@ Pin a specific WooCommerce version:
   "."
 ]
 ```
+
+---
+
+## Restoring the tests site before E2E
+
+Running PHPUnit in wp-env's `tests-cli` container with the default settings reinstalls WordPress over the tests
+site: no active plugins, no active theme, no permalink structure. Prevent it with a separate table prefix
+(`wp-phpunit` skill, `references/setup.md`, "wp-env integration"). This script restores a site that was wiped, and
+can run before every E2E run (it sets the theme and the permalink structure either way). Save it as
+`bin/wp-env-prepare-e2e.sh`, and set `plugin` and `theme`.
+
+It needs `"WP_MEMORY_LIMIT": "256M"` in `config` of `.wp-env.json` (then `npx wp-env start` again). Without it, WP-CLI 3
+commands that load WooCommerce can stop with `Allowed memory size of 134217728 bytes exhausted`: PHP's CLI default is
+128M, and `--context=cli` skips the wp-admin code that would raise it.
+
+```bash
+#!/usr/bin/env bash
+# Puts a wp-env site into the state the E2E specs need. Safe to run again.
+# Usage: wp-env-prepare-e2e.sh [cli|tests-cli]   (default: tests-cli, the tests site; cli is the development site)
+set -euo pipefail
+
+container="${1:-tests-cli}"
+
+plugin='my-plugin'   # directory name of the plugin under test
+theme='storefront'   # must be installed on the tests site ("themes" in .wp-env.json)
+
+# --context=cli: WP-CLI 3 runs `plugin` and `theme` commands through admin_init, where WooCommerce's
+# redirect to its setup wizard ends the command with exit 0 before it does anything.
+wp_site() { npx wp-env run "$container" wp --context=cli "$@"; }
+
+# WooCommerce first, in a command of its own: a plugin with "Requires Plugins: woocommerce"
+# can't be activated without it. Remove these two lines if the plugin doesn't use WooCommerce.
+wp_site plugin activate woocommerce
+wp_site transient delete _wc_activation_redirect   # or the first wp-admin page opens the setup wizard
+
+wp_site plugin activate "$plugin"
+wp_site theme activate "$theme"
+wp_site rewrite structure '/%postname%/' --hard
+
+# Anything else the specs rely on goes here (options, products). It runs before every E2E run,
+# so each command must also succeed when there is nothing left to do.
+```
+
+Run it from npm, so that nobody has to remember it:
+
+```json
+{
+  "scripts": {
+    "pretest:e2e": "bash bin/wp-env-prepare-e2e.sh",
+    "test:e2e": "playwright test"
+  }
+}
+```
+
+- It does not bring back posts, users, options or the site title. Create what the specs need in the specs, or at the end
+  of the script.
+- After a wipe, HPOS is off. WooCommerce turns it on at the next wp-admin page load (the login in `auth.setup.ts`
+  below), but not if an active WooCommerce extension does not declare HPOS compatibility, or if the site already has
+  orders. If the specs must run on HPOS, check that the option `woocommerce_custom_orders_table_enabled` is `yes`.
+  Don't put `wc hpos enable` in the script: it also fails when HPOS is already on, once orders are pending sync.
 
 ---
 

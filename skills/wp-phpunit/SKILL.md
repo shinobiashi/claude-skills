@@ -87,8 +87,30 @@ bash bin/install-wp-tests.sh wordpress_test root '' localhost latest
 
 **Option C — wp-env (no separate install needed):**
 
-When using `@wordpress/env`, tests run against its internal database automatically.
-Set `WP_TESTS_DIR` to `/var/www/html/wp-content/plugins/{plugin-slug}/vendor/wordpress/` or use the path provided by wp-env.
+`@wordpress/env` ships the WordPress test library in its containers and sets `WP_TESTS_DIR`
+(`/wordpress-phpunit`) there. Don't set it yourself.
+
+**Give PHPUnit its own table prefix first.** wp-env's `wp-tests-config.php` is a copy of the site's
+`wp-config.php`: same database, same `wp_` prefix. The test library drops the core tables and reinstalls
+WordPress on every run, so by default PHPUnit **wipes the site of the container it runs in**: the tests site
+(the one E2E opens) from `tests-cli`, the development site from `cli`. One line in `phpunit.xml.dist` keeps
+them apart:
+
+```xml
+<php>
+  <env name="WORDPRESS_TABLE_PREFIX" value="wptests_"/>
+</php>
+```
+
+Then run it from the plugin's directory (WooCommerce extensions also need `WC_DIR`: `references/setup.md`,
+"wp-env integration"):
+
+```bash
+npx wp-env run tests-cli --env-cwd='wp-content/plugins/my-plugin' vendor/bin/phpunit
+```
+
+See `references/setup.md` ("wp-env integration") for how to check that the site survived, what the two still
+share, and what to do about a site that is already wiped.
 
 ### 3) Create `phpunit.xml.dist`
 
@@ -118,6 +140,10 @@ See `references/setup.md` for the full annotated version. Minimal working config
       <file>plugin-name.php</file>
     </include>
   </coverage>
+  <php>
+    <!-- wp-env only: keeps PHPUnit out of the site's tables (step 2, Option C) -->
+    <env name="WORDPRESS_TABLE_PREFIX" value="wptests_"/>
+  </php>
 </phpunit>
 ```
 
@@ -193,6 +219,7 @@ vendor/bin/phpunit
 
 - **"Cannot redeclare wp_..."** — multiple bootstrap loads; ensure `bootstrap.php` is only required once and that the install script is not re-run mid-test.
 - **"Class WC_... not found"** — WooCommerce is not loaded in bootstrap; check load order in `tests/bootstrap.php` and that WooCommerce is activated before the plugin.
+- **The wp-env site is blank, or E2E fails, after a PHPUnit run** — PHPUnit reinstalled WordPress over the site. Set `WORDPRESS_TABLE_PREFIX` (step 2, Option C), then restore the site once with the script in the `wp-e2e-playwright` skill, `references/setup.md`, "Restoring the tests site before E2E" (for the development site, pass it `cli`).
 - **Tests affecting each other** — use `setUp()/tearDown()` with `$this->factory` for isolated data; avoid `static` state or global option mutations without cleanup.
 - **Slow integration tests** — separate unit tests (no WP loaded, use Brain\Monkey or plain PHPUnit mocks) and integration tests (full WP + WooCommerce).
 - **"Table wp_woocommerce_* does not exist"** — WooCommerce tables not installed; call `WC_Install::create_tables()` in bootstrap or ensure WooCommerce setup runs before tests.
