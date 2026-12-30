@@ -883,6 +883,16 @@ printf '## 次\ntext\n' | state
 keep
 logrun "$ST" 7 'G1'
 expect "a heading right under the table ends it" row_added 9 "| $AT | 7 | G1 |"
+printf '##\ntext\n' | state
+keep
+logrun "$ST" 7 'G1'
+expect "so does a heading with no text" row_added 9 "| $AT | 7 | G1 |"
+state </dev/null
+LC_ALL=C sed 's/^\(## .*\)$/\1 	/' "$ST" > "$W/trail.md"
+cp "$W/trail.md" "$ST"
+keep
+logrun "$ST" 7 'G1'
+expect "a log heading with spaces after it is found" row_added 9 "| $AT | 7 | G1 |"
 printf ' | 2025-12-12 | 3 | a |\n   | 2025-12-12 | 3 | b |\n' | state
 keep
 logrun "$ST" 7 'G1'
@@ -996,6 +1006,8 @@ printf '\n| 2025-12-12 | 3 | R1 |\n' | state
 refused "a table cut in two by a blank line" 'goes on after a blank line, in line 10 ' "$ST" 2 x
 printf 'note\n' | state
 refused "text right under the table" 'text right under the last row of the table, in line 9 ' "$ST" 2 x
+printf '    | x | y | z |\n' | state
+refused "a row indented by four spaces, right under the table" 'text right under the last row of the table, in line 9 ' "$ST" 2 x
 printf '#123 is open\n' | state
 refused "a line that starts with # but is no heading" 'text right under the last row of the table, in line 9 ' "$ST" 2 x
 for h in '日時(UTC)' '日時'; do
@@ -1010,6 +1022,8 @@ printf '## ログ\n| 日時(JST) | ステップ | 内容 ||\n|---|---|---|---|\n
 refused "a table with a fourth column that has no name" 'the table in line 2 does not have the three columns' "$ST" 2 x
 printf '## ログ\n| 日時(JST) | ステップ | 内容 | 担当\n|---|---|---|\n' > "$ST"
 refused "a table whose header does not end in |" 'the table in line 2 does not have the three columns' "$ST" 2 x
+printf '## ログ\n| 日時(JST) | ステップ | 内容 |\n|---|---|---|---|\n' > "$ST"
+refused "a |---| line of four columns" 'line 3 is not the |---|---|---| line' "$ST" 2 x
 printf '## ログ\n| 日時(JST) | ステップ | 内容 |\n| 2025-12-12 | 1 | a |\n' > "$ST"
 refused "a header without its |---| line" 'line 3 is not the |---|---|---| line' "$ST" 2 x
 
@@ -1098,9 +1112,10 @@ cp "$ST" "$QD/s.md"
 mkdir "$QD/s.md.lock"
 touch "$QD/s.md.lock/old" "$QD/s.md.lock/row" "$QD/s.md.lock/new"
 logrun "$QD/s.md" 2 'x'
-LINE="$(LC_ALL=C grep '^  rm -f ' <<<"$OUT")"
+LINE="$(printf '  rm -f %q %q %q && rmdir %q' "$QD/s.md.lock/old" "$QD/s.md.lock/row" "$QD/s.md.lock/new" "$QD/s.md.lock")"
+expect "it prints the line that removes the lock" has_line "$LINE"
 bash -c "$LINE"
-expect "the line it prints removes a lock with files in it" [ ! -e "$QD/s.md.lock" ]
+expect "... which removes a lock with files in it" [ ! -e "$QD/s.md.lock" ]
 expect "... and not the state file" cmp -s "$ST" "$QD/s.md"
 
 # The first log is held right before its last step (or at its first copy); the
@@ -1216,6 +1231,31 @@ for t in "HUP 129" "INT 130" "TERM 143"; do
 	expect "... which is in the file ($sig, mv)" row_added 9 "| $AT | 2 | stopped |"
 	expect "... and leaves no lock behind ($sig, mv)" no_lock
 done
+
+# A signal that comes when the clean-up has begun, but does not ignore signals
+# yet. No tool runs there to be held, so a DEBUG trap, set through BASH_ENV,
+# sends it at the first command of log_unlock that sees the lock.
+cat > "$W/early.sh" <<'SH'
+set -T
+trap 'if [ "${FUNCNAME[0]:-}" = log_unlock ] && [ -n "${LOG_LOCK:-}" ] && [ ! -e "$EARLY" ]; then : > "$EARLY"; kill -TERM $$; fi' DEBUG
+SH
+printf 'note\n' | state
+keep
+rm -f "$W/early"
+PATH="$W/fakes:$PATH" EARLY="$W/early" BASH_ENV="$W/early.sh" run log "$ST" 2 'early'
+expect "TERM as the clean-up begins: it was sent" [ -e "$W/early" ]
+expect "... exit is not 0 (early)" rc_not 0
+expect "... leaves the file as it was (early)" untouched
+expect "... and no lock behind (early)" no_lock
+
+state </dev/null
+keep
+broken rm fail
+PATH="$W/broken:$W/fakes:$PATH" run log "$ST" 2 'no rm'
+expect "a clean-up that fails after the row is in: exit 0" rc_is 0
+expect "... with the row in the file (no rm)" row_added 9 "| $AT | 2 | no rm |"
+/bin/rm -f "$ST.lock/old" "$ST.lock/row"
+rmdir "$ST.lock"
 
 # unread WHAT TEXT: a log whose stdout (or both outputs) nobody reads.
 unread() {

@@ -114,8 +114,8 @@
 #       line without a newline gets one when the row goes after it). While it
 #       writes, it holds the directory STATE_FILE.lock; a second `log` waits
 #       for it up to 10 seconds. A STATE_FILE that is a symbolic link is
-#       refused. Exit 0 means that the row was written (even if it could not
-#       be printed); any other exit, that nothing was.
+#       refused. Without --dry-run, exit 0 means that the row was written
+#       (even if it could not be printed); any other exit, that nothing was.
 #
 #   --dry-run (anywhere) prints what would be done instead of doing it.
 #
@@ -687,7 +687,7 @@ log_unlock() {
 	[ -n "$LOG_LOCK" ] || return 0
 	# A second signal must not end the clean-up halfway.
 	trap '' HUP INT TERM
-	rm -f "$LOG_LOCK/old" "$LOG_LOCK/row" "$LOG_LOCK/new"
+	rm -f "$LOG_LOCK/old" "$LOG_LOCK/row" "$LOG_LOCK/new" || true
 	rmdir "$LOG_LOCK" 2>/dev/null || true
 	LOG_LOCK=""
 }
@@ -701,6 +701,10 @@ log_stop() {
 	if [ "$LOG_MKDIR" -eq 1 ]; then
 		LOG_SIGNAL="$1"
 	else
+		# Here and not only in the trap for EXIT: the signal may have come
+		# when that trap had begun, and it is not run a second time.
+		trap '' HUP INT TERM
+		log_unlock
 		exit "$1"
 	fi
 }
