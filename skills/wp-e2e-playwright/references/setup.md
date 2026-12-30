@@ -229,9 +229,10 @@ Run it from npm, so that nobody has to remember it:
 
 - It does not bring back posts, users, options or the site title. Create what the specs need in the specs, or at the end
   of the script.
-- After a wipe, HPOS is off until somebody opens a wp-admin page: WooCommerce turns it on for a new install on
-  `admin_init`. The login in `auth.setup.ts` below does that before the specs run. Don't put `wc hpos enable` in the
-  script: it also fails when HPOS is already on, once the site has orders pending sync.
+- After a wipe, HPOS is off. WooCommerce turns it on at the next wp-admin page load (the login in `auth.setup.ts`
+  below), but not if an active WooCommerce extension does not declare HPOS compatibility, or if the site already has
+  orders. If the specs must run on HPOS, check that the option `woocommerce_custom_orders_table_enabled` is `yes`.
+  Don't put `wc hpos enable` in the script: it also fails when HPOS is already on, once orders are pending sync.
 
 ---
 

@@ -280,7 +280,7 @@ the tests site; `cli`: the development site):
 | `permalink_structure` | not set |
 | Posts, comments, terms, users, options, site title | gone; they can't be restored, only created again |
 | Tables of plugins (WooCommerce's HPOS orders, for example) | kept, with their old rows |
-| HPOS | off, also once WooCommerce is active again, until the next wp-admin page load (WooCommerce turns it on for a new install on `admin_init`) |
+| HPOS | off. WooCommerce, once active again, turns it on at the next wp-admin page load (`admin_init`), but not if an active WooCommerce extension does not declare HPOS compatibility or the site already has orders |
 
 CI does not show it when the E2E job starts from a fresh environment. It shows up locally, when E2E runs after PHPUnit.
 
