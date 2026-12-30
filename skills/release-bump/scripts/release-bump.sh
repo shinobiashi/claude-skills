@@ -76,8 +76,12 @@
 #       heading, every code PR since <since> is referenced in it, the branch
 #       is not behind the canonical default branch, and whether translation
 #       calls were changed since <since> without the .pot being regenerated
-#       after them (both read at HEAD, so a regen on the release branch counts).
-#       Exit 1 when something needs attention.
+#       after them (both read at HEAD, so a regen on the release branch counts;
+#       a commit that changes only the header of the .pot is not a regen).
+#       Warns, without changing the exit code, when the Upgrade Notice has a
+#       heading for the version <since> was released at and none for this one,
+#       and when the Project-Id-Version of a tracked .pot does not end in this
+#       version. Exit 1 when something needs attention.
 #
 #   tag <version> [--remote <name>] [--dry-run]
 #       Create the lightweight tag <tag-prefix><version> at HEAD and push it
@@ -483,6 +487,26 @@ changelog_heading() { # $1 = version; its first changelog heading, empty when th
 	changelog_section | grep -E "^= $(regex_escape "$1")( |$)" | head -1 || true
 }
 
+# The headings of the readme's Upgrade Notice section, one per line without
+# their markers. Read as the WordPress.org readme parser does: a section starts
+# at a line that begins with '==' or '##' (not '###'), and in it a line that
+# begins with '=' or '#' is a heading. The parser keys the notices by the whole
+# heading, so '= 1.2.3 =' is the notice of 1.2.3 and '= 1.2.3 - <date> =' is not.
+# (Not read as there: a heading with another right below it, which the parser
+# drops, one inside a `...` block, and bold lines as headings.)
+upgrade_notice_headings() {
+	LC_ALL=C awk '
+		{
+			t = $0; gsub(/^[ \t\r]+|[ \t\r]+$/, "", t)
+			title = t; gsub(/^[#= \t]+|[#= \t]+$/, "", title)
+			if (t ~ /^==/ || (t ~ /^##/ && t !~ /^###/)) {
+				name = tolower(title); gsub(/ /, "_", name)
+				insec = (name == "upgrade_notice"); next
+			}
+			if (insec && t ~ /^[=#]/) print title
+		}' "$README"
+}
+
 # Words per readme section, as the WordPress.org readme parser counts them
 # (plugin-directory/readme/class-parser.php): a section starts at a line that
 # begins with '==' or '##' (not '###'); its name is the title in lower case with
@@ -819,11 +843,93 @@ cmd_add_entries() {
 
 # --- check -----------------------------------------------------------------
 
+# A .pot at a commit without its header (an entry whose msgid "" has the msgstr
+# right below it; a long string has its text there): from the first comment below
+# that entry, or the next entry. In a file without a header, from the first
+# msgctxt or msgid. A byte order mark is skipped. Trailing blanks and
+# carriage returns are left out: an editor that changes the line endings
+# regenerates nothing. Prints nothing when the commit does not have the file.
+pot_body_at() { # $1 = commit, $2 = .pot (relative to the root)
+	local blob
+	blob="$(git rev-parse -q --verify "$1:$2" 2>/dev/null)" || return 0
+	git cat-file blob "$blob" | LC_ALL=C awk '
+		NR == 1 { sub(/^\357\273\277/, "") }
+		{ sub(/[ \t\r]+$/, "") }
+		id { id = 0; if (/^msgstr /) header = 1; else { body = 1; print "msgid \"\"" } }
+		/^(msgctxt|msgid "[^"])/ || (header && /^#/) { body = 1 }
+		body { print; next }
+		/^msgid ""$/ { id = 1 }'
+}
+
+# The last regens of the .pot after $1: commits that changed it outside its
+# header, one per line. A bump that only sets Project-Id-Version (by hand, as
+# payjp-for-wc does in every bump) says nothing about the strings: counted as a
+# regen, it hid every string added without one (issue #86). The bodies are
+# compared, not the changed lines searched for msgid or '#:': a longer string
+# can change in a continuation line alone. From HEAD, go to the last commit
+# that touched the file:
+#   - a parent has the same body: only the header changed (or a merge kept that
+#     parent's entries). Go on from that parent; a regen whose entries a merge
+#     dropped is not found, whatever its date.
+#   - a merge with a body of its own: two regens put together. Go on from every
+#     parent. The merge is no regen: a string that neither side regenerated for is
+#     in its history but not in the file. (So one regenerated while merging is not
+#     seen: a warning too many rather than a missed string.) An entry that was lost
+#     in resolving a conflict is not noticed: its regen is still in the history.
+#   - else it is a regen.
+# Prints nothing when there is none.
+pot_regens() { # $1 = since, $2 = .pot (relative to the root)
+	local since="$1" pot="$2" seen=" " tip c p parents body other same
+	set -- HEAD
+	while [ $# -gt 0 ]; do
+		tip="$1"; shift
+		c="$(git log -1 --format=%H "$since..$tip" -- "$pot")" || return 2
+		[ -n "$c" ] || continue
+		case "$seen" in *" $c "*) continue ;; esac
+		seen="$seen$c "
+		body="$(pot_body_at "$c" "$pot")" || return 2
+		parents="$(git show -s --format=%P "$c")" || return 2
+		same=""
+		for p in $parents; do
+			other="$(pot_body_at "$p" "$pot")" || return 2
+			if [ "$other" = "$body" ]; then same="$p"; break; fi
+		done
+		if [ -n "$same" ]; then
+			set -- "$same" "$@"
+		else
+			case "$parents" in
+				*' '*) for p in $parents; do set -- "$@" "$p"; done ;;
+				*) echo "$c" ;;
+			esac
+		fi
+	done
+}
+
+# The Project-Id-Version of a .pot in the working tree ("" when it has none). A
+# long value may go on in the next lines (msgcat wraps it before the version).
+# Only the header is read (the same entry as in pot_body_at): a string of the
+# plugin can have such a line too.
+pot_project_id() { # $1 = .pot
+	LC_ALL=C awk '
+		NR == 1 { sub(/^\357\273\277/, "") }
+		header && !/^"/ { exit }
+		header && (on || /^"Project-Id-Version:/) {
+			on = 1; sub(/[ \t\r]+$/, ""); last = /\\n"$/
+			sub(/^"/, ""); sub(/(\\n)?"$/, ""); v = v $0
+			if (last) exit
+		}
+		id && /^msgstr / { header = 1 }
+		{ id = /^msgid ""/ }
+		END { sub(/^Project-Id-Version:[ \t]*/, "", v); sub(/[ \t]+$/, "", v); print v }' "$1"
+}
+
 cmd_check() {
 	local since="" skip="" status=0 remote branch version carriers n behind cur
 	local heading missing unref strings pot_changed pot_last number kind sha issues ref title
 	local calls pot_commit late c sizes long sec words limit
 	local lock spots top good stale said line steps val
+	local prev notices pot pot_header project front regen covered pot_body pot_old
+	local pot_paths=()
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--since) since="$2"; shift 2 ;;
@@ -902,6 +1008,21 @@ cmd_check() {
 		fi
 	fi
 
+	# 2a. the Upgrade Notice. Only a readme that had one for the previous release is
+	#     asked for one: Japanized for WooCommerce writes a notice for some releases,
+	#     and "any older heading" would ask for it in every release after the first.
+	#     The previous version is read from the plugin file at <since>, which may be
+	#     any ref, not from its name.
+	if [ -f "$README" ]; then
+		notices="$(upgrade_notice_headings)"
+		prev="$(current_version <(git show "$since:$PLUGIN" 2>/dev/null) || true)"
+		if LC_ALL=C grep -qxF -- "$version" <<<"$notices"; then
+			echo "OK       $README Upgrade Notice has '= $version ='"
+		elif [ -n "$prev" ] && LC_ALL=C grep -qxF -- "$prev" <<<"$notices"; then
+			echo "WARN     $README Upgrade Notice has '= $prev =' (the previous release) and no '= $version =' — add one unless this release needs none"
+		fi
+	fi
+
 	# 2b. section lengths against the WordPress.org limits. The plugin page is built
 	#     from the Stable tag's readme, so a cut section stays cut until the next tag:
 	#     warn from 90% (changelog 4500 words; a release adds about 500-700 there).
@@ -969,18 +1090,39 @@ EOF
 	#    A call may end its line at `__(`: prettier puts a long string on the next line
 	#    (Japanized-for-WooCommerce #330 added two such JS strings and was not counted).
 	#    Another plugin below the plugin directory has its own POT and is left out.
+	#    Nor are the .pot files of dependencies and builds this plugin's.
+	pot_paths=("${PDIR}*.pot" ":!${PDIR}vendor" ":!${PDIR}node_modules" ":!${PDIR}dist" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"})
 	calls="(__|_e|_x|_ex|_n|_nx|_n_noop|_nx_noop|esc_html__|esc_html_e|esc_html_x|esc_attr__|esc_attr_e|esc_attr_x)\\([[:space:]]*(['\"]|\$)"
 	strings="$(git diff "$since..HEAD" -- "${PDIR}*.php" "${PDIR}*.js" "${PDIR}*.jsx" "${PDIR}*.ts" "${PDIR}*.tsx" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"} 2>/dev/null \
 		| grep -cE "^\+.*[^A-Za-z0-9_]$calls" || true)"
 	if [ "${strings:-0}" -gt 0 ]; then
-		pot_changed="$(git diff --name-only "$since..HEAD" -- "${PDIR}*.pot" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"} 2>/dev/null | head -1 || true)"
-		if [ -n "$pot_changed" ]; then
-			pot_commit="$(git log -1 --format=%H HEAD -- "$pot_changed")"
-			pot_last="$(git log -1 --format='%h %cs' "$pot_commit")"
-			# commits that changed translation calls and are not in the history of the regen
+		# The first .pot that was regenerated. One whose body is that of <since> was not
+		# (or its regen was undone); a .pot changed only in its header is named in the warning.
+		pot_commit=""; pot_changed=""; pot_header=""
+		while IFS= read -r pot; do
+			[ -n "$pot" ] || continue
+			pot_body="$(pot_body_at HEAD "$pot")" || die "check: cannot read the history of $pot"
+			pot_old="$(pot_body_at "$since" "$pot")" || die "check: cannot read the history of $pot"
+			if [ "$pot_body" != "$pot_old" ]; then
+				pot_commit="$(pot_regens "$since" "$pot")" || die "check: cannot read the history of $pot"
+				if [ -n "$pot_commit" ]; then pot_changed="$pot"; break; fi
+			fi
+			pot_header="$pot_header${pot_header:+, }$pot"
+		done <<<"$(git -c core.quotePath=false diff --name-only --diff-filter=d "$since..HEAD" -- "${pot_paths[@]}" 2>/dev/null)"
+		if [ -n "$pot_commit" ]; then
+			# (more than one regen: a merge put them together)
+			pot_last=""
+			for regen in $pot_commit; do
+				pot_last="$pot_last${pot_last:+, }$(git log -1 --format='%h %cs' "$regen")"
+			done
+			# commits that changed translation calls and are not in the history of a regen
 			late=""
 			for c in $(git log --format=%H -G"(^|[^A-Za-z0-9_])$calls" "$since..HEAD" -- "${PDIR}*.php" "${PDIR}*.js" "${PDIR}*.jsx" "${PDIR}*.ts" "${PDIR}*.tsx" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"} 2>/dev/null); do
-				git merge-base --is-ancestor "$c" "$pot_commit" || late="$late ${c:0:7}"
+				covered=""
+				for regen in $pot_commit; do
+					if git merge-base --is-ancestor "$c" "$regen"; then covered=1; break; fi
+				done
+				[ -n "$covered" ] || late="$late ${c:0:7}"
 			done
 			if [ -z "$late" ]; then
 				echo "OK       $strings added line(s) with translation calls since $since; $pot_changed was regenerated after all of them ($pot_last)"
@@ -988,11 +1130,29 @@ EOF
 				echo "WARN     translation calls changed after $pot_changed was last regenerated ($pot_last):$late — regenerate the POT"
 			fi
 		else
-			echo "WARN     $strings added line(s) with translation calls since $since and no .pot change — a POT regen is probably needed"
+			echo "WARN     $strings added line(s) with translation calls since $since and no .pot change${pot_header:+ outside the header of $pot_header} — a POT regen is probably needed"
 		fi
 	else
 		echo "OK       no translation calls added since $since"
 	fi
+
+	# 6. the version in the .pot header (make-pot writes "<Plugin Name> <version>"). A bump
+	#    leaves it alone, so it stays behind until somebody sets it or regenerates the POT.
+	#    Only a .pot git tracks, of the same ones as above.
+	while IFS= read -r pot; do
+		[ -n "$pot" ] && [ -f "$pot" ] || continue
+		project="$(pot_project_id "$pot")"
+		front="${project%"$version"}"
+		# the version must stand on its own (11.2.3 does not end in 1.2.3)
+		case "$front" in "$project"|*[0-9.]) front="" ;; *) front=ok ;; esac
+		if [ -n "$front" ]; then
+			echo "OK       $pot: Project-Id-Version ends in $version"
+		elif [ -z "$project" ]; then
+			echo "WARN     $pot has no Project-Id-Version (expected one that ends in $version)"
+		else
+			echo "WARN     $pot: Project-Id-Version '$project' does not end in $version — set that line, or regenerate the POT"
+		fi
+	done <<<"$(git -c core.quotePath=false ls-files -- "${pot_paths[@]}")"
 
 	[ $status = 0 ] && echo "DONE" || echo "ATTENTION NEEDED"
 	return $status

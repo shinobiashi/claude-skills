@@ -908,6 +908,419 @@ has '^WARN +readme\.txt screenshots: 2604 words, past the WordPress\.org limit o
 git checkout -q -- readme.txt
 unset FAKE_PRS
 
+# ---- the .pot regen behind a header-only commit (issue #86) --------------
+# Setting Project-Id-Version in the bump commit was read as a regen, so a
+# string added without one passed. Only a commit that changes the .pot outside
+# its header is a regen, and the line names that commit.
+echo "== pot regen"
+git init -q --bare "$W/pot.git"
+git clone -q "$W/pot.git" "$W/pot" 2>/dev/null
+cd "$W/pot" || exit 1
+git config user.email t@example.com
+git config user.name tester
+git checkout -q -b main
+export FAKE_PRS=""
+POT=languages/potted.pot
+mkdir -p languages
+pot_text() { # $1 = version, $2 = line of the first reference, $3 = more entries (printf format)
+	printf '# Copyright (C) 2026 Tester\nmsgid ""\nmsgstr ""\n"Project-Id-Version: Potted %s\\n"\n"POT-Creation-Date: 2026-01-01T00:00:00+00:00\\n"\n\n#: potted.php:%s\nmsgid "Potted"\nmsgstr ""\n' "$1" "$2"
+	# shellcheck disable=SC2059
+	printf "${3:-}"
+}
+commit() { git add -A && git commit -q -m "$1"; }
+pot_repo() { git checkout -q -f main && git reset -q --hard 1.0.0 && git checkout -q -B work; }
+# check passed (nothing here fails it), ran to its end and printed the line, whole
+says() { [ "$RC" -eq 0 ] && LC_ALL=C grep -qx 'DONE' <<<"$OUT" && LC_ALL=C grep -qxF -- "$1" <<<"$OUT"; }
+regen_ok() { # $1 = commit, $2 = .pot, $3 = added lines
+	says "OK       ${3:-1} added line(s) with translation calls since 1.0.0; ${2:-$POT} was regenerated after all of them ($(git log -1 --format='%h %cs' "$1"))"
+}
+regen_missing() { # $1 = what follows "no .pot change"
+	says "WARN     1 added line(s) with translation calls since 1.0.0 and no .pot change${1:-} — a POT regen is probably needed"
+}
+printf "<?php\n/**\n * Plugin Name: Potted\n * Version: 1.0.0\n * Text Domain: potted\n */\ndefine( 'POTTED_VERSION', '1.0.0' );\n" > potted.php
+printf '=== Potted ===\nStable tag: 1.0.0\n\n== Changelog ==\n\n= 1.0.0 =\n* First (#1)\n' > readme.txt
+pot_text 1.0.0 3 > "$POT"
+commit init && git push -q -u origin main 2>/dev/null
+git tag 1.0.0
+NEW='\n#: a.php:2\nmsgid "New"\nmsgstr ""\n'
+
+pot_repo
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; commit "feat: new string"
+run check
+expect "pot regen: a string and no .pot commit is flagged" regen_missing
+pot_text 1.1.0 3 > "$POT"; commit "chore: bump"
+run check
+expect "pot regen: a commit that changes only the header is not a regen" regen_missing " outside the header of $POT"
+git rm -q "$POT"; commit "chore: drop the POT"
+run check
+expect "pot regen: a deleted .pot is not a regen" regen_missing
+
+pot_repo
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; commit "feat: new string"
+pot_text 1.0.0 3 "$NEW" > "$POT"; commit "chore: regenerate the POT"; R="$(git rev-parse HEAD)"
+pot_text 1.1.0 3 "$NEW" > "$POT"; commit "chore: bump"
+run check
+expect "pot regen: a header-only commit after the regen: OK names the regen" regen_ok "$R"
+# a .pot that git cannot read (here its object is gone) is not one without strings
+unreadable() { [ "$RC" -eq 2 ] && has "^release-bump: check: cannot read the history of $POT\$" && ! has 'no \.pot change'; }
+for at in "HEAD:$POT" "1.0.0:$POT"; do
+	BLOB="$(git rev-parse "$at")"; BLOB=".git/objects/${BLOB:0:2}/${BLOB:2}"
+	mv "$BLOB" "$W/blob"
+	run check
+	mv "$W/blob" "$BLOB"
+	expect "pot regen: the .pot of ${at%%:*} cannot be read: check stops" unreadable
+done
+printf "<?php\necho __( 'Late', 'potted' );\n" > b.php; commit "feat: late string"; LATE="$(git rev-parse --short=7 HEAD)"
+pot_text 1.1.1 3 "$NEW" > "$POT"; commit "chore: header again"
+run check
+expect "pot regen: a string between the regen and a header-only commit is named" \
+	says "WARN     translation calls changed after $POT was last regenerated ($(git log -1 --format='%h %cs' "$R")): $LATE — regenerate the POT"
+
+# two regens: the older one is only read as a parent, the .pot of <since> only to compare
+pot_repo
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; pot_text 1.0.0 3 "$NEW" > "$POT"; commit "feat: new string"
+pot_text 1.0.0 9 "$NEW" > "$POT"; commit "chore: regenerate the POT"
+for at in "HEAD~1:$POT" "1.0.0:$POT"; do
+	BLOB="$(git rev-parse "$at")"; BLOB=".git/objects/${BLOB:0:2}/${BLOB:2}"
+	mv "$BLOB" "$W/blob"
+	run check
+	mv "$W/blob" "$BLOB"
+	expect "pot regen: two regens, the .pot of ${at%%:*} cannot be read: check stops" unreadable
+done
+
+pot_repo
+printf "<?php\necho __( 'Potted', 'potted' );\n" > a.php; commit "refactor: move a call"
+pot_text 1.0.0 9 > "$POT"; commit "chore: regenerate the POT"; R="$(git rev-parse HEAD)"
+run check
+expect "pot regen: a regen that only moves a reference counts" regen_ok "$R"
+
+# A .pot without references whose first entry is a long string (msgid "" and
+# continuation lines), with CRLF line endings: only the blank line after msgid "" ends the header (not the one before it).
+long_pot() { printf '# Copyright (C) 2026 Tester\r\n\r\nmsgid ""\r\nmsgstr ""\r\n"Project-Id-Version: Potted %s\\n"\r\n\r\nmsgid ""\r\n"A long %s "\r\n"string"\r\nmsgstr ""\r\n' "$1" "$2"; }
+pot_repo
+long_pot 1.0.0 old > "$POT"; commit "chore: POT without references"
+git tag -f long >/dev/null
+printf "<?php\necho __( 'A long new string', 'potted' );\n" > a.php; commit "fix: reword"
+long_pot 1.1.0 old > "$POT"; commit "chore: bump"
+run check --since long
+expect "pot regen: CRLF, no references: a header-only commit is not a regen" \
+	says "WARN     1 added line(s) with translation calls since long and no .pot change outside the header of $POT — a POT regen is probably needed"
+long_pot 1.1.0 new > "$POT"; commit "chore: regenerate the POT"; R="$(git rev-parse HEAD)"
+run check --since long
+expect "pot regen: CRLF, no references: a regen that changes only a continuation line counts" \
+	says "OK       1 added line(s) with translation calls since long; $POT was regenerated after all of them ($(git log -1 --format='%h %cs' "$R"))"
+
+# Two .pot files: the header of the first one is set, the second is regenerated.
+pot_repo
+pot_text 1.0.0 3 > languages/z.pot; commit "chore: a second POT"
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; commit "feat: new string"
+pot_text 1.0.0 3 "$NEW" > languages/z.pot; commit "chore: regenerate the second"; R="$(git rev-parse HEAD)"
+pot_text 1.1.0 3 > "$POT"; commit "chore: header of the first"
+run check
+expect "pot regen: of two .pot files, the regenerated one is found behind the header-only one" regen_ok "$R" languages/z.pot
+pot_text 1.1.0 3 "$NEW" > "$POT"; commit "chore: regenerate the first"; R="$(git rev-parse HEAD)"
+run check
+expect "pot regen: of two regenerated .pot files, the first is named" regen_ok "$R"
+
+# Merges. sync: the release branch set the header and has a string of its own,
+# main regenerated; the merge takes main's entries under the release header.
+pot_repo
+printf "<?php\necho __( 'Own', 'potted' );\n" > own.php; commit "feat: own string"; OWN="$(git rev-parse --short=7 HEAD)"
+pot_text 1.1.0 3 > "$POT"; commit "chore: bump"
+git checkout -q -b side 1.0.0
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; commit "feat: new string"
+pot_text 1.0.0 3 "$NEW" | sed 's/2026-01-01T/2026-01-02T/' > "$POT"; commit "chore: regenerate the POT"; R="$(git rev-parse HEAD)"
+git checkout -q work
+git merge -q --no-commit side >/dev/null 2>&1
+pot_text 1.1.0 3 "$NEW" | sed 's/2026-01-01T/2026-01-02T/' > "$POT"; commit "merge main"
+expect "pot regen: (fixture) the sync commit is a merge" git rev-parse -q --verify HEAD^2
+run check
+expect "pot regen: a merge that only settles the header is not a regen, the branch's own string is named" \
+	says "WARN     translation calls changed after $POT was last regenerated ($(git log -1 --format='%h %cs' "$R")): $OWN — regenerate the POT"
+# the other way round: the merge keeps this branch's entries and drops those of
+# side, whose regen has the later date
+pot_repo
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; pot_text 1.0.0 3 "$NEW" > "$POT"; commit "feat: new string"; R="$(git rev-parse HEAD)"
+git checkout -q -B side 1.0.0
+printf "<?php\necho __( 'Side', 'potted' );\n" > side.php; pot_text 1.0.0 9 > "$POT"
+GIT_COMMITTER_DATE="2037-01-01T00:00:00Z" commit "feat: side string"; SIDE="$(git rev-parse --short=7 HEAD)"
+git checkout -q work
+git merge -q --no-commit side >/dev/null 2>&1
+pot_text 1.1.0 3 "$NEW" > "$POT"; commit "merge side, keep our POT"
+run check
+expect "pot regen: a merge that keeps one side's entries leads to the regen of that side, the other side's string is named" \
+	says "WARN     translation calls changed after $POT was last regenerated ($(git log -1 --format='%h %cs' "$R")): $SIDE — regenerate the POT"
+# Three pull requests from the tag, merged without a conflict: own and new each
+# add their string and its .pot entry, forgot adds a string and no entry. The last
+# merge puts two regens together; it is no regen, or it would cover forgot too.
+OWN_ENTRY='\n#: own.php:2\nmsgid "Own"\nmsgstr ""\n'
+pot_repo
+printf "<?php\necho __( 'Own', 'potted' );\n" > own.php; pot_text 1.0.0 3 "$OWN_ENTRY" > "$POT"; commit "feat: own string"; R="$(git rev-parse HEAD)"
+git checkout -q -B side 1.0.0
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; pot_text 1.0.0 3 "$NEW" > "$POT"; commit "feat: new string"; R2="$(git rev-parse HEAD)"
+git checkout -q work
+git merge -q --no-commit side >/dev/null 2>&1
+pot_text 1.0.0 3 "$NEW$OWN_ENTRY" > "$POT"; commit "merge side"
+TWO="($(git log -1 --format='%h %cs' "$R"), $(git log -1 --format='%h %cs' "$R2"))"
+run check
+expect "pot regen: a merge of two regens: OK names both" \
+	says "OK       2 added line(s) with translation calls since 1.0.0; $POT was regenerated after all of them $TWO"
+git checkout -q -B forgot 1.0.0
+printf "<?php\necho __( 'Forgot', 'potted' );\n" > forgot.php; commit "feat: forgot the POT"; FORGOT="$(git rev-parse --short=7 HEAD)"
+git checkout -q work && git reset -q --hard "$R"
+git merge -q --no-ff -m "merge forgot" forgot
+git merge -q --no-commit side >/dev/null 2>&1
+pot_text 1.0.0 3 "$NEW$OWN_ENTRY" > "$POT"; commit "merge side"
+pot_text 1.1.0 3 "$NEW$OWN_ENTRY" > "$POT"; commit "chore: bump"
+run check
+expect "pot regen: a string merged without a regen between two regens is named" \
+	says "WARN     translation calls changed after $POT was last regenerated $TWO: $FORGOT — regenerate the POT"
+
+# a newer string that is in the POT, and an older one of the merged branch that is not
+pot_repo
+printf "<?php\necho __( 'Own', 'potted' );\n" > own.php; pot_text 1.0.0 3 "$OWN_ENTRY" > "$POT"
+GIT_COMMITTER_DATE="2037-01-01T00:00:00Z" commit "feat: own string"; R="$(git rev-parse HEAD)"
+git merge -q --no-ff -m "merge forgot" forgot
+run check
+expect "pot regen: a string in the POT does not cover an older one that is not" \
+	says "WARN     translation calls changed after $POT was last regenerated ($(git log -1 --format='%h %cs' "$R")): $FORGOT — regenerate the POT"
+# the header set on one side before the two regens are merged
+pot_repo
+printf "<?php\necho __( 'Own', 'potted' );\n" > own.php; pot_text 1.0.0 3 "$OWN_ENTRY" > "$POT"; commit "feat: own string"; R="$(git rev-parse HEAD)"
+pot_text 1.1.0 3 "$OWN_ENTRY" > "$POT"; commit "chore: bump"
+git merge -q --no-commit side >/dev/null 2>&1
+pot_text 1.1.0 3 "$NEW$OWN_ENTRY" > "$POT"; commit "merge side"
+run check
+expect "pot regen: a header-only commit on one side of a merge of two regens: both are named" \
+	says "OK       2 added line(s) with translation calls since 1.0.0; $POT was regenerated after all of them ($(git log -1 --format='%h %cs' "$R"), $(git log -1 --format='%h %cs' "$R2"))"
+# Regenerated while merging: the merge is not taken for a regen, so the string is
+# asked for again (a warning too many). The commits before <since> are not named.
+regen_in_merge() { # side adds a string and no entry, work goes on; the merge has the entry
+	git checkout -q -B side
+	printf "<?php\necho __( 'New', 'potted' );\n" > a.php; commit "feat: new string"; SIDE="$(git rev-parse --short=7 HEAD)"
+	git checkout -q work
+	echo "* text" > notes.txt; commit "docs: notes"
+	git merge -q --no-commit side >/dev/null 2>&1
+	pot_text 1.0.0 3 "$1$NEW" > "$POT"; commit "merge side, regenerate the POT"
+}
+pot_repo
+regen_in_merge ""
+run check
+expect "pot regen: a regen made while merging is not seen, nor a commit before <since> named" regen_missing " outside the header of $POT"
+pot_text 1.0.0 3 "$NEW" > languages/z.pot; commit "chore: a second POT"; R="$(git rev-parse HEAD)"
+run check
+expect "pot regen: after a .pot changed only while merging, the next one is looked at" regen_ok "$R" languages/z.pot
+pot_repo
+printf "<?php\necho __( 'Own', 'potted' );\n" > own.php; pot_text 1.0.0 3 "$OWN_ENTRY" > "$POT"; commit "feat: own string"; R="$(git rev-parse HEAD)"
+regen_in_merge "$OWN_ENTRY"
+run check
+expect "pot regen: a regen that both sides of a merge come from is named once" \
+	says "WARN     translation calls changed after $POT was last regenerated ($(git log -1 --format='%h %cs' "$R")): $SIDE — regenerate the POT"
+
+# a regen that was undone, and an editor that rewrote the line endings
+pot_repo
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; pot_text 1.0.0 3 "$NEW" > "$POT"; commit "feat: new string"
+pot_text 1.0.0 3 > "$POT"; commit "revert the POT"
+pot_text 1.1.0 3 > "$POT"; commit "chore: bump"
+run check
+expect "pot regen: a .pot back at the entries of the previous release was not regenerated" regen_missing " outside the header of $POT"
+pot_repo
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; commit "feat: new string"
+pot_text 1.1.0 3 | LC_ALL=C sed "s/\$/ $(printf '\r')/" > "$POT"; commit "chore: bump, line endings changed"
+run check
+expect "pot regen: other line endings and trailing blanks are not a regen" regen_missing " outside the header of $POT"
+
+# Headers of other shapes: a comment that looks like an entry's above msgid "",
+# and no blank line below the header, with and without a comment in between.
+shape() { # $1 = name, $2 = the .pot (printf format; %s is the version)
+	pot_repo
+	# shellcheck disable=SC2059
+	printf "$2" 1.0.0 > "$POT"; commit "chore: POT, $1"; git tag -f shape >/dev/null
+	printf "<?php\necho __( 'New', 'potted' );\n" > a.php; commit "feat: new string"
+	# shellcheck disable=SC2059
+	printf "$2" 1.1.0 > "$POT"; commit "chore: bump"
+	run check --since shape
+	expect "pot regen: $1: a header-only commit is not a regen" \
+		says "WARN     1 added line(s) with translation calls since shape and no .pot change outside the header of $POT — a POT regen is probably needed"
+	{ LC_ALL=C sed 's/Last entry/Last entry, new/' "$POT"; } > "$W/shape" && cat "$W/shape" > "$POT"; commit "chore: regenerate"; R="$(git rev-parse HEAD)"
+	run check --since shape
+	expect "pot regen: $1: a regen counts" \
+		says "OK       1 added line(s) with translation calls since shape; $POT was regenerated after all of them ($(git log -1 --format='%h %cs' "$R"))"
+}
+shape "a '#.' line above the header" '#. Generated by a tool\nmsgid ""\nmsgstr ""\n"Project-Id-Version: Potted %s\\n"\n\nmsgid "Last entry"\nmsgstr ""\n'
+shape "no blank line, a long string first" 'msgid ""\nmsgstr ""\n"Project-Id-Version: Potted %s\\n"\nmsgid ""\n"Last entry "\n"goes on"\nmsgstr ""\n'
+shape "no blank line, a context first" 'msgid ""\nmsgstr ""\n"Project-Id-Version: Potted %s\\n"\nmsgctxt "Last entry"\nmsgid ""\n"x"\nmsgstr ""\n'
+shape "a byte order mark, a reference changed" '\357\273\277msgid ""\nmsgstr ""\n"Project-Id-Version: Potted %s\\n"\n\n#: Last entry\nmsgid "x"\nmsgstr ""\n'
+# no header: the first entry, a long string, is one of the strings
+pot_repo
+printf '# no header\nmsgid ""\n"Last entry "\n"goes on"\nmsgstr ""\n' > "$POT"; commit "chore: a POT without a header"; git tag -f shape >/dev/null
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; commit "feat: new string"
+printf '# no header\nmsgid ""\n"Last entry "\n"is new"\nmsgstr ""\n' > "$POT"; commit "chore: regenerate"; R="$(git rev-parse HEAD)"
+run check --since shape
+expect "pot regen: no header, a long string first: a regen counts" \
+	says "OK       1 added line(s) with translation calls since shape; $POT was regenerated after all of them ($(git log -1 --format='%h %cs' "$R"))"
+
+# Which .pot files count: the first one regenerated, by any name; not those of
+# dependencies, builds and other plugins.
+pot_repo
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; commit "feat: new string"
+pot_text 1.0.0 3 "$NEW" > "$POT"; commit "chore: regenerate the POT"; R="$(git rev-parse HEAD)"
+pot_text 1.0.0 3 > languages/z.pot; commit "chore: a second POT"; git tag -f two >/dev/null
+printf "<?php\necho __( 'More', 'potted' );\n" > b.php; commit "feat: another string"
+pot_text 1.0.0 3 "$NEW$NEW" > "$POT"; commit "chore: regenerate the POT"; R="$(git rev-parse HEAD)"
+pot_text 1.1.0 3 > languages/z.pot; commit "chore: header of the second"
+run check --since two
+expect "pot regen: a header-only .pot after the regenerated one takes nothing away" \
+	says "OK       1 added line(s) with translation calls since two; $POT was regenerated after all of them ($(git log -1 --format='%h %cs' "$R"))"
+pot_repo
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; commit "feat: new string"
+pot_text 1.1.0 3 > "$POT"; pot_text 1.1.0 3 > languages/z.pot
+mkdir -p vendor/lib node_modules/lib dist/lib hub
+for d in vendor/lib node_modules/lib dist/lib hub; do pot_text 5.0.0 3 > "$d/lib.pot"; done
+printf '<?php\n/**\n * Plugin Name: Hub\n * Version: 5.0.0\n * Text Domain: hub\n */\n' > hub/hub.php
+git add -A && git commit -q -m "chore: other .pot files"
+git tag -f others 1.0.0 >/dev/null
+run check
+regen_or_new() { ! has 'hub/lib\.pot' && ! has 'vendor/lib' && ! has 'node_modules/lib' && ! has 'dist/lib' && has "^OK +1 added line.*; languages/z\.pot was regenerated"; }
+expect "pot regen: the .pot of a dependency, a build and another plugin is not this plugin's" regen_or_new
+pot_repo
+pot_text 1.0.0 3 > languages/日本.pot; pot_text 1.0.0 3 > languages/z.pot; commit "chore: more .pot files"; git tag -f names >/dev/null
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; commit "feat: new string"
+pot_text 1.1.0 3 > "$POT"; pot_text 1.1.0 3 > languages/z.pot; commit "chore: bump"
+run check --since names
+expect "pot regen: every .pot changed only in its header is named" \
+	says "WARN     1 added line(s) with translation calls since names and no .pot change outside the header of $POT, languages/z.pot — a POT regen is probably needed"
+pot_text 1.1.0 3 "$NEW" > languages/日本.pot; commit "chore: regenerate"; R="$(git rev-parse HEAD)"
+run check --since names
+expect "pot regen: a .pot whose name is not ASCII is read" \
+	says "OK       1 added line(s) with translation calls since names; languages/日本.pot was regenerated after all of them ($(git log -1 --format='%h %cs' "$R"))"
+expect "project id: a .pot whose name is not ASCII is read" says "WARN     languages/日本.pot: Project-Id-Version 'Potted 1.1.0' does not end in 1.0.0 — set that line, or regenerate the POT"
+# in a monorepo, the .pot of the plugin next to it
+pot_repo
+mkdir -p plugins/a/vendor plugins/b
+cp potted.php readme.txt plugins/a/; pot_text 1.0.0 3 > plugins/a/a.pot; pot_text 7.0.0 3 > plugins/b/b.pot; pot_text 7.0.0 3 > plugins/a/vendor/v.pot
+commit "chore: monorepo"; git tag -f mono >/dev/null
+printf "<?php\necho __( 'New', 'potted' );\n" > plugins/a/a.php; commit "feat: new string"
+pot_text 7.0.0 3 "$NEW" > plugins/b/b.pot; commit "chore: regenerate the POT of b"
+run check --since mono --plugin plugins/a
+expect "pot regen: a monorepo neighbour's regen is not this plugin's" \
+	says "WARN     1 added line(s) with translation calls since mono and no .pot change — a POT regen is probably needed"
+neighbour() { [ "$RC" -eq 0 ] && has '^OK +plugins/a/a\.pot: Project-Id-Version ends in 1\.0\.0$' && [ "$(LC_ALL=C grep -c 'Project-Id-Version' <<<"$OUT")" -eq 1 ]; }
+expect "project id: a monorepo neighbour's .pot and this plugin's vendor/ are not read" neighbour
+
+# ---- Project-Id-Version and the Upgrade Notice (issue #88) ---------------
+# Both are read in the working tree, as the versions and the readme are, and
+# only warn. The version of the previous release is read at --since.
+echo "== project id"
+pot_repo
+sed -e 's/1\.0\.0/1.1.0/' potted.php > "$W/p" && cat "$W/p" > potted.php
+printf '=== Potted ===\nStable tag: 1.1.0\n\n== Changelog ==\n\n= 1.1.0 =\n* Second (#2)\n\n= 1.0.0 =\n* First (#1)\n' > readme.txt
+commit "chore: bump"; BUMPED="$(git rev-parse HEAD)"
+run check
+expect "project id: a .pot left at the old version is warned, without failing the check" \
+	says "WARN     $POT: Project-Id-Version 'Potted 1.0.0' does not end in 1.1.0 — set that line, or regenerate the POT"
+id_scene() { # $1 = the Project-Id-Version line (printf format)
+	# shellcheck disable=SC2059
+	{ printf 'msgid ""\nmsgstr ""\n'; printf "$1"; printf '"X-Domain: potted\\n"\n\nmsgid "Project-Id-Version: 9.9.9"\nmsgstr ""\n'; } > "$POT"
+	run check
+}
+ID_OK="OK       $POT: Project-Id-Version ends in 1.1.0"
+ID_NONE="WARN     $POT has no Project-Id-Version (expected one that ends in 1.1.0)"
+id_stale() { says "WARN     $POT: Project-Id-Version '$1' does not end in 1.1.0 — set that line, or regenerate the POT"; }
+id_scene '"Project-Id-Version: Potted 1.1.0\\n"\n'
+expect "project id: a .pot at the version is OK" says "$ID_OK"
+id_scene '"Project-Id-Version: 1.1.0\\n"\n'
+expect "project id: the version alone is OK" says "$ID_OK"
+id_scene '"Project-Id-Version: Potted 1.1.0 \\n"\r\n'
+expect "project id: a CRLF line with a space before its end is OK" says "$ID_OK"
+id_scene '"Project-Id-Version: Potted 11.1.0\\n"\n'
+expect "project id: 11.1.0 does not end in 1.1.0" id_stale 'Potted 11.1.0'
+id_scene '"Project-Id-Version: Potted 3.1.1.0\\n"\n'
+expect "project id: 3.1.1.0 does not end in 1.1.0" id_stale 'Potted 3.1.1.0'
+id_scene '"Project-Id-Version: Potted, a name that msgcat wraps "\n"1.1.0\\n"\n'
+expect "project id: a value wrapped before the version is OK" says "$ID_OK"
+id_scene '"Project-Id-Version: "\r\n"Potted "\r\n"1.0.0\\n"\r\n'
+expect "project id: a value wrapped twice, CRLF, is read whole" id_stale 'Potted 1.0.0'
+{ printf 'msgid ""\nmsgstr ""\n"Project-Id-Version: Potted 1.1.0"\nmsgid "Potted"\nmsgstr ""\n'; } > "$POT"
+run check
+expect "project id: a header that ends without a line break ends at the next entry" says "$ID_OK"
+# a string of the plugin with such a line: below a header without it, and without a header
+STRING='msgid ""\n"text"\n"Project-Id-Version: 1.1.0\\n"\n"more"\nmsgstr ""\n'
+for head in 'msgid ""\nmsgstr ""\n"X-Domain: potted\\n"\n\n' '# no header\n'; do
+	# shellcheck disable=SC2059
+	printf "$head$STRING" > "$POT"
+	run check
+	expect "project id: a string is not the header (${head%%\\n*})" says "$ID_NONE"
+done
+printf 'msgid "Potted"\nmsgstr ""\n"Project-Id-Version: 1.1.0\\n"\n' > "$POT"
+run check
+expect "project id: the msgstr of another entry is not the header" says "$ID_NONE"
+printf '\357\273\277msgid ""\nmsgstr ""\n"Project-Id-Version: Potted 1.1.0\\n"\n' > "$POT"
+run check
+expect "project id: a header right after a byte order mark is read" says "$ID_OK"
+id_scene '"Project-Id-Version: Potted 1.1.0.1\\n"\n'
+expect "project id: 1.1.0.1 does not end in 1.1.0" id_stale 'Potted 1.1.0.1'
+id_scene '"Project-Id-Version: Potted 1.110\\n"\n'
+expect "project id: the dots of the version are dots" id_stale 'Potted 1.110'
+id_scene '"Project-Id-Version: Potted\\n"\n'
+expect "project id: a name without a version is warned" id_stale 'Potted'
+id_scene ''
+expect "project id: a .pot without the line is warned" says "$ID_NONE"
+rm "$POT"
+run check
+no_id() { [ "$RC" -eq 0 ] && has '^DONE$' && ! has 'Project-Id-Version'; }
+expect "project id: a tracked .pot that is not in the working tree is left out" no_id
+git checkout -q -- "$POT"
+# only this plugin's own, tracked .pot files
+only_potted() { [ "$RC" -eq 0 ] && [ "$(LC_ALL=C grep -c 'Project-Id-Version' <<<"$OUT")" -eq 1 ] && has "^WARN +$POT: Project-Id-Version"; }
+mkdir -p vendor/lib node_modules/lib dist/lib hub
+for d in vendor/lib node_modules/lib dist/lib hub; do pot_text 5.0.0 3 > "$d/lib.pot"; done
+printf '<?php\n/**\n * Plugin Name: Hub\n * Version: 5.0.0\n * Text Domain: hub\n */\n' > hub/hub.php
+commit "chore: other .pot files"
+pot_text 5.0.0 3 > languages/untracked.pot
+run check
+expect "project id: dependencies, builds, another plugin and an untracked .pot are not read" only_potted
+rm languages/untracked.pot
+git reset -q --hard "$BUMPED"
+
+echo "== upgrade notice check"
+notice_scene() { # $1 = what follows the changelog (printf format), $2... = more arguments of check
+	git checkout -q -- readme.txt
+	# shellcheck disable=SC2059
+	printf "$1" >> readme.txt
+	shift; run check "$@"
+}
+NOTICE_WARN="WARN     readme.txt Upgrade Notice has '= 1.0.0 =' (the previous release) and no '= 1.1.0 =' — add one unless this release needs none"
+NOTICE_OK="OK       readme.txt Upgrade Notice has '= 1.1.0 ='"
+no_notice() { [ "$RC" -eq 0 ] && has '^DONE$' && ! has 'Upgrade Notice'; }
+notice_scene ''
+expect "notice: a readme without the section is not asked for one" no_notice
+notice_scene '\n== Upgrade Notice ==\n\n= 1.0.0 =\nOld.\n'
+expect "notice: one for the previous release and none for this one is warned, without failing the check" says "$NOTICE_WARN"
+notice_scene '\n== Upgrade Notice ==\n\n= 1.0.0 =\nOld.\n' --since "$(git rev-parse 1.0.0)"
+expect "notice: the previous version is read from the plugin file, not from the name of --since" says "$NOTICE_WARN"
+notice_scene '\n== Upgrade Notice ==\n\n= 1.1.0 =\nNew.\n\n= 1.0.0 =\nOld.\n'
+expect "notice: one for this version is OK" says "$NOTICE_OK"
+notice_scene '\n== Upgrade Notice ==\n\n= 0.9.0 =\nOlder.\n'
+expect "notice: one for an older release only is not asked for" no_notice
+notice_scene '\n## Upgrade Notice ##\r\n\r\n### 1.1.0\r\nNew.\r\n'
+expect "notice: Markdown headings and CRLF are read as the WordPress.org parser does" says "$NOTICE_OK"
+notice_scene '\n== Upgrade Notice ==\n\n= 1.1.0 - 2026-02-01 =\nNew.\n\n= 1.0.0 =\nOld.\n'
+expect "notice: a heading with a date is not the notice of the version" says "$NOTICE_WARN"
+notice_scene '\n== Upgrade Notice ==\n\n= 1.0.0 =\nOld.\n\n== More ==\n\n= 1.1.0 =\nNot a notice.\n'
+expect "notice: a heading in the next section is not a notice" says "$NOTICE_WARN"
+notice_scene '\n== Upgrade Notice ==\n\n= 1a1.0 =\nNot this version.\n\n1.1.0\nNo heading.\n\n= 1.0.0 =\nOld.\n'
+expect "notice: only a heading with this very version counts" says "$NOTICE_WARN"
+notice_scene '\n== Upgrade Notice ==\n\n= 1a0.0 =\nNot the previous version.\n'
+expect "notice: only a heading with the very previous version asks for one" no_notice
+notice_scene '\n== Upgrade Notice ==\n\n  = 1.1.0 =\nNew.\n'
+expect "notice: an indented heading counts" says "$NOTICE_OK"
+notice_scene ''
+git mv potted.php renamed.php; commit "refactor: rename the plugin file"
+run check
+expect "notice: a plugin file that <since> does not have: nothing is asked, check goes on" no_notice
+unset FAKE_PRS
+
 # ---- bytes that are not UTF-8 (issue #56) --------------------------------
 # In a UTF-8 locale macOS awk stops ("towc: multibyte conversion failure",
 # exit 2) at the first regex on such a line: one Latin-1 byte in readme.txt cut
@@ -996,6 +1409,19 @@ git add package.json package-lock.json
 run8 check
 expect "bytes: check reads a lock file whose stale version holds the byte" lock_says 1 'MISSING  package-lock.json version is not 1.1.0 (line 7)'
 git rm -q -f package.json package-lock.json
+# issue #86, #88: the .pot and the Upgrade Notice under the UTF-8 locale. The
+# byte is in the name of the plugin (cart-bridge-jp's holds a dash), in the first
+# reference and in the heading of an older notice, where the regexes meet it.
+bytes_pot() { printf 'msgid ""\nmsgstr ""\n"Project-Id-Version: Caf%s %s\\n"\n\n#: caf%s.php:%s\nmsgid "Menu"\nmsgstr ""\n' "$B" "$1" "$B" "$2"; }
+bytes_pot 1.0.0 1 > bytes.pot; git add bytes.pot; git commit -q -m "chore: POT"
+bytes_pot 1.0.0 2 > bytes.pot; printf "<?php\necho __( 'Menu', 'bytes' );\n" > includes/d.php; git add -A; git commit -q -m "feat: string and POT"; YR="$(git log -1 --format='%h %cs')"
+bytes_pot 1.1.0 2 > bytes.pot; git commit -q -am "chore: POT header"
+printf '\n= 0.9%s =\nOlder.\n' "$B" >> readme.txt
+run8 check
+[ "$RC" -eq 0 ] && LC_ALL=C grep -qF "bytes.pot was regenerated after all of them ($YR)" <<<"$OUT"; check "bytes: check finds the regen behind a header-only commit" $?
+has '^OK +bytes\.pot: Project-Id-Version ends in 1\.1\.0$'; check "bytes: check reads the Project-Id-Version" $?
+has "^WARN +readme\.txt Upgrade Notice has '= 1\.0\.0 ='"; check "bytes: check reads the Upgrade Notice" $?
+git reset -q --hard HEAD~3
 
 git checkout -q main
 git merge -q --no-ff -m "Merge pull request #15 from x/release/1.1.0" release/1.1.0
