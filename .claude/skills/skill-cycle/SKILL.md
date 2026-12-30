@@ -178,7 +178,7 @@ cd <worktree の絶対パス> && bash ~/.claude/skills/dev-cycle/scripts/gate-ro
 cd <worktree の絶対パス> && bash ~/.claude/skills/dev-cycle/scripts/gate-round.sh publish <N> --summary <FILE> --done <THREAD_ID>=<返信> --hold <THREAD_ID>=<返信> --since <T>
 ```
 
-**最後の push の後**: 自動のレビューは、Copilot が収束した後の push にも、上限の後の push にも付き、届くまで数分かかる。
+**最後の push の後**（`dev-cycle` の Step 8-1 の代わり。依頼していないレビューも回数に数える点が違う）: 自動のレビューは、Copilot が収束した後の push にも、上限の後の push にも付き、届くまで数分かかる。
 まだ待っていない push があれば、最終報告の前に、その `T`（複数あれば、いちばん古い `T`）で
 `--wait-only --copilot-only` を流し、届いた指摘を仕分ける。届いたレビューは、上と同じく 1 回に数える。
 Medium 以上があれば、上限の前なら次のラウンドとして直す。上限の後なら、直すか、ここで終えるかを

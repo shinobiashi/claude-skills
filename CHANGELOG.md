@@ -5,6 +5,11 @@
 ## [Unreleased]
 
 ### Added
+- `dev-cycle`: 最終報告の前に、依頼していない push（記録用の `docs:` コミットなど）への Copilot の自動レビューを待って読む（issue #82）。Step 8 は CI しか待たなかったので、両 bot が収束した後に届いた指摘を読まずに「収束」と報告するところだった（saai-knowledge PR #123）。
+  `request-gate-review.sh --ci-only` に `--since <T>` を付けると、CI の後、`T` 以降に提出された Copilot のレビューを、どのコミットへのものでも待つ。最後に新しいレビューを見てから `--copilot-settle` 秒で終わり、その時点で Copilot がレビュー待ちの一覧にいれば（一覧を読めないときも）、`--timeout` 秒まで待つ。最後に `COPILOT-AUTO=<n> reviews, <m> with findings` を出し、指摘のあるレビューの URL を並べる。読めなければ `COPILOT-AUTO=unread`、CI が red・時間切れ・head の移動なら待たずに `COPILOT-AUTO=not-waited`。終了コードは CI の結果のまま。`--since` を付けない `--ci-only` は変わらない。件数を読むのに、`fix-copilot-review` の `gate-threads.sh`（隣のスキル。`GATE_THREADS` で変えられる）を使う。
+  SKILL.md の Step 8 に、後から届いた指摘の扱いを足した。コードへの新しい指摘があれば、その bot を未収束に戻し、依頼が 3 回未満なら再依頼する（依頼していないレビューは回数に数えない）。3 回に達した後の Medium 以上は確認する（`auto-commit` でも）。記録そのものについての指摘は、収束を取り消さない。最終報告の push に届いた指摘のために記録を直す push はせず、報告で伝える（コードへの Critical / High だけは確認する）。`fix <ID>` の後の再レビューの依頼も、`gh pr edit` でなくこのスクリプトで行う。
+  issue の案から変えた点: CI が現れないとき（`CI=none`。記録の push だけ CI が走らないリポジトリ）も待つ。レビュー待ちの一覧も見る。
+  できないこと: `COPILOT-AUTO=` は、`T` 以降の全部を数える（仕分け済みかは URL の ID で見分ける）。レビュー本文の指摘だけを数え、スレッドと Codex の分は入らない（`gate-threads.sh status`・`list` で読む）。待ちの後に届いたレビューは読まない。
 - `release-bump`: `check` に WARN を 2 つ足した（issue #88 の案 1。どちらも exit は変えない）。
   git が追跡する `.pot` の `Project-Id-Version` の末尾がプラグインの版数でなければ WARN、合っていれば OK（`11.2.3` は `1.2.3` に合わない。版数の無い値と、行が無い `.pot` も WARN）。プラグインのディレクトリの直下の `vendor/`・`node_modules/`・`dist/` と、下にある別のプラグインの `.pot` は見ない。
   `readme.txt` の Upgrade Notice に、前の版の見出しがあって新しい版の見出しが無ければ WARN、新しい版の見出しがあれば OK。どちらも無ければ何も出さない。前の版は、`--since`（既定は前タグ）の時点のプラグインの `Version:` から読む。見出しの読み方は wordpress.org の readme パーサーに合わせた（`=` か `#` で始まる行で、版数だけのもの）。

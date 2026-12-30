@@ -80,7 +80,7 @@ N=$(gh pr list --state merged --limit 1 --json number --jq '.[0].number // empty
 | Step 5 | 飛ばす(待つ CI が無い) | — |
 | Step 6 | `--wait-ci` を付けない | — |
 | Step 7 | CI の結果の代わりに、品質チェックの結果をラウンド報告とサマリコメントに書く | `G<n>.md`・backlog は記録ディレクトリに書き、backlog に足した指摘は PR 本文にも足す(Step 7-7 の `gate-round.sh publish --body`)。記録用 `docs:` コミットはしないので、次の依頼の `T` は修正の push の `T`。**修正が無く push も無かったラウンドの後は HEAD が変わらない**ので、依頼の直前に `T` を取り直す(Step 7-8) |
-| Step 8 | 最終報告の「CI」の行は「なし(品質チェックのみ)」 | `final-report.md` を記録ディレクトリに書き、同じ内容を PR に 1 件のコメントとして投稿する(コミットの代わり) |
+| Step 8 | 1 の待ちは、`--ci-only` の代わりに `--wait-only --copilot-only`(Step 8-1)。最終報告の「CI」の行は「なし(品質チェックのみ)」 | `final-report.md` を記録ディレクトリに書き、同じ内容を PR に 1 件のコメントとして投稿する(コミットの代わり) |
 
 `.git/dev-cycle/` は共通の git ディレクトリの下なので、worktree からも同じ場所になる。追跡されず、セッションをまたいでも
 残るので `resume` に使える。scratchpad はセッションごとに消えるので記録ディレクトリにしない。Codex・Copilot は
@@ -155,6 +155,7 @@ review-loop / PR:
 - 指摘の仕分けで迷う: 修正すると設計や絶対ルールの解釈に踏み込む、修正範囲が大きい
   (目安: 変更ファイル 5 超・新規テーブル・公開 API の契約変更)、妥当かどうか判断しきれない
 - 人間のレビュアー(bot 以外)のコメントが PR に付いた(対象に含めるか)
+- 依頼が 3 回に達した後に Medium 以上の指摘が届いた、または最終報告の push の後に Critical / High の指摘が届いた(Step 8)
 
 その他:
 - `gh` の認証切れ・API レート制限・ローカル環境(wp-env / Docker 等)の停止など環境側の障害
@@ -324,8 +325,8 @@ backlog に送った指摘を「今回は直さない指摘」として本文に
 **CI なしのリポジトリでは、このステップを飛ばす**(Step 6 も `--wait-ci` を付けない)。品質チェックの green が
 品質ゲートで、ラウンド報告・サマリコメント・最終報告には CI の代わりにその結果を書く。
 
-依頼しない CI 待ち(最終ラウンドの修正の後、Step 8 の記録用 `docs:` コミットの後)は、本スキル同梱の
-`scripts/request-gate-review.sh` の `--ci-only` で待つ。Bash `run_in_background`(前面の `sleep` は使えない。完了時に1回通知が来る)、
+依頼しない CI 待ち(最終ラウンドの修正の後、記録用 `docs:` コミットの後)は、本スキル同梱の
+`scripts/request-gate-review.sh` の `--ci-only` で待つ(最終報告の前と後は `--since` も付け、Copilot の自動レビューまで待つ。Step 8)。Bash `run_in_background`(前面の `sleep` は使えない。完了時に1回通知が来る)、
 timeout は `--ci-timeout`(既定 2,700 秒)+ 1 分で **2800000ms**。出力はファイルに書き出し、終了コードを取ってから読む:
 
 ```bash
@@ -373,6 +374,7 @@ R=<Base directory for this skill>/scripts/request-gate-review.sh
 "$R" <N> --since <T> --wait-only [--copilot-only]   # 依頼せず待つだけ(exit 2 の後にユーザーが UI から依頼した時、exit 1 の後に待ち直す時)
 "$R" <N> --since <T> --wait-ci [...]        # 先に PR の CI の完了を待ち、green の時だけ依頼する(Step 5 の待ちを兼ねる)
 "$R" <N> --ci-only                         # CI の完了だけを待つ。何も依頼せず、bot も待たない(Step 5)
+"$R" '<N>' --ci-only --since '<T>'          # CI の後、T 以降の Copilot のレビューを、どのコミットへのものでも待つ。依頼はしない(Step 8)
 ```
 
 Codex の自動レビュー(push で自動起動する設定)が有効かどうかは CLAUDE.md の記載や過去 PR の
@@ -684,18 +686,42 @@ Codex はそこで初めて指摘 0 件 = 収束になった)。再依頼せず�
 
 ### Step 8. 最終報告と停止
 
-1. `<記録ディレクトリ>/final-report.md` に下記「最終報告」を書き、状態ファイルを「完了」に更新し、
+1. **最終報告を書く前に、まだ読んでいないレビューを読む**。Copilot は、依頼していない push(記録用 `docs:` コミットを含む)にも
+   レビューを出す。saai-knowledge PR #123 では、両 bot が収束した後の記録の push に指摘が付き、読まなければ「収束」と報告していた。
+   - **待つ**(最後の push の後に、Copilot のレビューをまだ待っていないとき)。`<T>` は最後のラウンドの `T`(Step 6 で `--since` に渡した値):
+     ```bash
+     bash '<Base directory for this skill>/scripts/request-gate-review.sh' '<N>' --ci-only --since '<T>' > '<ログ>' 2>&1; echo "EXIT=$?" >> '<ログ>'
+     ```
+     Bash `run_in_background`、timeout は **4000000ms**。CI が green になるか、CI が現れなければ(`CI=none`)、最後に新しいレビューを見てから
+     `--copilot-settle` 秒(既定 300)待つ。その後も Copilot がレビュー待ちの一覧にいれば、`--timeout`(既定 900 秒)まで待つ。
+     終了コードは CI の結果だけなので、`EXIT=0` でも `COPILOT-AUTO=` の行を読む。`<n> reviews, <m> with findings` は `T` 以降の全部で、
+     仕分け済みのものも入る(URL の ID で見分ける)。`unread` は読めなかったという意味で、0 件ではない。`not-waited` は、CI が red・時間切れ・
+     head の移動で待たなかったという意味(CI の扱いは Step 5・6)
+   - CI なしのリポジトリでは、同じ `<T>` で `--wait-only --copilot-only --since '<T>'`(timeout 1800000ms)。exit 1 は「自動のレビューが
+     来なかった」で、ここでは止まらずに進む
+   - **読む**: どちらの場合も(待たなかったときも)、`gate-threads.sh` の `status`・`list`・`bodies` を同じ `<T>` で取り直す。
+     `COPILOT-AUTO=` が数えるのはレビュー本文の指摘だけで、スレッドと Codex の分は入らない
+   - **仕分ける**: 新しい指摘は、最後のラウンドの指摘として続きの `G<n>-<k>` を振り、Step 7-3 で仕分けて、`G<n>.md` の
+     「## G<n> の後に届いたレビュー」に書く。記録そのものについての指摘(記録どうしの食い違い、「依頼中で未収束」のようなゲートの状態)は、
+     コードへの指摘ではないので、収束を取り消さない。食い違いは最終報告のコミットで直し、状態を述べただけのものは保留にする
+   - **コードへの新しい指摘があれば、その bot を未収束に戻す**。依頼が 3 回未満なら Step 7-4 から続け、Step 5 に戻って再依頼する。
+     依頼していないレビューは、依頼回数に数えない。3 回に達していれば、Medium 以上は AskUserQuestion で確認し(直す / 保留にして終える /
+     中断。`auto-commit` でも確認する)、Low は保留にする。直したら、再依頼せずに、この 1 をもう一度行う
+2. `<記録ディレクトリ>/final-report.md` に下記「最終報告」を書き、状態ファイルを「完了」に更新し、
    `docs: record dev-cycle final report` として commit・push する。記録をリポジトリに置かない場合はコミットせず、
    同じ内容を `gh pr comment <N> --body-file <final-report.md>` で PR に 1 件投稿する(PR 本文の件数・状態も古ければ
    `gate-round.sh body <N> <FILE>` で直す。Step 7-7)
-2. 同じ内容をユーザーに報告して**停止**する。マージはしない
+3. 最終報告を push したときは、1 と同じ `<T>` で待って読む。**ここで届いた指摘のために記録を直す push はしない**(push するとまたレビューが来て、
+   終わらない)。スレッドには理由を返信し(Resolve しない)、指摘は 4 の報告に書く。コードへの Critical / High の指摘だけは、
+   AskUserQuestion で確認する(直す / 報告だけにする)
+4. 同じ内容と、3 で届いた指摘をユーザーに報告して**停止**する。マージはしない
 
 ### `fix <ID>...`(最終報告後の人間判断による修正)
 
 1. 状態ファイルと `G*.md` から指定 ID のスレッドを特定する(未解決であること)
 2. Step 7 の 4 → 5(確認ゲート)→ 6 → 7 を実行する。bot への再依頼はしない
-   (再レビューを望む場合はユーザーが判断して `gh pr edit <N> --add-reviewer @copilot` /
-   `gh pr comment <N> --body "@codex review"` を指示する)
+   (再レビューを望む場合はユーザーが判断して指示する。頼まれたら、`gh pr edit` を手で打たず、Step 6 の `request-gate-review.sh` で依頼する。
+   登録されたことを確かめるため)
 3. `final-report.md` の「修正しなかった指摘」から該当 ID を「修正した指摘」へ移し(Step 7-4 で測り直したら「品質ゲート」もその結果と
    測ったコミットに直す)、commit・push する。記録をリポジトリに置かない場合は、
    記録ディレクトリの `final-report.md` を直し、何を直したか(ID・コミット sha)を PR に 1 件のコメントで追記する(Step 8 のコメントは書き換えない)。PR 本文の「今回は直さない指摘」や
