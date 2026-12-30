@@ -38,7 +38,8 @@ description: >
 
 ## 使わないもの
 
-- CI 待ち（Step 5、`--wait-ci`・`--ci-only`）。CI の代わりに品質チェックの結果を書く
+- CI 待ち（Step 5、`--wait-ci`・`--since` なしの `--ci-only`）。CI の代わりに品質チェックの結果を書く。`--ci-only --since` は、最後の push の後に
+  Copilot のレビューを待つために使う
 - 見た目の確認・同梱の言語での表示・E2E（Step 2-5、Step 3・7-4 の測り直し）。最終報告の「見た目」は「対象外」
 - 記録用の `docs:` コミット。記録は `$(git rev-parse --path-format=absolute --git-common-dir)/dev-cycle/<ブランチ>/` に置く
   （worktree の中では `.git` がファイルなので、`.git/dev-cycle/…` のままでは作れない）
@@ -180,7 +181,8 @@ cd <worktree の絶対パス> && bash ~/.claude/skills/dev-cycle/scripts/gate-ro
 
 **最後の push の後**（`dev-cycle` の Step 8-1 の代わり。依頼していないレビューも回数に数える点が違う）: 自動のレビューは、Copilot が収束した後の push にも、上限の後の push にも付き、届くまで数分かかる。
 まだ待っていない push があれば、最終報告の前に、その `T`（複数あれば、いちばん古い `T`）で
-`--wait-only --copilot-only` を流し、届いた指摘を仕分ける。届いたレビューは、上と同じく 1 回に数える。
+`request-gate-review.sh <N> --ci-only --since <T>` を流し（timeout 4600000ms。`EXIT=3`・`CI=none` で終わるのが正常で、`COPILOT-AUTO=` の行を読む。
+`--wait-only` は今の HEAD へのレビューしか数えない）、`gate-threads.sh` の `status`・`list`・`bodies` を同じ `T` で取り直して、届いた指摘を仕分ける。届いたレビューは、上と同じく 1 回に数える。
 Medium 以上があれば、上限の前なら次のラウンドとして直す。上限の後なら、直すか、ここで終えるかを
 AskUserQuestion で確認する（直して push するとまたレビューが付き、終わりが無い。PR #95 では上限の後に 3 本続いた）。Low だけなら保留にする。
 

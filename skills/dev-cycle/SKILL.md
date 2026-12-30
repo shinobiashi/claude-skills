@@ -80,7 +80,7 @@ N=$(gh pr list --state merged --limit 1 --json number --jq '.[0].number // empty
 | Step 5 | 飛ばす(待つ CI が無い) | — |
 | Step 6 | `--wait-ci` を付けない | — |
 | Step 7 | CI の結果の代わりに、品質チェックの結果をラウンド報告とサマリコメントに書く | `G<n>.md`・backlog は記録ディレクトリに書き、backlog に足した指摘は PR 本文にも足す(Step 7-7 の `gate-round.sh publish --body`)。記録用 `docs:` コミットはしないので、次の依頼の `T` は修正の push の `T`。**修正が無く push も無かったラウンドの後は HEAD が変わらない**ので、依頼の直前に `T` を取り直す(Step 7-8) |
-| Step 8 | 1 の待ちは、`--ci-only` の代わりに `--wait-only --copilot-only`(Step 8-1)。最終報告の「CI」の行は「なし(品質チェックのみ)」 | `final-report.md` を記録ディレクトリに書き、同じ内容を PR に 1 件のコメントとして投稿する(コミットの代わり) |
+| Step 8 | 1 の待ちは同じ `--ci-only --since`。`EXIT=3`・`CI=none` で終わるのが正常(Step 8-1)。最終報告の「CI」の行は「なし(品質チェックのみ)」 | `final-report.md` を記録ディレクトリに書き、同じ内容を PR に 1 件のコメントとして投稿する(コミットの代わり) |
 
 `.git/dev-cycle/` は共通の git ディレクトリの下なので、worktree からも同じ場所になる。追跡されず、セッションをまたいでも
 残るので `resume` に使える。scratchpad はセッションごとに消えるので記録ディレクトリにしない。Codex・Copilot は
@@ -693,16 +693,17 @@ Codex はそこで初めて指摘 0 件 = 収束になった)。再依頼せず�
      bash '<Base directory for this skill>/scripts/request-gate-review.sh' '<N>' --ci-only --since '<T>' > '<ログ>' 2>&1; echo "EXIT=$?" >> '<ログ>'
      ```
      Bash `run_in_background`、timeout は **4600000ms**。CI が green になるか、CI が現れなければ(`CI=none`)、最後に新しいレビューを見てから
-     `--copilot-settle` 秒(既定 300)待つ。その後も Copilot がレビュー待ちの一覧にいれば、`--timeout`(既定 900 秒)まで待つ(その間に届けば、
+     `--copilot-settle` 秒(既定 300)待つ。その後も、依頼されたのに届いていないレビューがあれば(レビュー待ちの一覧と timeline で見る)、`--timeout`(既定 900 秒)まで待つ(その間に届けば、
      さらに `--copilot-settle` 秒)。終了コードは CI の結果だけなので、`EXIT=0` でも `COPILOT-AUTO=` の行を読む:
      - `<n> reviews, <m> with findings`: `T` 以降の全部で、仕分け済みのものも入る(URL の ID で見分ける)
      - 末尾に `, still pending`・`, pending unknown`: まだ届く見込みがある。1 回だけ流し直し、それでも同じなら、Copilot を「未確認」として
        最終報告に書いて進む
      - `unread`: 読めなかった。0 件ではない。stderr の理由を直して流し直す
      - `not-waited`: CI が red・時間切れ・head の移動で待たなかった。CI の扱いは Step 5・6
-     - `EXIT=3` で `CI=none` のときも、レビューは待って読んである。先に仕分け、CI の扱いは Step 6 のとおり確認する
-   - CI なしのリポジトリでは、同じ `<T>` で `--wait-only --copilot-only --since '<T>'`(timeout 1800000ms)。exit 1 は「自動のレビューが
-     まだ来ていない」で、ここでは止まらずに進む。stderr に `may have arrived unseen` が出ていれば、1 回だけ待ち直す
+     - `EXIT=3` で `CI=none` のときも、レビューは待って読んである。CI なしのリポジトリでは、これが正常(CI が現れないのを 180 秒
+       確かめてから待つ)。CI のあるリポジトリでは、先にレビューを仕分け、CI の扱いは Step 6 のとおり確認する
+     - CI なしのリポジトリでも `--wait-only --copilot-only` に替えない。今の HEAD へのレビューしか数えないので、前のコミットへの
+       レビューを取りこぼす
    - **読む**: どちらの場合も(待たなかったときも)、`gate-threads.sh` の `status`・`list`・`bodies` を同じ `<T>` で取り直す。
      `COPILOT-AUTO=` が数えるのはレビュー本文の指摘だけで、スレッドと Codex の分は入らない
    - **仕分ける**: 新しい指摘は、最後のラウンドの指摘として続きの `G<n>-<k>` を振り、Step 7-3 で仕分けて、`G<n>.md` の

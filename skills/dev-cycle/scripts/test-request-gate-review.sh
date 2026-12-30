@@ -88,6 +88,9 @@ EOS
 #                          or GitHub taking a push the PR did not show yet)
 #   FAKE_AUTO              Copilot reviews nobody asked for, space-separated "<n>,<sha>,<time>,<findings|clean>":
 #                          each exists from the nth reviews probe on; time "now" is the time of the call
+#   FAKE_AUTO_ASKED        times of the timeline's review_requested events for Copilot (space-separated) that no
+#                          pending list shows; the reviews of FAKE_AUTO are "reviewed" events there
+#   FAKE_AUTO_REMOVED      time of a review_request_removed event for Copilot
 #   FAKE_PENDING_UNTIL     Copilot leaves the pending reviewer lists after this many reviews probes
 #   FAKE_BRANCH            the PR's head branch (`gh pr view --json headRefName`; default feat/x)
 cat > "$W/bin/gh" <<'EOS'
@@ -198,7 +201,22 @@ case "$1 $2" in
 				if [ -f "$S/pending" ]; then echo '{"users":[{"login":"Copilot","type":"Bot"}],"teams":[]}'; else echo '{"users":[],"teams":[]}'; fi ;;
 			*/timeline)
 				listed "${FAKE_TIMELINE_FAIL:-}" "$(count timeline)" && fail
-				if [ -f "$S/event" ]; then
+				if [ -n "${FAKE_AUTO_ASKED:-}" ]; then
+					events='{"event":"committed"}'
+					for at in $FAKE_AUTO_ASKED; do
+						events="$events,{\"event\":\"review_requested\",\"requested_reviewer\":{\"login\":\"Copilot\"},\"created_at\":\"$at\"}"
+					done
+					for auto in ${FAKE_AUTO:-}; do
+						IFS=, read -r from sha at kind <<<"$auto"
+						[ "$(cat "$S/reviews" 2>/dev/null || echo 0)" -ge "$from" ] || continue
+						events="$events,{\"event\":\"reviewed\",\"user\":{\"login\":\"Copilot\"},\"submitted_at\":\"$at\"}"
+					done
+					# Someone else's: neither may count.
+					events="$events,{\"event\":\"review_requested\",\"requested_reviewer\":{\"login\":\"someone\"},\"created_at\":\"2026-01-01T09:00:00Z\"}"
+					events="$events,{\"event\":\"reviewed\",\"user\":{\"login\":\"someone\"},\"submitted_at\":\"2026-01-01T10:00:00Z\"}"
+					[ -n "${FAKE_AUTO_REMOVED:-}" ] && events="$events,{\"event\":\"review_request_removed\",\"requested_reviewer\":{\"login\":\"Copilot\"},\"created_at\":\"$FAKE_AUTO_REMOVED\"}"
+					echo "[$events]"
+				elif [ -f "$S/event" ]; then
 					printf '[{"event":"committed"},{"event":"review_requested","requested_reviewer":{"login":"Copilot"},"created_at":"%s"}]\n' "$(cat "$S/event")"
 				else
 					echo '[{"event":"committed"}]'
@@ -895,12 +913,12 @@ check "settle 0: what is there is read" has "^COPILOT-AUTO=1 reviews, 1 with fin
 echo "== --ci-only --since: Copilot still pending after the window -> waited for, up to --timeout"
 FAKE_PENDING_INITIAL=1 FAKE_PENDING_UNTIL=7 FAKE_RUNS=pass FAKE_AUTO="8,$HEAD,now,findings" run 5 --ci-only --since "$T0"
 check "pending: the late review is counted" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
-check "pending: says why it goes on" has "still a pending reviewer, or the list cannot be read (pending=1); waiting on, up to 900s"
+check "pending: says why it goes on" has "a Copilot review is still owed, or that cannot be read (pending=1); waiting on, up to 900s"
 check "pending: 420 to the review, then its window" napped 720
 check "pending: said once" test "$(grep -c "waiting on, up to" <<<"$OUT")" -eq 1
 FAKE_PENDING_INITIAL=1 FAKE_RUNS=pass run 5 --ci-only --since "$T0" --timeout 450
 check "pending for good: bounded by --timeout, to the second" napped 450
-check "pending for good: says a review may still come" has "after 450s Copilot is still a pending reviewer"
+check "pending for good: says a review may still come" has "after 450s a Copilot review is still owed"
 check "pending for good: exit 0" rc_is 0
 check "pending for good: the line does not read as none" has "^COPILOT-AUTO=0 reviews, 0 with findings, still pending$"
 FAKE_PENDING_INITIAL=1 FAKE_PENDING_UNTIL=17 FAKE_RUNS=pass FAKE_AUTO="16,$HEAD,now,findings" run 5 --ci-only --since "$T0"
@@ -910,6 +928,33 @@ FAKE_RR_FAIL="1-" FAKE_RUNS=pass run 5 --ci-only --since "$T0" --timeout 450
 check "list unreadable for good: says so in the line" has "^COPILOT-AUTO=0 reviews, 0 with findings, pending unknown$"
 FAKE_RR_FAIL="1" FAKE_RUNS=pass run 5 --ci-only --since "$T0"
 check "unreadable list: not taken for an empty one, looked at again" napped 360
+
+echo "== --ci-only --since: a request that only the timeline shows (what a push makes by itself)"
+A1=2026-01-01T00:01:00Z
+A2=2026-01-01T00:05:00Z
+FAKE_AUTO_ASKED="$A1" FAKE_RUNS=pass FAKE_AUTO="8,$HEAD,$A2,findings" run 5 --ci-only --since "$T0"
+check "timeline: the late review is counted" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+check "timeline: 420 to the review, then its window" napped 720
+FAKE_AUTO_ASKED="$A1" FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,$A2,clean" run 5 --ci-only --since "$T0"
+check "timeline: a request with its review is not waited for" napped 300
+FAKE_AUTO_ASKED="$A1 $A2" FAKE_RUNS=pass FAKE_AUTO="1,$OLD,$A2,clean 9,$HEAD,2026-01-01T00:09:00Z,findings" run 5 --ci-only --since "$T0"
+check "timeline: a request in the second of the review before it is the next push's" has "^COPILOT-AUTO=2 reviews, 1 with findings$"
+FAKE_AUTO_ASKED="$A1" FAKE_AUTO_REMOVED="$A2" FAKE_RUNS=pass run 5 --ci-only --since "$T0"
+check "timeline: a removed request is not waited for" napped 300
+FAKE_AUTO_ASKED="$A1" FAKE_RUNS=pass run 5 --ci-only --since "$T0" --timeout 450
+check "timeline: never answered: bounded, and says so" has "^COPILOT-AUTO=0 reviews, 0 with findings, still pending$"
+check "timeline: never answered: to the second" napped 450
+FAKE_TIMELINE_FAIL="1-" FAKE_RUNS=pass run 5 --ci-only --since "$T0" --timeout 450
+check "timeline unreadable: not taken for no request" has "^COPILOT-AUTO=0 reviews, 0 with findings, pending unknown$"
+FAKE_PENDING_INITIAL=1 FAKE_TIMELINE_FAIL="1-" FAKE_RUNS=pass run 5 --ci-only --since "$T0" --timeout 450
+check "timeline unreadable, listed as pending: owed, not unknown" has "^COPILOT-AUTO=0 reviews, 0 with findings, still pending$"
+FAKE_RR_FAIL="1-" FAKE_AUTO_ASKED="$A1" FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,$A2,clean" run 5 --ci-only --since "$T0" --timeout 450
+check "list unreadable, timeline answered: still unknown" has "^COPILOT-AUTO=1 reviews, 0 with findings, pending unknown$"
+
+echo "== --ci-only --since: a repository without CI"
+FAKE_WORKFLOWS=dynamic FAKE_CI=none FAKE_AUTO="1,$OLD,now,findings" run 5 --ci-only --since "$T0"
+check "without CI: exit 3, and the review of an older commit is read" test "$RC $(grep -c '^COPILOT-AUTO=1 reviews, 1 with findings$' <<<"$OUT")" = "3 1"
+check "without CI: does not say to drop --ci-only" hasnt "request without --wait-ci / --ci-only"
 
 echo "== --ci-only --since: the CI decides whether there is a wait, and the exit status"
 FAKE_CI=none FAKE_AUTO="1,$HEAD,now,findings" run 5 --ci-only --since "$T0"
