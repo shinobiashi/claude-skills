@@ -182,12 +182,14 @@
 #                 --copilot-settle seconds have passed since the last new one
 #                 was seen (or since the CI wait ended), and then for as long
 #                 as Copilot is a pending reviewer (or the list cannot be
-#                 read), up to --timeout seconds after the CI wait.
+#                 read), up to --timeout seconds after the CI wait. A review
+#                 that arrives by then restarts the window, so the wait can
+#                 end up to --copilot-settle seconds later than that.
 #                 --copilot-settle 0 looks once. Every review since TIMESTAMP
 #                 is counted, those already judged too: tell them apart by
 #                 the ID in the URL. Neither the reviews nor a failure to
 #                 read them changes the exit status: read the COPILOT-AUTO
-#                 line. Add 20 min to the outer background timeout.
+#                 line. Add 30 min to the outer background timeout.
 #
 # Prints `T=<UTC timestamp>` once the requests are out — record it, it is
 # what `gate-threads.sh list/status/bodies` needs to identify this round's
@@ -207,8 +209,13 @@
 # and, with --ci-only --since, one more:
 #   COPILOT-AUTO=<n> reviews, <m> with findings   findings in the review body, as `gate-threads.sh
 #                                                 bodies` sees them; the URLs of the m are printed
-#                                                 above. Threads are not looked at: see `list`
-#   COPILOT-AUTO=unread       the reviews could not be read (stderr says why): not "none"
+#                                                 above. Threads are not looked at: see `list`.
+#                                                 With ", still pending" at the end, Copilot was still
+#                                                 a pending reviewer when --timeout ran out; with
+#                                                 ", pending unknown", that list could not be read
+#                                                 then. A review may still come in both cases
+#   COPILOT-AUTO=unread       the reviews could not be read, or TIMESTAMP is in the future (stderr
+#                             says which): not "none"
 #   COPILOT-AUTO=not-waited   the CI failed, was still running, or the head moved
 #
 # Exit status:
@@ -862,9 +869,12 @@ post_codex_request() {
 
 # Reads the Copilot reviews submitted since $since with `gate-threads.sh
 # bodies`, which decides what a finding in a review body is (one definition,
-# there), and sets auto_status from its header lines. $1 is how many reviews
-# the wait saw: fewer header lines than that means that they were not
-# understood, or not all listed, and must not read as "none".
+# there), and sets auto_status from its header lines, and auto_total to their
+# number. $1 is how many reviews the wait saw: fewer header lines than that
+# means that they were not understood, or not all listed, and must not read
+# as "none".
+auto_total=0
+auto_findings=""
 read_auto_reviews() {
 	local seen="$1" gt out="" tries=1 total findings
 	gt="${GATE_THREADS:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../fix-copilot-review/scripts/gate-threads.sh}"
@@ -893,9 +903,9 @@ read_auto_reviews() {
 		echo "request-gate-review: $seen Copilot review(s) since $since were seen, but gate-threads.sh bodies lists $total — read them on the PR" >&2
 		return 0
 	fi
+	auto_total="$total"
+	auto_findings="$findings"
 	if [ -n "$findings" ]; then
-		echo "request-gate-review: Copilot reviews since $since with findings in the body:"
-		while IFS= read -r out; do echo "request-gate-review:   $out"; done <<<"$findings"
 		auto_status="$total reviews, $(LC_ALL=C awk 'END { print NR }' <<<"$findings") with findings"
 	else
 		auto_status="$total reviews, 0 with findings"
@@ -905,9 +915,18 @@ read_auto_reviews() {
 # The wait of --ci-only --since: see the header. Counted in sleeps, like the
 # other windows. A failed look is "nothing new this time"; the read at the end
 # is what counts. A pending list that cannot be read is no reason to stop
-# early either, as --timeout bounds the wait.
+# early either, as --timeout bounds the wait. A review that only the read at
+# the end finds (it came after the last look, or the last looks failed) is new
+# too: the wait goes on from there, as the review of the next push is asked for
+# only once that one is in.
 wait_for_auto_reviews() {
-	local n seen=0 left="$copilot_settle" waited=0 step pending=0 said=0
+	local n seen=0 left="$copilot_settle" waited=0 step pending=0 said=0 note="" line
+	# A T in the future matches nothing, and here no timeout would show it.
+	if [[ "$since" > "$(date -u +%Y-%m-%dT%H:%M:%SZ)" ]]; then
+		echo "request-gate-review: --since $since is in the future (a local time marked Z?), so no review can match it" >&2
+		auto_status=unread
+		return 0
+	fi
 	echo "request-gate-review: waiting for the Copilot reviews submitted since $since, whatever their commit (until ${copilot_settle}s pass without a new one)"
 	while :; do
 		n="$(probe_raw "repos/$slug/pulls/$pr/reviews" "[.[] | select(((.user // {}) | $COPILOT) and (.submitted_at // \"\") >= \"$since\")] | length")"
@@ -916,14 +935,24 @@ wait_for_auto_reviews() {
 			seen="$n"
 			left="$copilot_settle"
 		fi
+		if [ "$left" -eq 0 ]; then
+			pending=0
+			[ "$copilot_settle" -eq 0 ] || pending="$(copilot_pending)"
+			if [ "$pending" = 0 ]; then
+				read_auto_reviews "$seen"
+				[ "$copilot_settle" -gt 0 ] && [ "$auto_total" -gt "$seen" ] || break
+				seen="$auto_total"
+				left="$copilot_settle"
+			fi
+		fi
 		if [ "$left" -gt 0 ]; then
 			step=$((left < 60 ? left : 60))
 		else
-			[ "$copilot_settle" -gt 0 ] || break
-			pending="$(copilot_pending)"
-			[ "$pending" != 0 ] || break
 			if [ "$waited" -ge "$timeout" ]; then
-				echo "request-gate-review: after ${waited}s Copilot is still a pending reviewer, or the list cannot be read (pending=$pending): a review may still come — run this again before reporting" >&2
+				echo "request-gate-review: after ${waited}s Copilot is still a pending reviewer, or the list cannot be read (pending=$pending): a review may still come" >&2
+				read_auto_reviews "$seen"
+				note=", still pending"
+				[ "$pending" = 1 ] || note=", pending unknown"
 				break
 			fi
 			if [ "$said" -eq 0 ]; then
@@ -936,7 +965,11 @@ wait_for_auto_reviews() {
 		waited=$((waited + step))
 		left=$((left > step ? left - step : 0))
 	done
-	read_auto_reviews "$seen"
+	if [ -n "$auto_findings" ]; then
+		echo "request-gate-review: Copilot reviews since $since with findings in the body:"
+		while IFS= read -r line; do echo "request-gate-review:   $line"; done <<<"$auto_findings"
+	fi
+	[ "$auto_status" = unread ] || auto_status="$auto_status$note"
 }
 
 if [ "$ci_only" -eq 1 ]; then

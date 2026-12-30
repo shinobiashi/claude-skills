@@ -902,7 +902,12 @@ FAKE_PENDING_INITIAL=1 FAKE_RUNS=pass run 5 --ci-only --since "$T0" --timeout 45
 check "pending for good: bounded by --timeout, to the second" napped 450
 check "pending for good: says a review may still come" has "after 450s Copilot is still a pending reviewer"
 check "pending for good: exit 0" rc_is 0
-check "pending for good: none so far" has "^COPILOT-AUTO=0 reviews, 0 with findings$"
+check "pending for good: the line does not read as none" has "^COPILOT-AUTO=0 reviews, 0 with findings, still pending$"
+FAKE_PENDING_INITIAL=1 FAKE_PENDING_UNTIL=17 FAKE_RUNS=pass FAKE_AUTO="16,$HEAD,now,findings" run 5 --ci-only --since "$T0"
+check "a review at --timeout restarts the window: 900 + 300" napped 1200
+check "a review at --timeout: no longer pending" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+FAKE_RR_FAIL="1-" FAKE_RUNS=pass run 5 --ci-only --since "$T0" --timeout 450
+check "list unreadable for good: says so in the line" has "^COPILOT-AUTO=0 reviews, 0 with findings, pending unknown$"
 FAKE_RR_FAIL="1" FAKE_RUNS=pass run 5 --ci-only --since "$T0"
 check "unreadable list: not taken for an empty one, looked at again" napped 360
 
@@ -936,6 +941,34 @@ check "no gate-threads.sh: unread" has "^COPILOT-AUTO=unread$"
 check "no gate-threads.sh: names the path" has "gate-threads.sh not found or not executable: $W/none.sh"
 FAKE_RUNS=pass FAKE_AUTO="1,$OLD,now,findings" FAKE_REVIEWS_FAIL_AT="1 2" run 5 --ci-only --since "$T0"
 check "looks that fail: the review is still counted" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+check "looks that fail: the wait goes on (120 to the review, then 300)" napped 420
+FAKE_RUNS=pass FAKE_AUTO="7,$OLD,now,findings 10,$HEAD,now,findings" run 5 --ci-only --since "$T0"
+check "a review only the last read finds: the wait goes on to the next one" has "^COPILOT-AUTO=2 reviews, 2 with findings$"
+check "a review only the last read finds: its URL is printed once" test "$(grep -c "pullrequestreview-101 " <<<"$OUT")" -eq 1
+FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,now,findings" run 5 --ci-only --since 2099-01-01T00:00:00Z
+check "T in the future: unread, not none" has "^COPILOT-AUTO=unread$"
+check "T in the future: says so" has "2099-01-01T00:00:00Z is in the future"
+check "T in the future: no wait" napped 0
+
+echo "== --ci-only --since: a byte that is not UTF-8 in what gate-threads.sh prints"
+BAD="$(printf '\377')"
+UTF8=""
+for loc in en_US.UTF-8 ja_JP.UTF-8 C.UTF-8; do
+	# A locale in which that byte changes what awk does.
+	if [ "$(LC_ALL="$loc" awk '/^x.*y$/ { print "read" }' <<<"x${BAD}y" 2>/dev/null)" != read ]; then UTF8="$loc"; break; fi
+done
+if [ -n "$UTF8" ]; then
+	cat > "$W/bin/gt-bytes.sh" <<'EOS'
+#!/usr/bin/env bash
+printf '=== review 101 2026-01-01T00:00:11Z 2222222 (not head) has_findings=true ===\nhttps://x/101\nx\377y\n'
+EOS
+	chmod +x "$W/bin/gt-bytes.sh"
+	LC_ALL="$UTF8" GATE_THREADS="$W/bin/gt-bytes.sh" FAKE_RUNS=pass FAKE_AUTO="1,$OLD,now,findings" run 5 --ci-only --since "$T0" --copilot-settle 0
+	check "bytes ($UTF8): counted" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+	check "bytes ($UTF8): exit 0" rc_is 0
+else
+	echo "  skip - no locale here in which awk trips over that byte"
+fi
 
 echo "== --ci-only without --since: the CI only, as before"
 FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,now,findings" run 5 --ci-only
