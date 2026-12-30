@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Helper for dev-cycle's gate-round bookkeeping: the push that ends a round
-# (Step 7-6) and the "reflect on GitHub" step that follows it (Step 7-7).
+# (Step 7-6), the "reflect on GitHub" step that follows it (Step 7-7), and the
+# rows of the log in the state file (every step).
 #
 # A gate round used to be a hand-typed sequence of ~8 commands (capture T,
 # push, one `gate-threads.sh done|reply` per thread, `gh pr comment`, check
@@ -59,6 +60,15 @@
 #      the destination of `git push -u <remote> <branch>`, and with
 #      push.default=upstream that was the upstream of the branch: a branch
 #      made from origin/main without --no-track was pushed to main.
+#   9. The time of a log row comes from the clock, not from the caller. Rows
+#      typed by hand carried guessed times, and one PR had to correct them
+#      twice (issue #75). `log` adds one row right after the last row of the
+#      `## ログ` table, or writes nothing: where it cannot tell which row is
+#      the last one (a second `## ログ`, a table cut in two by a blank line,
+#      text right under the table), or where the column is not in JST, it
+#      names the line and stops. JST is written as the POSIX TZ JST-9: with
+#      a zone name, `date` prints UTC and exits 0 where the zone data is
+#      missing.
 #
 # Usage:
 #   gate-round.sh push [<branch>] [--remote <name>] [--allow-closed-pr]
@@ -95,19 +105,37 @@
 #       round, such as after the final report: unlike publish, it does not
 #       check that the local HEAD is the PR head.
 #
+#   gate-round.sh log <STATE_FILE> <STEP> <TEXT>
+#       Add the row `| <now in JST> | <STEP> | <TEXT> |` to the end of the
+#       `## ログ` table of STATE_FILE, and print it. STEP and TEXT are one line
+#       each, given as they should read: every `|` in them is written as `\|`,
+#       so do not escape it yourself. The table needs three columns, the first
+#       headed 日時(JST). The rest of the file is kept byte for byte (a last
+#       line without a newline gets one when the row goes after it). While it
+#       writes, it holds the directory STATE_FILE.lock; a second `log` waits
+#       for it up to 10 seconds. A STATE_FILE that is a symbolic link is
+#       refused.
+#
 #   --dry-run (anywhere) prints what would be done instead of doing it.
 #
 # Environment:
 #   GATE_THREADS  path to gate-threads.sh (default: the fix-copilot-review
 #                 skill next to this one)
 #
-# Reply / summary / body text is only ever read from files, never from the
-# command line, for the same quoting reasons as gate-threads.sh.
+# Text that goes to GitHub (replies, summary, body) is only ever read from
+# files, never from the command line, for the same quoting reasons as
+# gate-threads.sh. The row of `log` is one line for a local file and is taken
+# from the command line: put STEP and TEXT in single quotes, or the shell runs
+# what is between backquotes.
 set -euo pipefail
 
 # How long `publish` waits for GitHub to report the just-pushed HEAD as the PR head.
 HEAD_WAIT=60
 HEAD_STEP=5
+
+# How often `log` tries to take the lock of the state file, LOCK_STEP seconds apart.
+LOCK_TRIES=50
+LOCK_STEP=0.2
 
 DRY_RUN=0
 ARGS=()
@@ -553,6 +581,213 @@ cmd_publish() {
 	fi
 }
 
+# Where the next row of the log goes, from the state file on stdin. Prints
+#   ok <line of the last row> <lines in the file> <1 if the table is CRLF> .
+#   no <why there is no such place>
+# The final dot shows that the line was printed to its end. Names are compared
+# as strings: under LC_ALL=C they are only bytes.
+log_spot() {
+	LC_ALL=C awk '
+		function stop(why) { if (msg == "") msg = why }
+		function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+		{
+			line = $0
+			cr = sub(/\r$/, "", line)
+			text = trim(line)
+			heading = (line ~ /^#+([ \t]|$)/)
+			row = (line ~ /^ ? ? ?[|]/)
+		}
+		line ~ /^##[ \t]/ {
+			name = line
+			sub(/^##[ \t]+/, "", name)
+			if (trim(name) == "ログ") {
+				if (found) stop("a second `## ログ` in line " NR " (the first is in line " found ")")
+				else { found = NR; state = "before"; next }
+			}
+		}
+		heading { if (state != "") state = "done"; next }
+		state == "before" && row {
+			n = split(text, c, "|")
+			first = trim(c[2])
+			if (n != 5 || c[1] != "" || c[5] != "")
+				stop("the table in line " NR " does not have the three columns 日時(JST), ステップ, 内容")
+			else if (first != "日時(JST)" && first != "日時（JST）")
+				stop("the first column in line " NR " is not headed 日時(JST), so a time in JST does not belong there")
+			crlf = cr
+			state = "rule"
+			next
+		}
+		state == "rule" {
+			rule = text
+			gsub(/[ \t]/, "", rule)
+			if (rule !~ /^[|]:?-+:?[|]:?-+:?[|]:?-+:?[|]$/)
+				stop("line " NR " is not the |---|---|---| line of the table above it")
+			last = NR
+			state = "rows"
+			next
+		}
+		state == "rows" {
+			if (row) { last = NR; next }
+			if (text != "") stop("text right under the last row of the table, in line " NR " (put a blank line between them)")
+			state = "after"
+			next
+		}
+		state == "after" && row {
+			stop("the table goes on after a blank line, in line " NR " (remove the blank line above it, or give the second table a heading of its own)")
+		}
+		END {
+			if (!found) stop("no `## ログ` heading")
+			if (!last) stop("no table under `## ログ`")
+			if (msg != "") print "no " msg
+			else print "ok " last " " NR " " crlf " ."
+		}
+	'
+}
+
+# Read the answer of log_spot for file $1 into LOG_LAST, LOG_LINES and LOG_CR.
+# $2 is the name to show.
+find_log_spot() {
+	local spot form='^ok ([0-9]+) ([0-9]+) ([01]) \.$'
+	spot="$(log_spot < "$1")" || die "could not read the log table of $2 (awk failed); nothing was written"
+	case "$spot" in
+		"no "*) die "nothing was written to $2: ${spot#no }" ;;
+	esac
+	[[ "$spot" =~ $form ]] || die "could not read the log table of $2 (awk answered: $spot); nothing was written"
+	LOG_LAST="${BASH_REMATCH[1]}"
+	LOG_LINES="${BASH_REMATCH[2]}"
+	LOG_CR="${BASH_REMATCH[3]}"
+}
+
+# The current time in JST, checked for its form: a `date` that fails, or
+# prints something else, must not reach the log.
+log_now() {
+	local now
+	now="$(LC_ALL=C TZ=JST-9 date '+%Y-%m-%d %H:%M')" || die "could not read the time (date failed); nothing was written"
+	case "$now" in
+		[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\ [0-9][0-9]:[0-9][0-9]) ;;
+		*) die "could not read the time (date answered: $now); nothing was written" ;;
+	esac
+	echo "$now"
+}
+
+size_of() {
+	local n
+	n="$(LC_ALL=C wc -c < "$1")" || return 1
+	n="${n//[[:space:]]/}"
+	case "$n" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	echo "$n"
+}
+
+# The lock is a directory next to the state file; the working copies are in
+# it, on the same file system, so the last step is one rename.
+LOG_LOCK=""
+log_unlock() {
+	[ -n "$LOG_LOCK" ] || return 0
+	rm -f "$LOG_LOCK/old" "$LOG_LOCK/row" "$LOG_LOCK/new"
+	rmdir "$LOG_LOCK" 2>/dev/null || true
+	LOG_LOCK=""
+}
+
+log_take_lock() {
+	local lock="$1" tries=0 err
+	trap log_unlock EXIT
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 141' PIPE
+	trap 'exit 143' TERM
+	while :; do
+		if err="$(mkdir "$lock" 2>&1)"; then
+			LOG_LOCK="$lock"
+			return 0
+		fi
+		tries=$((tries + 1))
+		# Not there and not to be made: waiting would not help.
+		if [ ! -e "$lock" ] && [ ! -w "$(dirname "$lock")" ]; then
+			tries="$LOCK_TRIES"
+		fi
+		[ "$tries" -lt "$LOCK_TRIES" ] \
+			|| die "could not take the lock $lock ($err); nothing was written. If no other gate-round.sh log is running, one was killed and left it: delete that directory"
+		sleep "$LOCK_STEP"
+	done
+}
+
+check_log_text() {
+	local what="$1" text="$2"
+	case "$text" in
+		*$'\n'*|*$'\r'*) die "$what must be one line; nothing was written" ;;
+	esac
+	[ -n "${text//[[:space:]]/}" ] || die "$what is empty; nothing was written"
+}
+
+# The row, with every | in the two cells escaped. The replacement is in a
+# variable: how a backslash written in the expansion itself is read differs
+# between bash versions.
+log_row() {
+	local bar='\|'
+	printf '| %s | %s | %s |' "$1" "${2//|/$bar}" "${3//|/$bar}"
+}
+
+cmd_log() {
+	[ $# -ge 1 ] || usage
+	[ $# -eq 3 ] || die "log takes a state file, a step and a text (each in single quotes), got $# arguments; nothing was written"
+	local shown="$1" step="$2" text="$3" file row now eol=$'\n'
+	check_log_text "the step" "$step"
+	check_log_text "the text" "$text"
+	# The rename below would replace the link and leave the file it names as it was.
+	[ ! -L "$shown" ] || die "the state file is a symbolic link; pass the file it points to: $shown"
+	require_file "state file" "$shown"
+	[ -w "$shown" ] || die "the state file is not writable: $shown"
+	case "$shown" in
+		/*) file="$shown" ;;
+		*) file="$PWD/$shown" ;;
+	esac
+
+	if [ "$DRY_RUN" -eq 1 ]; then
+		find_log_spot "$file" "$shown"
+		now="$(log_now)" || exit 1
+		log_row "$now" "$step" "$text"
+		echo
+		echo "gate-round: dry run: nothing was written (the row would go after line $LOG_LAST of $shown)" >&2
+		return 0
+	fi
+
+	log_take_lock "$file.lock"
+	local old="$LOG_LOCK/old" add="$LOG_LOCK/row" new="$LOG_LOCK/new"
+	# `new` starts as a copy for the mode of the file; its content is replaced.
+	{ cp -p "$file" "$old" && cp -p "$old" "$new"; } || die "could not copy $shown; nothing was written"
+	find_log_spot "$old" "$shown"
+	[ "$LOG_CR" -eq 0 ] || eol=$'\r\n'
+	# Read with the lock held, so the rows are in the order of their times.
+	now="$(log_now)" || exit 1
+	row="$(log_row "$now" "$step" "$text")"
+	{
+		# The last row is the last line of a file that does not end in a newline.
+		if [ "$LOG_LAST" -eq "$LOG_LINES" ] && [ -n "$(LC_ALL=C tail -c 1 "$old")" ]; then
+			printf '%s' "$eol"
+		fi
+		printf '%s%s' "$row" "$eol"
+	} > "$add" || die "could not write in $LOG_LOCK; nothing was written to $shown"
+	{
+		LC_ALL=C head -n "$LOG_LAST" "$old" && cat "$add" && LC_ALL=C tail -n "+$((LOG_LAST + 1))" "$old"
+	} > "$new" || die "could not write in $LOG_LOCK; nothing was written to $shown"
+
+	# The tools above can fail without saying so: the new version has to be the
+	# old one plus the row, with the row on a line of its own.
+	local old_size add_size new_size got
+	{ old_size="$(size_of "$old")" && add_size="$(size_of "$add")" && new_size="$(size_of "$new")"; } \
+		|| die "could not check the new version of $shown; nothing was written"
+	[ "$new_size" -eq $((old_size + add_size)) ] \
+		|| die "the new version of $shown is $new_size bytes, not $old_size + $add_size; nothing was written"
+	got="$(LC_ALL=C sed -n "$((LOG_LAST + 1))p" "$new")" || got=""
+	[ "${got%$'\r'}" = "$row" ] || die "the row did not get a line of its own in the new version of $shown; nothing was written"
+	cmp -s "$file" "$old" || die "$shown was changed by something else in the meantime; nothing was written. Run log again"
+	mv -f "$new" "$file" || die "could not replace $shown"
+	log_unlock
+	printf '%s\n' "$row"
+}
+
 sub="${1:-}"
 [ -n "$sub" ] || usage
 shift || true
@@ -561,6 +796,7 @@ case "$sub" in
 	push) cmd_push "$@" ;;
 	publish) cmd_publish "$@" ;;
 	body) cmd_body "$@" ;;
+	log) cmd_log "$@" ;;
 	-h|--help|help) usage ;;
 	*) echo "gate-round: unknown command: $sub" >&2; usage ;;
 esac

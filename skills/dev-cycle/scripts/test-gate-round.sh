@@ -793,9 +793,345 @@ expect "... nor is the edit tried" calls_are "gh pr comment 3 --body-file $W/sum
 expect "... says the body is not replaced yet" has "the PR body is not replaced yet"
 expect "... and prints the line that replaces it" has_line "$LINE"
 
+echo "== log: one row at the end of the log table (issue #75)"
+ST="$W/state/dev-cycle.md"
+mkdir -p "$W/state" "$W/fakes"
+# A fake `date` for a fixed moment, 2025-12-12 15:30 UTC (already the 13th in
+# JST). It leaves TZ to the real one: GNU date takes -d @N, BSD date -r N.
+REAL_DATE="$(command -v date)"
+cat > "$W/fakes/date" <<FAKE
+#!/usr/bin/env bash
+"$REAL_DATE" -d @1765553400 "\$@" 2>/dev/null || "$REAL_DATE" -r 1765553400 "\$@"
+FAKE
+chmod +x "$W/fakes/date"
+AT="2025-12-13 00:30"
+logrun() { PATH="$W/fakes:$PATH" run log "$@"; }
+
+state() { # the usual state file; what follows the table comes from stdin
+	{
+		printf '%s\n' '# dev-cycle 状態: feat/x' '- PR: 未作成' '' '## ログ' \
+			'| 日時(JST) | ステップ | 内容 |' '|---|---|---|' \
+			'| 2025-12-12 10:05 | 1 | 計画承認 |' '| 2025-12-12 | 2 | 実装 |'
+		cat
+	} > "$ST"
+}
+# The file is what it was, plus $2 as line $1 (line for line, and in bytes).
+row_added() {
+	local want="$W/want.md"
+	{ head -n "$(($1 - 1))" "$W/before.md"; printf '%s\n' "$2"; tail -n "+$1" "$W/before.md"; } > "$want"
+	cmp -s "$want" "$ST"
+}
+keep()       { cp "$ST" "$W/before.md"; }
+untouched()  { cmp -s "$W/before.md" "$ST"; }
+no_lock()    { [ -f "$ST" ] && [ ! -e "$ST.lock" ]; }
+no_row()     { hasnt '^| '; }
+# refused NAME MESSAGE ARG...: exit 1 with that message, no row, the file as it was.
+refused() {
+	local name="$1" msg="$2"
+	shift 2
+	keep
+	logrun "$@"
+	expect "$name: exit 1" rc_is 1
+	expect "... says why ($name)" has "^gate-round: .*$msg"
+	expect "... prints no row ($name)" no_row
+	expect "... leaves the file as it was ($name)" untouched
+	expect "... and no lock behind ($name)" no_lock
+}
+
+state </dev/null
+keep
+logrun "$ST" 2 'green'
+expect "log exits 0" rc_is 0
+expect "log prints the row it wrote, with the time in JST, and nothing else" [ "$OUT" = "| $AT | 2 | green |" ]
+expect "... and adds exactly that line after the last row" row_added 9 "| $AT | 2 | green |"
+expect "... and leaves no lock behind" no_lock
+expect "... and calls neither gh nor gate-threads.sh" no_posts
+keep
+logrun "$ST" 3 'R1'
+expect "the next row goes after the one before it" row_added 10 "| $AT | 3 | R1 |"
+
+state </dev/null
+keep
+TZ=America/New_York logrun "$ST" 2 'tz'
+expect "the TZ of the caller does not move the time" row_added 9 "| $AT | 2 | tz |"
+B4="$(TZ=JST-9 "$REAL_DATE" '+%Y-%m-%d %H:%M')"
+run log "$ST" 2 'now'
+A4="$(TZ=JST-9 "$REAL_DATE" '+%Y-%m-%d %H:%M')"
+now_row() { has_line "| $B4 | 2 | now |" || has_line "| $A4 | 2 | now |"; }
+expect "with the real clock, the time is now" now_row
+
+# The text goes in as given, apart from the |.
+state </dev/null
+keep
+# shellcheck disable=SC2016,SC1003
+logrun "$ST" '7|8' 'a|b `x|y` \| $HOME \n \t & "q" %s it'\''s \'
+# shellcheck disable=SC2016
+expect "every | becomes \\|, and nothing else changes" row_added 9 "| $AT | 7\\|8 | "'a\|b `x\|y` \\| $HOME \n \t & "q" %s it'\''s \ |'
+state </dev/null
+keep
+logrun "$ST" 2 '-n'
+expect "a text that looks like an option is a text" row_added 9 "| $AT | 2 | -n |"
+
+echo "== log: where the row goes"
+printf '\n## 保留\n| ID | 理由 |\n|---|---|\n| G1-1 | Low |\n' | state
+keep
+logrun "$ST" 7 'G1'
+expect "a section after the table, with a table of its own, stays below the row" row_added 9 "| $AT | 7 | G1 |"
+printf '## 次\ntext\n' | state
+keep
+logrun "$ST" 7 'G1'
+expect "a heading right under the table ends it" row_added 9 "| $AT | 7 | G1 |"
+printf '\n### 表\n| a |\n|---|\n| b |\n' | state
+keep
+logrun "$ST" 7 'G1'
+expect "so does a deeper heading" row_added 9 "| $AT | 7 | G1 |"
+printf '\nnote\n\n## 次' | state
+keep
+logrun "$ST" 7 'G1'
+expect "a last line without a newline, below the table, stays without one" row_added 9 "| $AT | 7 | G1 |"
+
+printf '# t\n\n## ログ\n\n| 日時（JST） | ステップ | 内容 |\n| --- | :---: | ---: |\n' > "$ST"
+keep
+logrun "$ST" 1 'first'
+expect "a table with no row yet, spaced and aligned, takes the first one" row_added 7 "| $AT | 1 | first |"
+
+state </dev/null
+printf '%s' "$(cat "$ST")" > "$W/nonl.md"
+cp "$W/nonl.md" "$ST"
+logrun "$ST" 2 'nl'
+{ cat "$W/nonl.md"; printf '\n| %s | 2 | nl |\n' "$AT"; } > "$W/want.md"
+expect "a last row without a newline gets one, and the row its own line" cmp -s "$W/want.md" "$ST"
+
+printf '\n## 次\n' | state
+LC_ALL=C awk '{ printf "%s\r\n", $0 }' "$ST" > "$W/crlf.md"
+cp "$W/crlf.md" "$ST"
+keep
+logrun "$ST" 2 'crlf'
+expect "a CRLF file gets a CRLF row" row_added 9 "| $AT | 2 | crlf |"$'\r'
+expect "... and the row is printed without the CR" [ "$OUT" = "| $AT | 2 | crlf |" ]
+
+# Bytes that are not UTF-8, under a locale where that stops sed (on macOS).
+BADLOC=""
+while read -r loc; do
+	if [ "$(printf 'a\377b\n' | LC_ALL="$loc" sed 's/a.*b/X/' 2>/dev/null)" != "X" ]; then BADLOC="$loc"; break; fi
+done <<<"$(locale -a 2>/dev/null | LC_ALL=C grep -i 'utf-*8')"
+if [ -n "$BADLOC" ]; then
+	printf '\n## \377 |\n' | state
+	printf '| 2025-12-12 | 2 | \377 |\n' > "$W/badrow"
+	{ head -n 8 "$ST"; cat "$W/badrow"; tail -n +9 "$ST"; } > "$W/bad.md"
+	cp "$W/bad.md" "$ST"
+	keep
+	LC_ALL="$BADLOC" logrun "$ST" 2 'bytes'
+	expect "bytes that are not UTF-8 do not stop it" row_added 10 "| $AT | 2 | bytes |"
+else
+	echo "  skip - no UTF-8 locale here in which a byte that is not UTF-8 stops sed"
+fi
+
+state </dev/null
+chmod 640 "$ST"
+logrun "$ST" 2 'mode'
+expect "the mode of the file is kept" [ -n "$(find "$ST" -perm 640)" ]
+chmod 644 "$ST"
+
+mkdir -p "$W/state/it's a=b"
+state </dev/null
+cp "$ST" "$W/state/it's a=b/-s.md"
+cd "$W/state/it's a=b" || exit 1
+keep
+logrun "-s.md" 2 'path'
+cp ./-s.md "$ST"
+cd "$W/repo" || exit 1
+expect "a relative path with a quote, a space, a = and a leading - works" row_added 9 "| $AT | 2 | path |"
+
+echo "== log: --dry-run"
+state </dev/null
+keep
+logrun "$ST" 2 'dry|run' --dry-run
+expect "log --dry-run exits 0" rc_is 0
+expect "... prints the row" has_line "| $AT | 2 | dry\\|run |"
+expect "... says after which line it would go" has "dry run: nothing was written (the row would go after line 8 of "
+expect "... and writes nothing" untouched
+printf '# t\n\n## ログ\n\ntext\n' > "$ST"
+refused "log --dry-run without a table" 'no table under' "$ST" 2 x --dry-run
+
+echo "== log: refusals write nothing"
+state </dev/null
+refused "an empty text" 'the text is empty' "$ST" 2 ''
+refused "a blank text" 'the text is empty' "$ST" 2 $' \t '
+refused "an empty step" 'the step is empty' "$ST" '' x
+refused "a text of two lines" 'the text must be one line' "$ST" 2 $'a\nb'
+refused "a text with a final newline" 'the text must be one line' "$ST" 2 $'a\n'
+refused "a text with a CR" 'the text must be one line' "$ST" 2 $'a\rb'
+refused "a step of two lines" 'the step must be one line' "$ST" $'2\n3' x
+refused "a missing text" 'log takes a state file, a step and a text .*got 2 arguments' "$ST" 2
+refused "a text that was not quoted" 'got 4 arguments' "$ST" 2 a b
+refused "a missing file" 'state file not found' "$W/state/none.md" 2 x
+expect "... which is not made" [ ! -e "$W/state/none.md" ]
+refused "a directory" 'state file not found' "$W/state" 2 x
+ln -s "$ST" "$W/state/link.md"
+refused "a symbolic link" 'the state file is a symbolic link' "$W/state/link.md" 2 x
+expect "... which stays a link" [ -L "$W/state/link.md" ]
+rm -f "$W/state/link.md"
+
+printf '# t\n\n| 日時(JST) | ステップ | 内容 |\n|---|---|---|\n' > "$ST"
+# shellcheck disable=SC2016
+refused "no log heading" 'no `## ログ` heading' "$ST" 2 x
+printf '# t\n\n## ログ\n\n## 次\n| 日時(JST) | ステップ | 内容 |\n|---|---|---|\n' > "$ST"
+# shellcheck disable=SC2016
+refused "no table under the log heading (one in the next section)" 'no table under `## ログ`' "$ST" 2 x
+printf '\n## ログ\n| 日時(JST) | ステップ | 内容 |\n|---|---|---|\n' | state
+# shellcheck disable=SC2016
+refused "two log headings" 'a second `## ログ` in line 10 (the first is in line 4)' "$ST" 2 x
+printf '\n| 2025-12-12 | 3 | R1 |\n' | state
+refused "a table cut in two by a blank line" 'goes on after a blank line, in line 10 ' "$ST" 2 x
+printf 'note\n' | state
+refused "text right under the table" 'text right under the last row of the table, in line 9 ' "$ST" 2 x
+for h in '日時(UTC)' '日時'; do
+	printf '## ログ\n| %s | ステップ | 内容 |\n|---|---|---|\n' "$h" > "$ST"
+	refused "a time column headed $h" 'the first column in line 2 is not headed 日時(JST)' "$ST" 2 x
+done
+printf '## ログ\n| 日時(JST) | 内容 |\n|---|---|\n' > "$ST"
+refused "a table of two columns" 'the table in line 2 does not have the three columns' "$ST" 2 x
+printf '## ログ\n| 日時(JST) | ステップ | 内容 |\n| 2025-12-12 | 1 | a |\n' > "$ST"
+refused "a header without its |---| line" 'line 3 is not the |---|---|---| line' "$ST" 2 x
+
+if [ "$(id -u)" -ne 0 ]; then
+	state </dev/null
+	chmod 444 "$ST"
+	refused "a read-only file" 'the state file is not writable' "$ST" 2 x
+	chmod 644 "$ST"
+	chmod 555 "$W/state"
+	refused "a read-only directory" 'could not take the lock .*nothing was written' "$ST" 2 x
+	expect "... without waiting for it" [ -z "$(sleeps)" ]
+	chmod 755 "$W/state"
+else
+	echo "  skip - running as root, for whom nothing is read-only"
+fi
+
+echo "== log: a tool that fails"
+# A tool can fail with no output, after half of its output or after all of it,
+# or exit 0 with half of it or none. Whichever it is, the file must stay as it was.
+mkdir -p "$W/broken"
+# shellcheck disable=SC2016
+broken() { # TOOL MODE
+	local real
+	real="$(command -v "$1")"
+	rm -f "$W/broken"/*
+	{
+		echo '#!/usr/bin/env bash'
+		case "$2" in
+			fail) echo 'exit 1' ;;
+			half) printf 'out="$(%q "$@")"; printf "%%s" "${out:0:$((${#out} / 2))}"; exit 1\n' "$real" ;;
+			cut) printf 'out="$(%q "$@")"; printf "%%s" "${out:0:$((${#out} / 2))}"\n' "$real" ;;
+			late) printf '%q "$@"; exit 1\n' "$real" ;;
+			silent) echo 'exit 0' ;;
+		esac
+	} > "$W/broken/$1"
+	chmod +x "$W/broken/$1"
+}
+printf '\n## 次\ntext\n' | state
+keep
+for tool in awk date head tail cat wc sed; do
+	for mode in fail half late cut silent; do
+		broken "$tool" "$mode"
+		PATH="$W/broken:$W/fakes:$PATH" run log "$ST" 2 'x'
+		expect "$tool ($mode): exit is not 0" rc_not 0
+		expect "... prints no row ($tool, $mode)" no_row
+		expect "... and leaves the file as it was ($tool, $mode)" untouched
+		expect "... and no lock behind ($tool, $mode)" no_lock
+	done
+done
+for t in cp-fail cp-late cmp-fail mv-fail; do
+	broken "${t%-*}" "${t#*-}"
+	PATH="$W/broken:$W/fakes:$PATH" run log "$ST" 2 'x'
+	expect "$t: exit is not 0" rc_not 0
+	expect "... prints no row ($t)" no_row
+	expect "... and leaves the file as it was ($t)" untouched
+	expect "... and no lock behind ($t)" no_lock
+done
+broken wc fail
+PATH="$W/broken:$W/fakes:$PATH" run log "$ST" 2 'x'
+expect "a size that cannot be read is named as the reason" has "^gate-round: could not check the new version of "
+broken cmp fail
+PATH="$W/broken:$W/fakes:$PATH" run log "$ST" 2 'x'
+expect "a file that something else changed meanwhile is not overwritten" has "was changed by something else in the meantime; nothing was written"
+# Without the newline, the row would end up on the line of the last row.
+cp "$W/nonl.md" "$ST"
+keep
+broken tail silent
+PATH="$W/broken:$W/fakes:$PATH" run log "$ST" 2 'x'
+expect "a last row whose missing newline is not seen: refused" has "the row did not get a line of its own"
+expect "... and the file stays as it was" untouched
+
+echo "== log: two at a time"
+state </dev/null
+keep
+mkdir "$ST.lock"
+logrun "$ST" 2 'x'
+expect "a lock that stays: exit 1" rc_is 1
+expect "... names the directory to delete" has "could not take the lock $ST.lock .*delete that directory"
+expect "... after about 10 seconds of waiting" [ "$(LC_ALL=C grep -c '^sleep 0.2$' <<<"$(sleeps)")" -eq 49 ]
+expect "... leaves the file as it was" untouched
+expect "... and does not remove the lock of the other one" [ -d "$ST.lock" ]
+rmdir "$ST.lock"
+
+# The first log is held right before its last step (or at its first copy); the
+# second one, with the real sleep, has to wait for it. Every wait has an end.
+mkdir -p "$W/held"
+held() { # TOOL
+	rm -f "$W/held"/* "$W/at" "$W/go"
+	cat > "$W/held/$1" <<HELD
+#!/usr/bin/env bash
+: > "$W/at"
+n=0
+while [ ! -e "$W/go" ] && [ "\$n" -lt 200 ]; do /bin/sleep 0.05; n=\$((n + 1)); done
+exec "$(command -v "$1")" "\$@"
+HELD
+	chmod +x "$W/held/$1"
+}
+await() { local n=0; while [ ! -e "$1" ] && [ "$n" -lt 200 ]; do /bin/sleep 0.05; n=$((n + 1)); done; [ -e "$1" ]; }
+NOSLEEP="$W/nosleep"
+mkdir -p "$NOSLEEP"
+printf '#!/bin/sh\nexec /bin/sleep "$@"\n' > "$NOSLEEP/sleep"
+chmod +x "$NOSLEEP/sleep"
+
+held mv
+PATH="$W/held:$W/fakes:$PATH" "$SCRIPT" log "$ST" 2 'first' > "$W/o1" 2>&1 &
+P1=$!
+expect "the first log gets to its last step" await "$W/at"
+{ PATH="$NOSLEEP:$W/fakes:$PATH" "$SCRIPT" log "$ST" 3 'second'; echo "rc=$?" > "$W/done2"; } > "$W/o2" 2>&1 &
+P2=$!
+/bin/sleep 1
+expect "the second waits while the first holds the lock" [ ! -e "$W/done2" ]
+expect "... and nothing is written yet" untouched
+: > "$W/go"
+wait "$P1"; R1=$?
+wait "$P2"
+expect "the first one succeeds" [ "$R1" -eq 0 ]
+expect "the second one succeeds" [ "$(cat "$W/done2")" = "rc=0" ]
+printf '| %s | 2 | first |\n| %s | 3 | second |\n' "$AT" "$AT" > "$W/two"
+cat "$W/before.md" "$W/two" > "$W/want.md"
+expect "both rows are there, in order" cmp -s "$W/want.md" "$ST"
+expect "... and no lock is left" no_lock
+
+state </dev/null
+keep
+held cp
+PATH="$W/held:$W/fakes:$PATH" "$SCRIPT" log "$ST" 2 'stopped' > "$W/o1" 2>&1 &
+P1=$!
+expect "a log that is stopped halfway: it holds the lock" await "$W/at"
+expect "... the lock is there" [ -d "$ST.lock" ]
+kill -TERM "$P1"
+: > "$W/go"
+wait "$P1"; R1=$?
+expect "... exits 143" [ "$R1" -eq 143 ]
+expect "... leaves the file as it was (stopped)" untouched
+expect "... and no lock behind (stopped)" no_lock
+
 run help
 expect "help lists the body command" has "gate-round.sh body <PR> <FILE>"
 expect "help lists publish --body" has "\[--body <FILE>\]"
+expect "help lists the log command" has "gate-round.sh log <STATE_FILE> <STEP> <TEXT>"
 
 echo
 echo "passed=$PASS failed=$FAIL"
