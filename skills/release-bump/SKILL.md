@@ -111,7 +111,7 @@ R=<Base directory for this skill>/scripts/release-bump.sh
 - `check` は readme.txt の各セクションの語数を、WordPress.org の readme パーサー（`plugin-directory/readme/class-parser.php`）と同じ数え方で数える。
   上限は changelog と FAQ が 5,000 語、それ以外のセクションが 2,500 語（Upgrade Notice は無制限。知らない見出しのセクションは Description に足される）。
   上限の 90%（changelog なら 4,500 語）を超えると WARN を出す。WARN なので `check` の exit は変わらない
-- bash 3.2 / BSD awk で動く（Ubuntu の bash 5・mawk でも確認）。`bash scripts/test-release-bump.sh` でシナリオテスト（263 件）
+- bash 3.2 / BSD awk で動く（Ubuntu の bash 5・mawk でも確認）。`bash scripts/test-release-bump.sh` でシナリオテスト（271 件）
 
 ## モード
 
@@ -181,7 +181,7 @@ release ブランチの worktree（または release ブランチ上）で `chec
 | `MISSING heading` | changelog の見出しが無い | `bump` をやり直すか見出しを手で足す |
 | `MISSING code PRs without a changelog reference` | 載っていない PR | 読んで、本当に無ければ `add`、番号無しで載っていれば `--skip` |
 | `BEHIND n` | main が先に進んでいる | `sync` |
-| `WARN translation calls` | 前タグ以降に翻訳呼び出しが増えたのに、HEAD の `.pot` が変わっていない、または作り直した後に翻訳呼び出しを変えたコミットがある（sha を列挙） | POT 再生成（別コミット）。作り直し済みで全コミットがその前なら `OK` になり、作り直したコミットを挙げる。判定は HEAD（release ブランチ）で行うので、main にまだ無い再生成コミットも数える。`.pot` のヘッダーだけを変えたコミット（bump で `Project-Id-Version` を直したものなど）は作り直しと数えず、それしか無いとき（作り直しを戻して、中身が前タグと同じときも）は `no .pot change outside the header of …` と出す。2 つの作り直しを合わせた merge も作り直しと数えず、両側の作り直しを挙げる（どちらの側でも作り直していない文字列は、merge の後も POT に無い）。作り直してもヘッダーの外が変わらなければ（呼び出しの行は変わったが、文字列も行番号も同じ）、または merge の途中で作り直したときは、この WARN が残りうるので、作り直した結果を見て、足りない文字列が無いことを確かめる |
+| `WARN translation calls` | 前タグ以降に翻訳呼び出しが増えたのに、HEAD の `.pot` が変わっていない、または作り直した後に翻訳呼び出しを変えたコミットがある（sha を列挙） | POT 再生成（別コミット）。作り直し済みで全コミットがその前なら `OK` になり、作り直したコミットを挙げる。判定は HEAD（release ブランチ）で行うので、main にまだ無い再生成コミットも数える。`.pot` のヘッダーだけを変えたコミット（bump で `Project-Id-Version` を直したものなど）は作り直しと数えず、それしか無いとき（作り直しを戻して、中身が前タグと同じときも）は `no .pot change outside the header of …` と出す。2 つの作り直しを合わせた merge も作り直しと数えず、両側の作り直しを挙げる（どちらの側でも作り直していない文字列は、merge の後も POT に無い）。作り直してもヘッダーの外が変わらなければ（呼び出しの行は変わったが、文字列も行番号も同じ）、または merge の途中で作り直したときは、この WARN が残りうるので、作り直した結果を見て、足りない文字列が無いことを確かめる。逆に、merge の衝突を解くときに落とした `.pot` の項目は見つけない（`OK` になりうる）。POT の衝突は、片方を選ばずに作り直して解く |
 | `WARN <pot>: Project-Id-Version '…' does not end in x.y.z`（または `has no Project-Id-Version`） | git が追跡する `.pot` のヘッダーの版数が、プラグインの版数と違うか、書かれていない（プラグインのディレクトリの直下の `vendor/`・`node_modules/`・`dist/` と、下にある別のプラグインの分は見ない）。`bump` はここを書かないので、直すまで毎回出る。`.po` は見ない | POT を作り直すか、その 1 行を直す。どちらも配布物の変更なので、リポジトリの規約に無ければ、bump PR に含めるかを確認する。exit は変わらない |
 | `WARN readme.txt Upgrade Notice has '= a.b.c =' (the previous release) and no '= x.y.z ='` | 前の版（`--since`、既定は前タグの時点のプラグインの `Version:`）には Upgrade Notice があるのに、新しい版には無い。見出しは版数だけのもの（`= x.y.z =`）に限る（wordpress.org のパーサーは見出し全体を版数として読む）。前の版にも無ければ、何も出さない | 要る版なら 1 文を起草し、承認を得て足す。要らない版ならそのままでよい。exit は変わらない |
 | `WARN heading` | 見出しが `= x.y.z - YYYY-MM-DD =` でも `= x.y.z =` でもない | デプロイ workflow の抽出に合わせて直す |

@@ -492,8 +492,8 @@ changelog_heading() { # $1 = version; its first changelog heading, empty when th
 # at a line that begins with '==' or '##' (not '###'), and in it a line that
 # begins with '=' or '#' is a heading. The parser keys the notices by the whole
 # heading, so '= 1.2.3 =' is the notice of 1.2.3 and '= 1.2.3 - <date> =' is not.
-# (Not read as there: a heading without text, which the parser drops, one inside
-# a `...` block, and bold lines as headings.)
+# (Not read as there: a heading with another right below it, which the parser
+# drops, one inside a `...` block, and bold lines as headings.)
 upgrade_notice_headings() {
 	LC_ALL=C awk '
 		{
@@ -871,7 +871,8 @@ pot_body_at() { # $1 = commit, $2 = .pot (relative to the root)
 #   - a merge with a body of its own: two regens put together. Go on from every
 #     parent. The merge is no regen: a string that neither side regenerated for is
 #     in its history but not in the file. (So one regenerated while merging is not
-#     seen: a warning too many rather than a missed string.)
+#     seen: a warning too many rather than a missed string.) An entry that was lost
+#     in resolving a conflict is not noticed: its regen is still in the history.
 #   - else it is a regen.
 # Prints nothing when there is none.
 pot_regens() { # $1 = since, $2 = .pot (relative to the root)

@@ -976,6 +976,18 @@ run check
 expect "pot regen: a string between the regen and a header-only commit is named" \
 	says "WARN     translation calls changed after $POT was last regenerated ($(git log -1 --format='%h %cs' "$R")): $LATE — regenerate the POT"
 
+# two regens: the older one is only read as a parent, the .pot of <since> only to compare
+pot_repo
+printf "<?php\necho __( 'New', 'potted' );\n" > a.php; pot_text 1.0.0 3 "$NEW" > "$POT"; commit "feat: new string"
+pot_text 1.0.0 9 "$NEW" > "$POT"; commit "chore: regenerate the POT"
+for at in "HEAD~1:$POT" "1.0.0:$POT"; do
+	BLOB="$(git rev-parse "$at")"; BLOB=".git/objects/${BLOB:0:2}/${BLOB:2}"
+	mv "$BLOB" "$W/blob"
+	run check
+	mv "$W/blob" "$BLOB"
+	expect "pot regen: two regens, the .pot of ${at%%:*} cannot be read: check stops" unreadable
+done
+
 pot_repo
 printf "<?php\necho __( 'Potted', 'potted' );\n" > a.php; commit "refactor: move a call"
 pot_text 1.0.0 9 > "$POT"; commit "chore: regenerate the POT"; R="$(git rev-parse HEAD)"
@@ -1063,6 +1075,47 @@ pot_text 1.1.0 3 "$NEW$OWN_ENTRY" > "$POT"; commit "chore: bump"
 run check
 expect "pot regen: a string merged without a regen between two regens is named" \
 	says "WARN     translation calls changed after $POT was last regenerated $TWO: $FORGOT — regenerate the POT"
+
+# a newer string that is in the POT, and an older one of the merged branch that is not
+pot_repo
+printf "<?php\necho __( 'Own', 'potted' );\n" > own.php; pot_text 1.0.0 3 "$OWN_ENTRY" > "$POT"
+GIT_COMMITTER_DATE="2037-01-01T00:00:00Z" commit "feat: own string"; R="$(git rev-parse HEAD)"
+git merge -q --no-ff -m "merge forgot" forgot
+run check
+expect "pot regen: a string in the POT does not cover an older one that is not" \
+	says "WARN     translation calls changed after $POT was last regenerated ($(git log -1 --format='%h %cs' "$R")): $FORGOT — regenerate the POT"
+# the header set on one side before the two regens are merged
+pot_repo
+printf "<?php\necho __( 'Own', 'potted' );\n" > own.php; pot_text 1.0.0 3 "$OWN_ENTRY" > "$POT"; commit "feat: own string"; R="$(git rev-parse HEAD)"
+pot_text 1.1.0 3 "$OWN_ENTRY" > "$POT"; commit "chore: bump"
+git merge -q --no-commit side >/dev/null 2>&1
+pot_text 1.1.0 3 "$NEW$OWN_ENTRY" > "$POT"; commit "merge side"
+run check
+expect "pot regen: a header-only commit on one side of a merge of two regens: both are named" \
+	says "OK       2 added line(s) with translation calls since 1.0.0; $POT was regenerated after all of them ($(git log -1 --format='%h %cs' "$R"), $(git log -1 --format='%h %cs' "$R2"))"
+# Regenerated while merging: the merge is not taken for a regen, so the string is
+# asked for again (a warning too many). The commits before <since> are not named.
+regen_in_merge() { # side adds a string and no entry, work goes on; the merge has the entry
+	git checkout -q -B side
+	printf "<?php\necho __( 'New', 'potted' );\n" > a.php; commit "feat: new string"; SIDE="$(git rev-parse --short=7 HEAD)"
+	git checkout -q work
+	echo "* text" > notes.txt; commit "docs: notes"
+	git merge -q --no-commit side >/dev/null 2>&1
+	pot_text 1.0.0 3 "$1$NEW" > "$POT"; commit "merge side, regenerate the POT"
+}
+pot_repo
+regen_in_merge ""
+run check
+expect "pot regen: a regen made while merging is not seen, nor a commit before <since> named" regen_missing " outside the header of $POT"
+pot_text 1.0.0 3 "$NEW" > languages/z.pot; commit "chore: a second POT"; R="$(git rev-parse HEAD)"
+run check
+expect "pot regen: after a .pot changed only while merging, the next one is looked at" regen_ok "$R" languages/z.pot
+pot_repo
+printf "<?php\necho __( 'Own', 'potted' );\n" > own.php; pot_text 1.0.0 3 "$OWN_ENTRY" > "$POT"; commit "feat: own string"; R="$(git rev-parse HEAD)"
+regen_in_merge "$OWN_ENTRY"
+run check
+expect "pot regen: a regen that both sides of a merge come from is named once" \
+	says "WARN     translation calls changed after $POT was last regenerated ($(git log -1 --format='%h %cs' "$R")): $SIDE — regenerate the POT"
 
 # a regen that was undone, and an editor that rewrote the line endings
 pot_repo
@@ -1178,6 +1231,9 @@ id_scene '"Project-Id-Version: Potted, a name that msgcat wraps "\n"1.1.0\\n"\n'
 expect "project id: a value wrapped before the version is OK" says "$ID_OK"
 id_scene '"Project-Id-Version: "\r\n"Potted "\r\n"1.0.0\\n"\r\n'
 expect "project id: a value wrapped twice, CRLF, is read whole" id_stale 'Potted 1.0.0'
+{ printf 'msgid ""\nmsgstr ""\n"Project-Id-Version: Potted 1.1.0"\nmsgid "Potted"\nmsgstr ""\n'; } > "$POT"
+run check
+expect "project id: a header that ends without a line break ends at the next entry" says "$ID_OK"
 id_scene '"Project-Id-Version: Potted 1.1.0.1\\n"\n'
 expect "project id: 1.1.0.1 does not end in 1.1.0" id_stale 'Potted 1.1.0.1'
 id_scene '"Project-Id-Version: Potted 1.110\\n"\n'
