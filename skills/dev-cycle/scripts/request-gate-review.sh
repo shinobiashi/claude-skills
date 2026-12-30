@@ -119,6 +119,17 @@
 #   * a probe that answers counts every review up to then, so failures are
 #     counted only since the last probe that answered (PR #6 counted them
 #     all, and warned of a second review it had in fact seen).
+# - Copilot also reviews pushes nobody asked it to review, record commits
+#   included. On saai-knowledge PR #123 (2026-12-21) both bots had converged
+#   when a review with a finding arrived for the record commit, already behind
+#   the head by then: the final report was about to say "converged", because
+#   the wait before it was for the CI only. With --since, --ci-only goes on
+#   after the CI and waits for those reviews. They count whatever their
+#   commit. GitHub asks for the review of a push once the review before it is
+#   in, so the wait is measured from the last review seen, not from the push.
+#   From the request to the review it took 2m21s to 4m57s (the 30 reviews of
+#   7 PRs, 2026-12-21..30), too close to the 300s of --copilot-settle to stop
+#   there while Copilot is still listed as a pending reviewer.
 #
 # Usage:
 #   request-gate-review.sh <PR> [--copilot-only|--codex-only] [--request-codex]
@@ -126,6 +137,8 @@
 #                          [--wait-ci] [--ci-timeout SECONDS]
 #                          [--copilot-settle SECONDS]
 #   request-gate-review.sh <PR> --ci-only [--ci-timeout SECONDS]
+#                          [--since TIMESTAMP [--copilot-settle SECONDS]
+#                          [--timeout SECONDS]]
 #
 #   --wait-only   request nothing; only wait for the responses. For after a
 #                 manual request in the UI (exit 2), or to resume a wait that
@@ -162,6 +175,26 @@
 #                 --copilot-only, --codex-only, --request-codex or
 #                 --wait-only (exit 64). Size the outer background timeout
 #                 to --ci-timeout + 1 min.
+#   --ci-only --since TIMESTAMP
+#                 when the CI passed, or none appeared (a push of docs only
+#                 may start none), also wait for the Copilot reviews
+#                 submitted at or after TIMESTAMP, of any commit: until
+#                 --copilot-settle seconds have passed since the last new one
+#                 was seen (or since the CI wait ended), and then for as long
+#                 as a review is still owed (or that cannot be read), up to
+#                 --timeout seconds after the CI wait. Owed: Copilot is a
+#                 pending reviewer, or its last `review_requested` timeline
+#                 event is newer than its last review. The pending lists
+#                 alone are not enough: they never showed the request that a
+#                 push makes by itself (claude-skills PR #124, 2026-12-30:
+#                 empty from 16 s after it until the review). A review
+#                 that arrives by then restarts the window, so the wait can
+#                 end up to --copilot-settle seconds later than that.
+#                 --copilot-settle 0 looks once. Every review since TIMESTAMP
+#                 is counted, those already judged too: tell them apart by
+#                 the ID in the URL. Neither the reviews nor a failure to
+#                 read them changes the exit status: read the COPILOT-AUTO
+#                 line. Add 30 min to the outer background timeout.
 #
 # Prints `T=<UTC timestamp>` once the requests are out — record it, it is
 # what `gate-threads.sh list/status/bodies` needs to identify this round's
@@ -178,6 +211,17 @@
 #   COPILOT=responded|timeout|unregistered|not-waited
 #   CODEX=responded|timeout|request-failed|not-waited
 #   CI=passed|failed|none|timeout|head-moved|not-waited
+# and, with --ci-only --since, one more:
+#   COPILOT-AUTO=<n> reviews, <m> with findings   findings in the review body, as `gate-threads.sh
+#                                                 bodies` sees them; the URLs of the m are printed
+#                                                 above. Threads are not looked at: see `list`.
+#                                                 With ", still pending" at the end, a review was still
+#                                                 owed when --timeout ran out; with ", pending unknown",
+#                                                 that could not be read then. A review may still come
+#                                                 in both cases
+#   COPILOT-AUTO=unread       the reviews could not be read, or TIMESTAMP is in the future (stderr
+#                             says which): not "none"
+#   COPILOT-AUTO=not-waited   the CI failed, was still running, or the head moved
 #
 # Exit status:
 #   0  every bot being waited on responded to the current head (--ci-only:
@@ -203,6 +247,8 @@
 # requesting/confirming plus --timeout, plus --copilot-settle for each
 # Copilot review of the head that arrives after the others have responded.
 # Requires `jq` (not bundled with `gh`) and gh 2.88+ (for `@copilot`).
+# --ci-only --since also needs gate-threads.sh of the fix-copilot-review skill
+# next to this one (or GATE_THREADS, its path).
 set -euo pipefail
 
 pr="${1:?PR number required}"
@@ -279,12 +325,14 @@ command -v jq >/dev/null 2>&1 || {
 copilot_status=not-waited
 codex_status=not-waited
 ci_status=not-waited
+auto_status=not-waited
 
 # Prints the status lines and exits. DONE marks success only.
 finish() {
 	echo "COPILOT=$copilot_status"
 	echo "CODEX=$codex_status"
 	echo "CI=$ci_status"
+	if [ "$ci_only" -eq 1 ] && [ -n "$since" ]; then echo "COPILOT-AUTO=$auto_status"; fi
 	[ "$1" -eq 0 ] && echo DONE
 	exit "$1"
 }
@@ -446,7 +494,8 @@ wait_for_ci() {
 			if [ "$(gh pr view "$pr" --json mergeable --jq '.mergeable' 2>/dev/null)" = CONFLICTING ]; then
 				echo "request-gate-review: PR #$pr conflicts with its base, and GitHub runs no pull_request workflow until that is resolved: merge the base into the branch and push" >&2
 			# A repository with no CI at all has nothing to wait for: say so, so the next call drops the wait.
-			elif [ "$(own_workflows)" = 0 ]; then
+			# --ci-only --since goes on to wait for the reviews, so there is nothing to drop.
+			elif { [ "$ci_only" -eq 0 ] || [ -z "$since" ]; } && [ "$(own_workflows)" = 0 ]; then
 				echo "request-gate-review: $slug has no GitHub Actions workflow at all: if it has no CI, request without --wait-ci / --ci-only (dev-cycle skips Step 5 for a repository without CI)" >&2
 			fi
 			return 1
@@ -461,12 +510,19 @@ wait_for_ci() {
 	done
 }
 
+# --ci-only: the CI wait was all that was asked for, unless --since asks for
+# Copilot's own reviews too (below, once the probes are defined). "No CI
+# appeared" does not end that: a push of docs only may start none, and Copilot
+# reviews it all the same.
+ci_exit=0
 if [ "$wait_ci" -eq 1 ]; then
-	wait_for_ci || finish 3
+	wait_for_ci || ci_exit=3
 fi
-
-# --ci-only: the CI wait was all that was asked for.
-[ "$ci_only" -eq 1 ] && finish 0
+if [ "$ci_only" -eq 1 ] && [ -n "$since" ]; then
+	case "$ci_status" in passed|none) ;; *) finish "$ci_exit" ;; esac
+elif [ "$ci_only" -eq 1 ] || [ "$ci_exit" -ne 0 ]; then
+	finish "$ci_exit"
+fi
 
 # request_time is for confirming Copilot's own registration (taken right
 # before the requests, or an older still-pending request could be mistaken
@@ -596,6 +652,22 @@ copilot_pending() {
 	else
 		echo 0
 	fi
+}
+
+# 1 while a Copilot review is still to come, 0 when none is, F when that
+# could not be read. The request that a push makes by itself never shows in
+# the pending lists, so the timeline is asked too: 1 when the last request is
+# not older than the last review (or removal of a request). The request of the
+# next push follows the review before it within a second or two, so one in the
+# same second is newer; a review never answers a request that fast.
+copilot_review_owed() {
+	local p t
+	p="$(copilot_pending)"
+	[ "$p" != 1 ] || { echo 1; return 0; }
+	t="$(probe_raw "repos/$slug/issues/$pr/timeline" "([.[] | select(.event == \"review_requested\" and ((.requested_reviewer // {}) | $COPILOT)) | .created_at] | max // \"\") as \$asked
+		| ([.[] | select((.event == \"reviewed\" and ((.user // {}) | $COPILOT)) or (.event == \"review_request_removed\" and ((.requested_reviewer // {}) | $COPILOT))) | .submitted_at // .created_at] | max // \"\") as \$done
+		| if \$asked != \"\" and \$asked >= \$done then 1 else 0 end")"
+	if [ "$t" = 0 ]; then echo "$p"; else echo "$t"; fi
 }
 
 # Prints the evidence source showing Copilot's request registered, or
@@ -816,6 +888,116 @@ post_codex_request() {
 	done
 	return 1
 }
+
+# Reads the Copilot reviews submitted since $since with `gate-threads.sh
+# bodies`, which decides what a finding in a review body is (one definition,
+# there), and sets auto_status from its header lines, and auto_total to their
+# number. $1 is how many reviews the wait saw: fewer header lines than that
+# means that they were not understood, or not all listed, and must not read
+# as "none".
+auto_total=0
+auto_findings=""
+read_auto_reviews() {
+	local seen="$1" gt out="" tries=1 total findings
+	gt="${GATE_THREADS:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../fix-copilot-review/scripts/gate-threads.sh}"
+	auto_status=unread
+	if [ ! -x "$gt" ]; then
+		echo "request-gate-review: gate-threads.sh not found or not executable: $gt (install the fix-copilot-review skill, or set GATE_THREADS) — the $seen Copilot review(s) since $since were counted, not read" >&2
+		return 0
+	fi
+	while ! out="$("$gt" bodies "$pr" "$since")"; do
+		if [ "$tries" -ge "$PENDING_READS" ]; then
+			echo "request-gate-review: the Copilot reviews since $since could not be read ($tries times) — read them with: gate-threads.sh bodies $pr $since" >&2
+			return 0
+		fi
+		sleep "$PENDING_READ_STEP"
+		tries=$((tries + 1))
+	done
+	# "=== review <id> <time> <commit>[ (not head)] has_findings=<bool> ===",
+	# and the URL on the line below.
+	findings="$(LC_ALL=C awk '
+		/^=== review [0-9]+ [^ ]+ [0-9a-f]+( \(not head\))? has_findings=true ===$/ {
+			what = $5 (/\(not head\)/ ? ", not head" : "") ", " $4
+			if ((getline url) > 0) print url " (" what ")"
+		}' <<<"$out")"
+	total="$(LC_ALL=C awk '/^=== review [0-9]+ [^ ]+ [0-9a-f]+( \(not head\))? has_findings=(true|false) ===$/ { n++ } END { print n + 0 }' <<<"$out")"
+	if [ "$total" -lt "$seen" ]; then
+		echo "request-gate-review: $seen Copilot review(s) since $since were seen, but gate-threads.sh bodies lists $total — read them on the PR" >&2
+		return 0
+	fi
+	auto_total="$total"
+	auto_findings="$findings"
+	if [ -n "$findings" ]; then
+		auto_status="$total reviews, $(LC_ALL=C awk 'END { print NR }' <<<"$findings") with findings"
+	else
+		auto_status="$total reviews, 0 with findings"
+	fi
+}
+
+# The wait of --ci-only --since: see the header. Counted in sleeps, like the
+# other windows. A failed look is "nothing new this time"; the read at the end
+# is what counts. A failure to read whether one is owed is no reason to stop
+# early either, as --timeout bounds the wait. A review that only the read at
+# the end finds (it came after the last look, or the last looks failed) is new
+# too: the wait goes on from there, as the review of the next push is asked for
+# only once that one is in.
+wait_for_auto_reviews() {
+	local n seen=0 left="$copilot_settle" waited=0 step pending=0 said=0 note="" line
+	# A T in the future matches nothing, and here no timeout would show it.
+	if [[ "$since" > "$(date -u +%Y-%m-%dT%H:%M:%SZ)" ]]; then
+		echo "request-gate-review: --since $since is in the future (a local time marked Z?), so no review can match it" >&2
+		auto_status=unread
+		return 0
+	fi
+	echo "request-gate-review: waiting for the Copilot reviews submitted since $since, whatever their commit (until ${copilot_settle}s pass without a new one)"
+	while :; do
+		n="$(probe_raw "repos/$slug/pulls/$pr/reviews" "[.[] | select(((.user // {}) | $COPILOT) and (.submitted_at // \"\") >= \"$since\")] | length")"
+		echo "$(date -u +%H:%M:%S) copilot-auto=$n"
+		if [ "$n" != F ] && [ "$n" -gt "$seen" ]; then
+			seen="$n"
+			left="$copilot_settle"
+		fi
+		if [ "$left" -eq 0 ]; then
+			pending=0
+			[ "$copilot_settle" -eq 0 ] || pending="$(copilot_review_owed)"
+			if [ "$pending" = 0 ]; then
+				read_auto_reviews "$seen"
+				[ "$copilot_settle" -gt 0 ] && [ "$auto_total" -gt "$seen" ] || break
+				seen="$auto_total"
+				left="$copilot_settle"
+			fi
+		fi
+		if [ "$left" -gt 0 ]; then
+			step=$((left < 60 ? left : 60))
+		else
+			if [ "$waited" -ge "$timeout" ]; then
+				echo "request-gate-review: after ${waited}s a Copilot review is still owed, or that cannot be read (pending=$pending): it may still come" >&2
+				read_auto_reviews "$seen"
+				note=", still pending"
+				[ "$pending" = 1 ] || note=", pending unknown"
+				break
+			fi
+			if [ "$said" -eq 0 ]; then
+				echo "request-gate-review: a Copilot review is still owed, or that cannot be read (pending=$pending); waiting on, up to ${timeout}s in all"
+				said=1
+			fi
+			step=$((timeout - waited < 60 ? timeout - waited : 60))
+		fi
+		sleep "$step"
+		waited=$((waited + step))
+		left=$((left > step ? left - step : 0))
+	done
+	if [ -n "$auto_findings" ]; then
+		echo "request-gate-review: Copilot reviews since $since with findings in the body:"
+		while IFS= read -r line; do echo "request-gate-review:   $line"; done <<<"$auto_findings"
+	fi
+	[ "$auto_status" = unread ] || auto_status="$auto_status$note"
+}
+
+if [ "$ci_only" -eq 1 ]; then
+	wait_for_auto_reviews
+	finish "$ci_exit"
+fi
 
 # Requests first, Codex before Copilot — see header.
 if [ "$want_codex" -eq 1 ] && [ "$request_codex" -eq 1 ] && [ "$wait_only" -eq 0 ]; then

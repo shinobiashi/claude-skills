@@ -322,8 +322,7 @@ resolve コマンドは無い — 返信なしでスレッドが閉じられる�
 
 本文指摘（系統 B）にはスレッドが無いため Resolve する対象は無い。手順 7 の対応サマリコメントが
 唯一の記録になるので、本文指摘を 1 件でも扱った場合は手順 7 を省略しない。
-Copilot の再レビュー依頼（`gh pr edit <N> --add-reviewer @copilot`）は本スキルでは行わない
-（dev-cycle のゲート、またはユーザーの判断で行う）。
+再レビューの依頼は、自分からは行わない。ユーザーが頼んだときは、下の「再レビューの依頼と応答待ち」の手順で行う。
 
 ### 7. PR への対応コメント投稿
 
@@ -348,6 +347,47 @@ Copilot の再レビュー依頼（`gh pr edit <N> --add-reviewer @copilot`）�
 
 ユーザーへ日本語で報告する: Copilot の判定見出し・対応した件数（スレッド / 本文指摘の内訳）・
 コミットハッシュ・Resolve 済みスレッド・保留にした指摘とその理由・テスト結果。
+
+## 再レビューの依頼と応答待ち（ユーザーが頼んだときだけ）
+
+`gh pr edit` や REST の依頼は、エラーなく終わっても登録されていないことがある（payjp-for-wc PR #67 では 2 つとも成功したが、
+レビューは来なかった）。`dev-cycle` スキルのスクリプトは、登録されたことを確かめてから応答を待つ。`dev-cycle` のサイクルの外でも使える。
+修正があるときは、push してから依頼する。
+
+```bash
+R=~/.claude/skills/dev-cycle/scripts/request-gate-review.sh
+bash "$R" '<PR>' --copilot-only > '<ログ>' 2>&1; echo "EXIT=$?" >> '<ログ>'                    # Copilot に依頼して待つ
+bash "$R" '<PR>' --codex-only --request-codex > '<ログ>' 2>&1; echo "EXIT=$?" >> '<ログ>'      # Codex に依頼して待つ
+bash "$R" '<PR>' --request-codex > '<ログ>' 2>&1; echo "EXIT=$?" >> '<ログ>'                   # 両方
+bash "$R" '<PR>' --wait-only --copilot-only --since '<T>' > '<ログ>' 2>&1; echo "EXIT=$?" >> '<ログ>'   # 依頼せずに待つだけ
+```
+
+- 1 つを選んで、Bash の `run_in_background`、timeout 1800000ms で流す。CI のあるリポジトリでは `--wait-ci` を足すと、CI が green に
+  なってから依頼する（timeout は 5400000ms）
+- **`T`**: 応答と数えるのは、この時刻以降に提出されたもの。`--since` を省くと依頼した時刻になる。出力の `T=` の行を控え、待ち直すときに
+  `--since '<T>'` で渡す。push の直後に流すときは、push の直前に控えた UTC 時刻（`date -u +%Y-%m-%dT%H:%M:%SZ`）を渡す（自動で付いた
+  レビューも応答と数える）
+- **読むときの `SINCE` は `T` ではなく、手順 2b のとおり**（前回読んだ review の提出日時）。`T` で絞ると、依頼の前に届いていたレビューが抜ける
+- push のたびに Copilot が自動でレビューするリポジトリでは、push の後は依頼せず、`--wait-only` で待つ。Codex が push で自動レビューする
+  リポジトリでは、`--request-codex` を付けない
+- **終了コード**: `0` 応答があった（指摘が無いという意味ではない。手順 2 で読む）/ `1` 時間内に応答が無い（同じ `T` で `--wait-only` で
+  待ち直すか、後で読む）/ `2` 依頼が登録されない（ユーザーに PR 画面の Reviewers から依頼してもらい、`--wait-only` で待つ。
+  `could not be confirmed` と出たときは、先に PR を見る）/ `3` `--wait-ci` の CI が green でない（何も依頼していない）
+- 応答の後に、数時間おいて同じコミットへの 2 本目が来ることがある（PR #67 では約 6 時間後に、スレッド 2 件）。待ちでは拾えないので、
+  **次の push の直前に** `gate-threads.sh status '<PR>' '<SINCE>'` を取り直す
+
+`dev-cycle` スキルが無い環境では、依頼の直前の UTC 時刻を控え、依頼した後に、登録されたことを次のどちらかで確かめる:
+
+```bash
+date -u +%Y-%m-%dT%H:%M:%SZ                                   # 依頼の直前の時刻
+gh pr edit '<PR>' --add-reviewer @copilot
+gh api 'repos/{owner}/{repo}/pulls/<PR>/requested_reviewers' --jq '.users[].login'    # Copilot が出る（依頼の前から出ていたら、証拠にならない）
+gh api --paginate 'repos/{owner}/{repo}/issues/<PR>/timeline' \
+  --jq '.[] | select(.event == "review_requested") | "\(.created_at) \(.requested_reviewer.login)"'   # 依頼の時刻以降の Copilot の行
+```
+
+timeline は数分遅れることがある。5 分たってもどちらにも出なければ、登録されていない。ユーザーに PR 画面の Reviewers から
+依頼してもらう。登録されないまま待たない。
 
 ## 注意事項
 

@@ -86,6 +86,12 @@ EOS
 #                          (the previous round's reviews when a round is asked again on the same head)
 #   FAKE_HEAD_MOVES_TO     sha: from the 2nd `gh pr view` on, the PR head is this (a push during the wait,
 #                          or GitHub taking a push the PR did not show yet)
+#   FAKE_AUTO              Copilot reviews nobody asked for, space-separated "<n>,<sha>,<time>,<findings|clean>":
+#                          each exists from the nth reviews probe on; time "now" is the time of the call
+#   FAKE_AUTO_ASKED        times of the timeline's review_requested events for Copilot (space-separated) that no
+#                          pending list shows; the reviews of FAKE_AUTO are "reviewed" events there
+#   FAKE_AUTO_REMOVED      time of a review_request_removed event for Copilot
+#   FAKE_PENDING_UNTIL     Copilot leaves the pending reviewer lists after this many reviews probes
 #   FAKE_BRANCH            the PR's head branch (`gh pr view --json headRefName`; default feat/x)
 cat > "$W/bin/gh" <<'EOS'
 #!/usr/bin/env bash
@@ -195,7 +201,22 @@ case "$1 $2" in
 				if [ -f "$S/pending" ]; then echo '{"users":[{"login":"Copilot","type":"Bot"}],"teams":[]}'; else echo '{"users":[],"teams":[]}'; fi ;;
 			*/timeline)
 				listed "${FAKE_TIMELINE_FAIL:-}" "$(count timeline)" && fail
-				if [ -f "$S/event" ]; then
+				if [ -n "${FAKE_AUTO_ASKED:-}" ]; then
+					events='{"event":"committed"}'
+					for at in $FAKE_AUTO_ASKED; do
+						events="$events,{\"event\":\"review_requested\",\"requested_reviewer\":{\"login\":\"Copilot\"},\"created_at\":\"$at\"}"
+					done
+					for auto in ${FAKE_AUTO:-}; do
+						IFS=, read -r from sha at kind <<<"$auto"
+						[ "$(cat "$S/reviews" 2>/dev/null || echo 0)" -ge "$from" ] || continue
+						events="$events,{\"event\":\"reviewed\",\"user\":{\"login\":\"Copilot\"},\"submitted_at\":\"$at\"}"
+					done
+					# Someone else's: neither may count.
+					events="$events,{\"event\":\"review_requested\",\"requested_reviewer\":{\"login\":\"someone\"},\"created_at\":\"2026-01-01T09:00:00Z\"}"
+					events="$events,{\"event\":\"reviewed\",\"user\":{\"login\":\"someone\"},\"submitted_at\":\"2026-01-01T10:00:00Z\"}"
+					[ -n "${FAKE_AUTO_REMOVED:-}" ] && events="$events,{\"event\":\"review_request_removed\",\"requested_reviewer\":{\"login\":\"Copilot\"},\"created_at\":\"$FAKE_AUTO_REMOVED\"}"
+					echo "[$events]"
+				elif [ -f "$S/event" ]; then
 					printf '[{"event":"committed"},{"event":"review_requested","requested_reviewer":{"login":"Copilot"},"created_at":"%s"}]\n' "$(cat "$S/event")"
 				else
 					echo '[{"event":"committed"}]'
@@ -209,6 +230,17 @@ case "$1 $2" in
 					*" $n "*) fail ;;
 				esac
 				items=""
+				[ -n "${FAKE_PENDING_UNTIL:-}" ] && [ "$n" -gt "$FAKE_PENDING_UNTIL" ] && rm -f "$S/pending"
+				id=100
+				for auto in ${FAKE_AUTO:-}; do
+					id=$((id + 1))
+					IFS=, read -r from sha at kind <<<"$auto"
+					[ "$n" -ge "$from" ] || continue
+					[ "$at" = now ] && at="$(now)"
+					text="### 🟢 Approval recommended"
+					[ "$kind" = findings ] && text="### 🔵 Needs a closer look"
+					items="${items:+$items,}{\"id\":$id,\"html_url\":\"https://github.com/o/r/pull/5#pullrequestreview-$id\",\"body\":\"$text\",\"user\":{\"login\":\"copilot-pull-request-reviewer[bot]\"},\"commit_id\":\"$sha\",\"submitted_at\":\"$at\"}"
+				done
 				[ -n "${FAKE_COPILOT_STALE:-}" ] && items="{\"user\":{\"login\":\"copilot-pull-request-reviewer[bot]\"},\"commit_id\":\"$FAKE_COPILOT_STALE\",\"submitted_at\":\"$(now)\"}"
 				if [ -n "${FAKE_COPILOT_AFTER:-}" ] && [ "$n" -ge "$FAKE_COPILOT_AFTER" ]; then
 					items="${items:+$items,}{\"user\":{\"login\":\"copilot-pull-request-reviewer[bot]\"},\"commit_id\":\"$FAKE_HEAD\",\"submitted_at\":\"$(now)\"}"
@@ -262,8 +294,23 @@ esac
 echo "unexpected gh call: $*" >&2
 exit 99
 EOS
-chmod +x "$W/bin/gh" "$W/bin/sleep"
-export PATH="$W/bin:$PATH" FAKE_LOG="$LOG" FAKE_STATE="$W/state" FAKE_HEAD="$HEAD"
+# Fake gate-threads.sh: the header lines of `bodies` for the reviews the fake
+# gh has, since suite-diff.sh runs this without the fix-copilot-review skill.
+# The real one is used once, at the end of the scenarios of --ci-only --since.
+#   FAKE_GT_FAIL_UNTIL     the first n calls fail
+#   FAKE_GT_SILENT         1: it succeeds and prints nothing it should have
+cat > "$W/bin/gate-threads.sh" <<'EOS'
+#!/usr/bin/env bash
+echo "gate-threads $*" >> "$FAKE_LOG"
+n="$(cat "$FAKE_STATE/gt" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$FAKE_STATE/gt"
+[ "$n" -le "${FAKE_GT_FAIL_UNTIL:-0}" ] && exit 1
+[ "${FAKE_GT_SILENT:-0}" -eq 1 ] && exit 0
+gh api --paginate "repos/o/r/pulls/$2/reviews" | jq -r --arg since "$3" --arg head "$FAKE_HEAD" '
+	.[] | select(.submitted_at >= $since)
+	| "=== review \(.id) \(.submitted_at) \(.commit_id[0:7])\(if .commit_id == $head then "" else " (not head)" end) has_findings=\(.body | test("Needs a closer look")) ===\n\(.html_url)\n\(.body)\n"'
+EOS
+chmod +x "$W/bin/gh" "$W/bin/sleep" "$W/bin/gate-threads.sh"
+export PATH="$W/bin:$PATH" FAKE_LOG="$LOG" FAKE_STATE="$W/state" FAKE_HEAD="$HEAD" GATE_THREADS="$W/bin/gate-threads.sh"
 
 # Runs the script with a fresh state. FAKE_PENDING_INITIAL=1 starts with
 # Copilot already pending (a leftover request from an earlier round).
@@ -812,6 +859,189 @@ for flag in --wait-only --request-codex --copilot-only --codex-only; do
 	check "--ci-only $flag: names the flag" has "drop $flag"
 	check "--ci-only $flag: nothing asked" not_called "gh"
 done
+
+# --ci-only --since: Copilot's reviews of pushes nobody asked it to review
+# (saai-knowledge PR #123). T is in the past, and later than BEFORE.
+T0=2026-01-01T00:00:10Z
+BEFORE=2026-01-01T00:00:09Z
+nap_total() { # seconds slept in all
+	calls | awk '$1 == "sleep" { n += $2 } END { print n + 0 }'
+}
+napped() { [ "$(nap_total)" -eq "$1" ]; }
+last_line_is() { [ "$(tail -n 1 <<<"$OUT")" = "$1" ]; }
+
+echo "== --ci-only --since: a review of a commit behind the head arrives in the window"
+FAKE_RUNS=pass FAKE_AUTO="2,$OLD,now,findings" run 5 --ci-only --since "$T0"
+check "auto: exit 0 (the CI's)" rc_is 0
+check "auto: counted, with its findings" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+check "auto: its URL is printed, marked as not the head" has "pullrequestreview-101 (2222222, not head, "
+check "auto: CI=passed" has "^CI=passed$"
+check "auto: Copilot is still not-waited (nothing was requested)" has "^COPILOT=not-waited$"
+check "auto: DONE is the last line" last_line_is DONE
+check "auto: nothing is asked of Copilot" not_called "pr edit"
+check "auto: nothing is asked of Codex" not_called "pr comment"
+check "auto: the window starts again at the review (60 + 300)" napped 360
+check "auto: read once, for this PR and this T" call_count "^gate-threads bodies 5 $T0$" 1
+
+echo "== --ci-only --since: a second review restarts the window"
+FAKE_RUNS=pass FAKE_AUTO="5,$OLD,now,findings 9,$HEAD,now,clean" run 5 --ci-only --since "$T0"
+check "two: both are counted" has "^COPILOT-AUTO=2 reviews, 1 with findings$"
+check "two: 240 + 240 + 300 slept" napped 780
+check "two: the review without findings is not listed" hasnt "pullrequestreview-102"
+
+echo "== --ci-only --since: only what was submitted at or after T counts"
+FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,$BEFORE,findings" run 5 --ci-only --since "$T0"
+check "before T: none" has "^COPILOT-AUTO=0 reviews, 0 with findings$"
+check "before T: one window" napped 300
+FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,$T0,findings" run 5 --ci-only --since "$T0"
+check "in the second of T: counts" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+check "in the second of T: the wait sees it too" has "copilot-auto=1$"
+check "a review of the head is not marked" has "pullrequestreview-101 (1111111, $T0)"
+
+echo "== --ci-only --since: another bot's review is not Copilot's"
+FAKE_RUNS=pass FAKE_CODEX_AFTER=1 run 5 --ci-only --since "$T0" --copilot-settle 0
+check "Codex's review: not counted by the wait" has "copilot-auto=0$"
+
+echo "== --ci-only --since: --copilot-settle"
+FAKE_RUNS=pass FAKE_AUTO="3,$HEAD,now,findings" run 5 --ci-only --since "$T0" --copilot-settle 90
+check "settle 90: the review of the 3rd look is in time" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+check "settle 90: 60 + 30, then 90 more" napped 180
+FAKE_PENDING_INITIAL=1 FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,now,findings" run 5 --ci-only --since "$T0" --copilot-settle 0
+check "settle 0: looks once, even while Copilot is pending" napped 0
+check "settle 0: what is there is read" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+
+echo "== --ci-only --since: Copilot still pending after the window -> waited for, up to --timeout"
+FAKE_PENDING_INITIAL=1 FAKE_PENDING_UNTIL=7 FAKE_RUNS=pass FAKE_AUTO="8,$HEAD,now,findings" run 5 --ci-only --since "$T0"
+check "pending: the late review is counted" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+check "pending: says why it goes on" has "a Copilot review is still owed, or that cannot be read (pending=1); waiting on, up to 900s"
+check "pending: 420 to the review, then its window" napped 720
+check "pending: said once" test "$(grep -c "waiting on, up to" <<<"$OUT")" -eq 1
+FAKE_PENDING_INITIAL=1 FAKE_RUNS=pass run 5 --ci-only --since "$T0" --timeout 450
+check "pending for good: bounded by --timeout, to the second" napped 450
+check "pending for good: says a review may still come" has "after 450s a Copilot review is still owed"
+check "pending for good: exit 0" rc_is 0
+check "pending for good: the line does not read as none" has "^COPILOT-AUTO=0 reviews, 0 with findings, still pending$"
+FAKE_PENDING_INITIAL=1 FAKE_PENDING_UNTIL=17 FAKE_RUNS=pass FAKE_AUTO="16,$HEAD,now,findings" run 5 --ci-only --since "$T0"
+check "a review at --timeout restarts the window: 900 + 300" napped 1200
+check "a review at --timeout: no longer pending" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+FAKE_RR_FAIL="1-" FAKE_RUNS=pass run 5 --ci-only --since "$T0" --timeout 450
+check "list unreadable for good: says so in the line" has "^COPILOT-AUTO=0 reviews, 0 with findings, pending unknown$"
+FAKE_RR_FAIL="1" FAKE_RUNS=pass run 5 --ci-only --since "$T0"
+check "unreadable list: not taken for an empty one, looked at again" napped 360
+
+echo "== --ci-only --since: a request that only the timeline shows (what a push makes by itself)"
+A1=2026-01-01T00:01:00Z
+A2=2026-01-01T00:05:00Z
+FAKE_AUTO_ASKED="$A1" FAKE_RUNS=pass FAKE_AUTO="8,$HEAD,$A2,findings" run 5 --ci-only --since "$T0"
+check "timeline: the late review is counted" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+check "timeline: 420 to the review, then its window" napped 720
+FAKE_AUTO_ASKED="$A1" FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,$A2,clean" run 5 --ci-only --since "$T0"
+check "timeline: a request with its review is not waited for" napped 300
+FAKE_AUTO_ASKED="$A1 $A2" FAKE_RUNS=pass FAKE_AUTO="1,$OLD,$A2,clean 9,$HEAD,2026-01-01T00:09:00Z,findings" run 5 --ci-only --since "$T0"
+check "timeline: a request in the second of the review before it is the next push's" has "^COPILOT-AUTO=2 reviews, 1 with findings$"
+FAKE_AUTO_ASKED="$A1" FAKE_AUTO_REMOVED="$A2" FAKE_RUNS=pass run 5 --ci-only --since "$T0"
+check "timeline: a removed request is not waited for" napped 300
+FAKE_AUTO_ASKED="$A1" FAKE_RUNS=pass run 5 --ci-only --since "$T0" --timeout 450
+check "timeline: never answered: bounded, and says so" has "^COPILOT-AUTO=0 reviews, 0 with findings, still pending$"
+check "timeline: never answered: to the second" napped 450
+FAKE_TIMELINE_FAIL="1-" FAKE_RUNS=pass run 5 --ci-only --since "$T0" --timeout 450
+check "timeline unreadable: not taken for no request" has "^COPILOT-AUTO=0 reviews, 0 with findings, pending unknown$"
+FAKE_PENDING_INITIAL=1 FAKE_TIMELINE_FAIL="1-" FAKE_RUNS=pass run 5 --ci-only --since "$T0" --timeout 450
+check "timeline unreadable, listed as pending: owed, not unknown" has "^COPILOT-AUTO=0 reviews, 0 with findings, still pending$"
+FAKE_RR_FAIL="1-" FAKE_AUTO_ASKED="$A1" FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,$A2,clean" run 5 --ci-only --since "$T0" --timeout 450
+check "list unreadable, timeline answered: still unknown" has "^COPILOT-AUTO=1 reviews, 0 with findings, pending unknown$"
+
+echo "== --ci-only --since: a repository without CI"
+FAKE_WORKFLOWS=dynamic FAKE_CI=none FAKE_AUTO="1,$OLD,now,findings" run 5 --ci-only --since "$T0"
+check "without CI: exit 3, and the review of an older commit is read" test "$RC $(grep -c '^COPILOT-AUTO=1 reviews, 1 with findings$' <<<"$OUT")" = "3 1"
+check "without CI: does not say to drop --ci-only" hasnt "request without --wait-ci / --ci-only"
+
+echo "== --ci-only --since: the CI decides whether there is a wait, and the exit status"
+FAKE_CI=none FAKE_AUTO="1,$HEAD,now,findings" run 5 --ci-only --since "$T0"
+check "no CI appeared: exit 3" rc_is 3
+check "no CI appeared: CI=none" has "^CI=none$"
+check "no CI appeared: the reviews are read all the same" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+check "no CI appeared: no DONE" hasnt "^DONE$"
+FAKE_RUNS=fail FAKE_AUTO="1,$HEAD,now,findings" run 5 --ci-only --since "$T0"
+check "CI failed: exit 3" rc_is 3
+check "CI failed: no wait" has "^COPILOT-AUTO=not-waited$"
+check "CI failed: the reviews are not looked at" not_called "gate-threads"
+FAKE_RUNS=pass FAKE_RUNS_PENDING=99 run 5 --ci-only --since "$T0" --ci-timeout 40
+check "CI still running: exit 3, no wait" has "^COPILOT-AUTO=not-waited$"
+FAKE_RUNS=pass FAKE_HEAD_MOVES_TO="$OLD" run 5 --ci-only --since "$T0"
+check "head moved: no wait" has "^COPILOT-AUTO=not-waited$"
+
+echo "== --ci-only --since: what cannot be read is not reported as none"
+FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,now,findings" FAKE_GT_FAIL_UNTIL=9 run 5 --ci-only --since "$T0" --copilot-settle 0
+check "read fails: unread" has "^COPILOT-AUTO=unread$"
+check "read fails: says how to read them" has "could not be read (3 times) — read them with: gate-threads.sh bodies 5 $T0"
+check "read fails: the exit status is still the CI's" rc_is 0
+FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,now,findings" FAKE_GT_FAIL_UNTIL=2 run 5 --ci-only --since "$T0" --copilot-settle 0
+check "read fails twice: the third one counts" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,now,findings" FAKE_GT_SILENT=1 run 5 --ci-only --since "$T0" --copilot-settle 0
+check "fewer listed than seen: unread" has "^COPILOT-AUTO=unread$"
+check "fewer listed than seen: both numbers" has "1 Copilot review(s) since $T0 were seen, but gate-threads.sh bodies lists 0"
+FAKE_RUNS=pass GATE_THREADS="$W/none.sh" run 5 --ci-only --since "$T0" --copilot-settle 0
+check "no gate-threads.sh: unread" has "^COPILOT-AUTO=unread$"
+check "no gate-threads.sh: names the path" has "gate-threads.sh not found or not executable: $W/none.sh"
+FAKE_RUNS=pass FAKE_AUTO="1,$OLD,now,findings" FAKE_REVIEWS_FAIL_AT="1 2" run 5 --ci-only --since "$T0"
+check "looks that fail: the review is still counted" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+check "looks that fail: the wait goes on (120 to the review, then 300)" napped 420
+FAKE_RUNS=pass FAKE_AUTO="7,$OLD,now,findings 10,$HEAD,now,findings" run 5 --ci-only --since "$T0"
+check "a review only the last read finds: the wait goes on to the next one" has "^COPILOT-AUTO=2 reviews, 2 with findings$"
+check "a review only the last read finds: its URL is printed once" test "$(grep -c "pullrequestreview-101 " <<<"$OUT")" -eq 1
+cat > "$W/bin/gt-fixed.sh" <<'EOS'
+#!/usr/bin/env bash
+for id in 101 102; do printf '=== review %s 2026-01-01T00:00:11Z 2222222 (not head) has_findings=true ===\nhttps://x/%s\n' "$id" "$id"; done
+EOS
+chmod +x "$W/bin/gt-fixed.sh"
+GATE_THREADS="$W/bin/gt-fixed.sh" FAKE_RUNS=pass FAKE_REVIEWS_FAIL_FROM=1 run 5 --ci-only --since "$T0"
+check "every look fails, the read finds two: one more window, then the end" napped 600
+check "every look fails, the read finds two: counted" has "^COPILOT-AUTO=2 reviews, 2 with findings$"
+FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,now,findings" run 5 --ci-only --since 2099-01-01T00:00:00Z
+check "T in the future: unread, not none" has "^COPILOT-AUTO=unread$"
+check "T in the future: says so" has "2099-01-01T00:00:00Z is in the future"
+check "T in the future: no wait" napped 0
+
+echo "== --ci-only --since: a byte that is not UTF-8 in what gate-threads.sh prints"
+BAD="$(printf '\377')"
+UTF8=""
+for loc in en_US.UTF-8 ja_JP.UTF-8 C.UTF-8; do
+	# A locale in which that byte changes what awk does.
+	if [ "$(LC_ALL="$loc" awk '/^x.*y$/ { print "read" }' <<<"x${BAD}y" 2>/dev/null)" != read ]; then UTF8="$loc"; break; fi
+done
+if [ -n "$UTF8" ]; then
+	cat > "$W/bin/gt-bytes.sh" <<'EOS'
+#!/usr/bin/env bash
+printf '=== review 101 2026-01-01T00:00:11Z 2222222 (not head) has_findings=true ===\nhttps://x/101\nx\377y\n'
+EOS
+	chmod +x "$W/bin/gt-bytes.sh"
+	LC_ALL="$UTF8" GATE_THREADS="$W/bin/gt-bytes.sh" FAKE_RUNS=pass FAKE_AUTO="1,$OLD,now,findings" run 5 --ci-only --since "$T0" --copilot-settle 0
+	check "bytes ($UTF8): counted" has "^COPILOT-AUTO=1 reviews, 1 with findings$"
+	check "bytes ($UTF8): exit 0" rc_is 0
+else
+	echo "  skip - no locale here in which awk trips over that byte"
+fi
+
+echo "== --ci-only without --since: the CI only, as before"
+FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,now,findings" run 5 --ci-only
+check "no --since: no COPILOT-AUTO line" hasnt "COPILOT-AUTO"
+check "no --since: the reviews are not looked at" not_called "gate-threads"
+check "no --since: no wait after the CI" napped 0
+FAKE_COPILOT_AFTER=1 FAKE_EDIT_REGISTERS=1 run 5 --copilot-only --since "$T0" --timeout 5 --copilot-settle 0
+check "a request with --since: no COPILOT-AUTO line" hasnt "COPILOT-AUTO"
+
+echo "== --ci-only --since with the real gate-threads.sh"
+REAL_GT="$(dirname "$SCRIPT")/../../fix-copilot-review/scripts/gate-threads.sh"
+if [ -x "$REAL_GT" ]; then
+	unset GATE_THREADS
+	FAKE_RUNS=pass FAKE_AUTO="1,$OLD,now,findings 1,$HEAD,now,clean" run 5 --ci-only --since "$T0" --copilot-settle 0
+	check "real: found next to this skill, counted" has "^COPILOT-AUTO=2 reviews, 1 with findings$"
+	check "real: the URL of the one with findings" has "pullrequestreview-101 (2222222, not head, "
+	export GATE_THREADS="$W/bin/gate-threads.sh"
+else
+	echo "  skip - the fix-copilot-review skill is not next to this one"
+fi
 
 echo "== without --wait-ci the checks are not looked at"
 FAKE_EDIT_REGISTERS=1 FAKE_COPILOT_AFTER=1 run 5 --copilot-only --timeout 5
