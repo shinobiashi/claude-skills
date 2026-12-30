@@ -257,6 +257,9 @@ so its `localhost` default does not work there).
    ```bash
    npx wp-env run tests-cli --env-cwd='wp-content/plugins/my-plugin' vendor/bin/phpunit
    ```
+   For a WooCommerce extension whose WooCommerce comes from `.wp-env.json`, put
+   `env WC_DIR=/var/www/html/wp-content/plugins/woocommerce` before `vendor/bin/phpunit`: the bootstrap above looks in
+   `vendor/` otherwise.
 4. Check once that the site survives: run this before and after step 3. A run that wipes the site leaves `Test Blog`,
    the test library's title. (If it prints `Test Blog` before step 3 too, an earlier run wiped the site: restore it first.)
    ```bash
@@ -275,8 +278,9 @@ the tests site; `cli`: the development site):
 | Plugins | all inactive, WooCommerce included |
 | Theme | none active (`stylesheet` is `default`, which does not exist), so front-end pages are blank |
 | `permalink_structure` | not set |
-| Posts, options, site title | gone; they can't be restored, only created again |
-| HPOS | may be off afterwards, also once WooCommerce is active again: `woocommerce_custom_orders_table_enabled` went from `yes` to `no` with a bootstrap that calls `WC_Install::install()`, and stayed `yes` with the WooCommerce bootstrap above |
+| Posts, comments, terms, users, options, site title | gone; they can't be restored, only created again |
+| Tables of plugins (WooCommerce's HPOS orders, for example) | kept, with their old rows |
+| HPOS | off, also once WooCommerce is active again, until the next wp-admin page load (WooCommerce turns it on for a new install on `admin_init`) |
 
 CI does not show it when the E2E job starts from a fresh environment. It shows up locally, when E2E runs after PHPUnit.
 
@@ -297,7 +301,8 @@ library, with the path of a config file of your own that sets another `$table_pr
   still run.
 
 A site that is already wiped stays wiped after you add the prefix. Restore it once with the script in the
-`wp-e2e-playwright` skill (`references/setup.md`, "Restoring the tests site before E2E").
+`wp-e2e-playwright` skill (`references/setup.md`, "Restoring the tests site before E2E"). It restores the tests site;
+for a development site that was wiped from `cli`, run it with `cli` as its argument.
 
 ---
 

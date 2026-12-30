@@ -190,26 +190,30 @@ commands that load WooCommerce can stop with `Allowed memory size of 134217728 b
 
 ```bash
 #!/usr/bin/env bash
-# Puts the wp-env tests site into the state the E2E specs need. Safe to run again.
+# Puts a wp-env site into the state the E2E specs need. Safe to run again.
+# Usage: wp-env-prepare-e2e.sh [cli|tests-cli]   (default: tests-cli, the tests site; cli is the development site)
 set -euo pipefail
+
+container="${1:-tests-cli}"
 
 plugin='my-plugin'   # directory name of the plugin under test
 theme='storefront'   # must be installed on the tests site ("themes" in .wp-env.json)
 
 # --context=cli: WP-CLI 3 runs `plugin` and `theme` commands through admin_init, where WooCommerce's
 # redirect to its setup wizard ends the command with exit 0 before it does anything.
-wp_tests() { npx wp-env run tests-cli wp --context=cli "$@"; }
+wp_site() { npx wp-env run "$container" wp --context=cli "$@"; }
 
 # WooCommerce first, in a command of its own: a plugin with "Requires Plugins: woocommerce"
 # can't be activated without it. Remove these two lines if the plugin doesn't use WooCommerce.
-wp_tests plugin activate woocommerce
-wp_tests transient delete _wc_activation_redirect   # or the first wp-admin page opens the setup wizard
+wp_site plugin activate woocommerce
+wp_site transient delete _wc_activation_redirect   # or the first wp-admin page opens the setup wizard
 
-wp_tests plugin activate "$plugin"
-wp_tests theme activate "$theme"
-wp_tests rewrite structure '/%postname%/' --hard
+wp_site plugin activate "$plugin"
+wp_site theme activate "$theme"
+wp_site rewrite structure '/%postname%/' --hard
 
-# Anything else the specs rely on goes here (options, products, `wp_tests wc hpos enable`).
+# Anything else the specs rely on goes here (options, products). It runs before every E2E run,
+# so each command must also succeed when there is nothing left to do.
 ```
 
 Run it from npm, so that nobody has to remember it:
@@ -223,10 +227,11 @@ Run it from npm, so that nobody has to remember it:
 }
 ```
 
-- It does not bring back posts, options or the site title. Create what the specs need in the specs, or at the end
+- It does not bring back posts, users, options or the site title. Create what the specs need in the specs, or at the end
   of the script.
-- WooCommerce can come back with HPOS off after a wipe. If the specs should run on HPOS, check that
-  `woocommerce_custom_orders_table_enabled` is `yes`, or enable it in the script.
+- After a wipe, HPOS is off until somebody opens a wp-admin page: WooCommerce turns it on for a new install on
+  `admin_init`. The login in `auth.setup.ts` below does that before the specs run. Don't put `wc hpos enable` in the
+  script: it also fails when HPOS is already on, once the site has orders pending sync.
 
 ---
 

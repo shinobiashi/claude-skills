@@ -102,7 +102,8 @@ them apart:
 </php>
 ```
 
-Then run it from the plugin's directory:
+Then run it from the plugin's directory (WooCommerce extensions also need `WC_DIR`: `references/setup.md`,
+"wp-env integration"):
 
 ```bash
 npx wp-env run tests-cli --env-cwd='wp-content/plugins/my-plugin' vendor/bin/phpunit
@@ -218,7 +219,7 @@ vendor/bin/phpunit
 
 - **"Cannot redeclare wp_..."** — multiple bootstrap loads; ensure `bootstrap.php` is only required once and that the install script is not re-run mid-test.
 - **"Class WC_... not found"** — WooCommerce is not loaded in bootstrap; check load order in `tests/bootstrap.php` and that WooCommerce is activated before the plugin.
-- **The wp-env site is blank, or E2E fails, after a PHPUnit run** — PHPUnit reinstalled WordPress over the site. Set `WORDPRESS_TABLE_PREFIX` (step 2, Option C), then restore the site once: `wp-e2e-playwright` skill, `references/setup.md`, "Restoring the tests site before E2E".
+- **The wp-env site is blank, or E2E fails, after a PHPUnit run** — PHPUnit reinstalled WordPress over the site. Set `WORDPRESS_TABLE_PREFIX` (step 2, Option C), then restore the site once with the script in the `wp-e2e-playwright` skill, `references/setup.md`, "Restoring the tests site before E2E" (for the development site, pass it `cli`).
 - **Tests affecting each other** — use `setUp()/tearDown()` with `$this->factory` for isolated data; avoid `static` state or global option mutations without cleanup.
 - **Slow integration tests** — separate unit tests (no WP loaded, use Brain\Monkey or plain PHPUnit mocks) and integration tests (full WP + WooCommerce).
 - **"Table wp_woocommerce_* does not exist"** — WooCommerce tables not installed; call `WC_Install::create_tables()` in bootstrap or ensure WooCommerce setup runs before tests.

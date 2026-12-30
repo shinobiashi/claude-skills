@@ -127,8 +127,8 @@ Add to `package.json`:
 ```
 
 `pretest:e2e` puts the tests site into the state the specs need (plugins, theme, permalinks) before every
-`npm run test:e2e`. Copy the script from `references/setup.md`, "Restoring the tests site before E2E". npm runs it
-only for `npm run test:e2e`: before `npx playwright test`, `test:e2e:ui` or `test:e2e:debug`, run it by hand when
+`npm run test:e2e`. Copy the script from `references/setup.md`, "Restoring the tests site before E2E", and set its
+`plugin` and `theme` (the theme must be installed on the tests site, or the script stops). npm runs it only for `npm run test:e2e`: before `npx playwright test`, `test:e2e:ui` or `test:e2e:debug`, run it by hand when
 the site may have been reset.
 
 Run a single spec:
