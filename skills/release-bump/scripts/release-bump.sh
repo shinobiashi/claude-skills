@@ -843,19 +843,22 @@ cmd_add_entries() {
 
 # --- check -----------------------------------------------------------------
 
-# A .pot at a commit without its header: what follows the first entry (msgid ""
-# and the "Name: value" lines), from the next blank line, comment or entry on. In
-# a file without a header, from the first msgctxt or msgid. Trailing blanks and
+# A .pot at a commit without its header (an entry whose msgid "" has the msgstr
+# right below it; a long string has its text there): from the first comment below
+# that entry, or the next entry. In a file without a header, from the first
+# msgctxt or msgid. A byte order mark is skipped. Trailing blanks and
 # carriage returns are left out: an editor that changes the line endings
 # regenerates nothing. Prints nothing when the commit does not have the file.
 pot_body_at() { # $1 = commit, $2 = .pot (relative to the root)
 	local blob
 	blob="$(git rev-parse -q --verify "$1:$2" 2>/dev/null)" || return 0
 	git cat-file blob "$blob" | LC_ALL=C awk '
+		NR == 1 { sub(/^\357\273\277/, "") }
 		{ sub(/[ \t\r]+$/, "") }
-		!body && (header ? /^($|#|msgctxt|msgid)/ : /^(msgctxt|msgid "[^"])/) { body = 1 }
+		id { id = 0; if (/^msgstr /) header = 1; else { body = 1; print "msgid \"\"" } }
+		/^(msgctxt|msgid "[^"])/ || (header && /^#/) { body = 1 }
 		body { print; next }
-		/^msgid ""/ { header = 1 }'
+		/^msgid ""$/ { id = 1 }'
 }
 
 # The last regens of the .pot after $1: commits that changed it outside its
@@ -904,17 +907,19 @@ pot_regens() { # $1 = since, $2 = .pot (relative to the root)
 
 # The Project-Id-Version of a .pot in the working tree ("" when it has none). A
 # long value may go on in the next lines (msgcat wraps it before the version).
-# Only the header is read, what follows the msgstr "" of the first entry: a string
-# of the plugin can have such a line too.
+# Only the header is read (the same entry as in pot_body_at): a string of the
+# plugin can have such a line too.
 pot_project_id() { # $1 = .pot
 	LC_ALL=C awk '
+		NR == 1 { sub(/^\357\273\277/, "") }
 		header && !/^"/ { exit }
 		header && (on || /^"Project-Id-Version:/) {
 			on = 1; sub(/[ \t\r]+$/, ""); last = /\\n"$/
 			sub(/^"/, ""); sub(/(\\n)?"$/, ""); v = v $0
 			if (last) exit
 		}
-		/^msgstr ""/ { header = 1 }
+		id && /^msgstr / { header = 1 }
+		{ id = /^msgid ""/ }
 		END { sub(/^Project-Id-Version:[ \t]*/, "", v); sub(/[ \t]+$/, "", v); print v }' "$1"
 }
 
