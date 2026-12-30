@@ -1242,11 +1242,40 @@ SH
 printf 'note\n' | state
 keep
 rm -f "$W/early"
-PATH="$W/fakes:$PATH" EARLY="$W/early" BASH_ENV="$W/early.sh" run log "$ST" 2 'early'
+fresh() { # ARG...: log with the default signal actions
+	PATH="$W/fakes:$PATH" python3 "$W/fresh.py" none "$SCRIPT" log "$@" > "$W/o1" 2>&1
+	RC=$?
+	OUT="$(cat "$W/o1")"
+}
+EARLY="$W/early" BASH_ENV="$W/early.sh" fresh "$ST" 2 'early'
 expect "TERM as the clean-up begins: it was sent" [ -e "$W/early" ]
-expect "... exit is not 0 (early)" rc_not 0
+expect "... exit 143 (early)" rc_is 143
 expect "... leaves the file as it was (early)" untouched
 expect "... and no lock behind (early)" no_lock
+
+# In bash 3.2 the child of a $(...) can run the handler of its parent. The
+# moment cannot be held, so the DEBUG trap calls the handler in the child. The
+# lock is removed once, by the parent: count the rmdir.
+cat > "$W/child.sh" <<'SH'
+set -T
+trap 'if [ "$BASH_SUBSHELL" -gt 0 ] && [ -n "${LOG_LOCK:-}" ]; then : > "$EARLY"; log_stop 143; fi' DEBUG
+SH
+cat > "$W/fakes/rmdir" <<FAKE
+#!/usr/bin/env bash
+echo rmdir >> "$W/rmdirs"
+exec "$(command -v rmdir)" "\$@"
+FAKE
+chmod +x "$W/fakes/rmdir"
+state </dev/null
+keep
+rm -f "$W/early" "$W/rmdirs"
+EARLY="$W/early" BASH_ENV="$W/child.sh" fresh "$ST" 2 'child'
+expect "the handler in a child of the script: it ran" [ -e "$W/early" ]
+expect "... exit is not 0 (child)" rc_not 0
+expect "... leaves the file as it was (child)" untouched
+expect "... and the lock is removed once, by the parent" [ "$(cat "$W/rmdirs")" = "rmdir" ]
+expect "... so that none is left (child)" no_lock
+rm -f "$W/fakes/rmdir"
 
 state </dev/null
 keep

@@ -702,9 +702,12 @@ log_stop() {
 		LOG_SIGNAL="$1"
 	else
 		# Here and not only in the trap for EXIT: the signal may have come
-		# when that trap had begun, and it is not run a second time.
+		# when that trap had begun, and it is not run a second time. Not in
+		# the child of a $(...): in bash 3.2 a signal can find it with this
+		# handler still set, and the lock is the parent's to remove (by the
+		# time the parent does so too, it may be the lock of another log).
 		trap '' HUP INT TERM
-		log_unlock
+		[ "$BASH_SUBSHELL" -ne 0 ] || log_unlock
 		exit "$1"
 	fi
 }
