@@ -364,15 +364,17 @@ bash "$R" '<PR>' --wait-only --copilot-only --since '<T>' > '<ログ>' 2>&1; ech
 
 - 1 つを選んで、Bash の `run_in_background`、timeout 1800000ms で流す。CI のあるリポジトリでは `--wait-ci` を足すと、CI が green に
   なってから依頼する（timeout は 5400000ms）
-- **`T`**: 出力の `T=` の行を控え、`gate-threads.sh` の `list`・`status`・`bodies` に `SINCE` として渡す。省くと依頼した時刻になる。
-  push の直後に頼むときは、push の直前の UTC 時刻を `--since '<T>'` で渡す（push で自動に付いたレビューも拾う）
+- **`T`**: 応答と数えるのは、この時刻以降に提出されたもの。`--since` を省くと依頼した時刻になる。出力の `T=` の行を控え、待ち直すときに
+  `--since '<T>'` で渡す。push の直後に流すときは、push の直前に控えた UTC 時刻（`date -u +%Y-%m-%dT%H:%M:%SZ`）を渡す（自動で付いた
+  レビューも応答と数える）
+- **読むときの `SINCE` は `T` ではなく、手順 2b のとおり**（前回読んだ review の提出日時）。`T` で絞ると、依頼の前に届いていたレビューが抜ける
 - push のたびに Copilot が自動でレビューするリポジトリでは、push の後は依頼せず、`--wait-only` で待つ。Codex が push で自動レビューする
   リポジトリでは、`--request-codex` を付けない
 - **終了コード**: `0` 応答があった（指摘が無いという意味ではない。手順 2 で読む）/ `1` 時間内に応答が無い（同じ `T` で `--wait-only` で
   待ち直すか、後で読む）/ `2` 依頼が登録されない（ユーザーに PR 画面の Reviewers から依頼してもらい、`--wait-only` で待つ。
   `could not be confirmed` と出たときは、先に PR を見る）/ `3` `--wait-ci` の CI が green でない（何も依頼していない）
 - 応答の後に、数時間おいて同じコミットへの 2 本目が来ることがある（PR #67 では約 6 時間後に、スレッド 2 件）。待ちでは拾えないので、
-  **次の push の直前に** `gate-threads.sh status '<PR>' '<T>'` を取り直す
+  **次の push の直前に** `gate-threads.sh status '<PR>' '<SINCE>'` を取り直す
 
 `dev-cycle` スキルが無い環境では、依頼の直前の UTC 時刻を控え、依頼した後に、登録されたことを次のどちらかで確かめる:
 
