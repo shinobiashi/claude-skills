@@ -492,6 +492,8 @@ changelog_heading() { # $1 = version; its first changelog heading, empty when th
 # at a line that begins with '==' or '##' (not '###'), and in it a line that
 # begins with '=' or '#' is a heading. The parser keys the notices by the whole
 # heading, so '= 1.2.3 =' is the notice of 1.2.3 and '= 1.2.3 - <date> =' is not.
+# (Not read as there: a heading without text, which the parser drops, one inside
+# a `...` block, and bold lines as headings.)
 upgrade_notice_headings() {
 	LC_ALL=C awk '
 		{
@@ -841,47 +843,75 @@ cmd_add_entries() {
 
 # --- check -----------------------------------------------------------------
 
-# A .pot at a commit without its header: the lines after the first entry
-# (msgid "" and the "Name: value" lines, up to a blank line). A file whose
-# header runs into the next entry starts at that entry. Prints nothing when the
-# commit does not have the file.
+# A .pot at a commit without its header: what follows the first entry (msgid ""
+# and the "Name: value" lines), from the next blank line, comment or entry on. In
+# a file without a header, from the first msgctxt or msgid. Trailing blanks and
+# carriage returns are left out: an editor that changes the line endings
+# regenerates nothing. Prints nothing when the commit does not have the file.
 pot_body_at() { # $1 = commit, $2 = .pot (relative to the root)
 	local blob
 	blob="$(git rev-parse -q --verify "$1:$2" 2>/dev/null)" || return 0
 	git cat-file blob "$blob" | LC_ALL=C awk '
-		!body && (/^#[:.]/ || /^msgctxt/ || /^msgid "[^"]/) { body = 1 }
+		{ sub(/[ \t\r]+$/, "") }
+		!body && (header ? /^($|#|msgctxt|msgid)/ : /^(msgctxt|msgid "[^"])/) { body = 1 }
 		body { print; next }
-		/^msgid ""/ { header = 1 }
-		header && /^[ \t\r]*$/ { body = 1 }'
+		/^msgid ""/ { header = 1 }'
 }
 
-# The last commit after $1 that regenerated the .pot: one that changed it
-# outside its header. A bump that only sets Project-Id-Version (by hand, as
+# The last regens of the .pot after $1: commits that changed it outside its
+# header, one per line. A bump that only sets Project-Id-Version (by hand, as
 # payjp-for-wc does in every bump) says nothing about the strings: counted as a
 # regen, it hid every string added without one (issue #86). The bodies are
 # compared, not the changed lines searched for msgid or '#:': a longer string
-# can change in a continuation line alone. A merge counts when its body is
-# none of its parents' (two regens merged, or one made while merging); one
-# that only settles the header does not. Prints nothing when there is none.
-pot_regen_commit() { # $1 = since, $2 = .pot (relative to the root)
-	local c p body other same
-	while IFS= read -r c; do
+# can change in a continuation line alone. From HEAD, go to the last commit
+# that touched the file:
+#   - a parent has the same body: only the header changed (or a merge kept that
+#     parent's entries). Go on from that parent; a regen whose entries a merge
+#     dropped is not found, whatever its date.
+#   - a merge with a body of its own: two regens put together. Go on from every
+#     parent. The merge is no regen: a string that neither side regenerated for is
+#     in its history but not in the file. (So one regenerated while merging is not
+#     seen: a warning too many rather than a missed string.)
+#   - else it is a regen.
+# Prints nothing when there is none.
+pot_regens() { # $1 = since, $2 = .pot (relative to the root)
+	local since="$1" pot="$2" seen=" " tip c p parents body other same
+	set -- HEAD
+	while [ $# -gt 0 ]; do
+		tip="$1"; shift
+		c="$(git log -1 --format=%H "$since..$tip" -- "$pot")" || return 2
 		[ -n "$c" ] || continue
-		body="$(pot_body_at "$c" "$2")" || return 2
-		[ -n "$body" ] || continue
+		case "$seen" in *" $c "*) continue ;; esac
+		seen="$seen$c "
+		body="$(pot_body_at "$c" "$pot")" || return 2
+		parents="$(git show -s --format=%P "$c")" || return 2
 		same=""
-		for p in $(git show -s --format=%P "$c"); do
-			other="$(pot_body_at "$p" "$2")" || return 2
-			[ "$other" != "$body" ] || same=1
+		for p in $parents; do
+			other="$(pot_body_at "$p" "$pot")" || return 2
+			if [ "$other" = "$body" ]; then same="$p"; break; fi
 		done
-		[ -n "$same" ] || { echo "$c"; return 0; }
-	done <<<"$(git log --format=%H "$1..HEAD" -- "$2")"
+		if [ -n "$same" ]; then
+			set -- "$same" "$@"
+		else
+			case "$parents" in
+				*' '*) for p in $parents; do set -- "$@" "$p"; done ;;
+				*) echo "$c" ;;
+			esac
+		fi
+	done
 }
 
-# The Project-Id-Version of a .pot in the working tree ("" when it has none).
+# The Project-Id-Version of a .pot in the working tree ("" when it has none). A
+# long value may go on in the next lines (msgcat wraps it before the version).
 pot_project_id() { # $1 = .pot
-	LC_ALL=C awk '/^"Project-Id-Version:/ {
-		sub(/^"Project-Id-Version:[ \t]*/, ""); sub(/[ \t]*(\\n)?"[ \t\r]*$/, ""); print; exit }' "$1"
+	LC_ALL=C awk '
+		on && !/^"/ { exit }
+		on || /^"Project-Id-Version:/ {
+			on = 1; sub(/[ \t\r]+$/, ""); last = /\\n"$/
+			sub(/^"/, ""); sub(/(\\n)?"$/, ""); v = v $0
+			if (last) exit
+		}
+		END { sub(/^Project-Id-Version:[ \t]*/, "", v); sub(/[ \t]+$/, "", v); print v }' "$1"
 }
 
 cmd_check() {
@@ -889,7 +919,8 @@ cmd_check() {
 	local heading missing unref strings pot_changed pot_last number kind sha issues ref title
 	local calls pot_commit late c sizes long sec words limit
 	local lock spots top good stale said line steps val
-	local prev notices pot pot_header project front
+	local prev notices pot pot_header project front regen covered pot_body pot_old
+	local pot_paths=()
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--since) since="$2"; shift 2 ;;
@@ -1050,24 +1081,39 @@ EOF
 	#    A call may end its line at `__(`: prettier puts a long string on the next line
 	#    (Japanized-for-WooCommerce #330 added two such JS strings and was not counted).
 	#    Another plugin below the plugin directory has its own POT and is left out.
+	#    Nor are the .pot files of dependencies and builds this plugin's.
+	pot_paths=("${PDIR}*.pot" ":!${PDIR}vendor" ":!${PDIR}node_modules" ":!${PDIR}dist" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"})
 	calls="(__|_e|_x|_ex|_n|_nx|_n_noop|_nx_noop|esc_html__|esc_html_e|esc_html_x|esc_attr__|esc_attr_e|esc_attr_x)\\([[:space:]]*(['\"]|\$)"
 	strings="$(git diff "$since..HEAD" -- "${PDIR}*.php" "${PDIR}*.js" "${PDIR}*.jsx" "${PDIR}*.ts" "${PDIR}*.tsx" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"} 2>/dev/null \
 		| grep -cE "^\+.*[^A-Za-z0-9_]$calls" || true)"
 	if [ "${strings:-0}" -gt 0 ]; then
-		# the first .pot that was regenerated; a .pot changed only in its header is named in the warning
+		# The first .pot that was regenerated. One whose body is that of <since> was not
+		# (or its regen was undone); a .pot changed only in its header is named in the warning.
 		pot_commit=""; pot_changed=""; pot_header=""
 		while IFS= read -r pot; do
 			[ -n "$pot" ] || continue
-			pot_commit="$(pot_regen_commit "$since" "$pot")" || die "check: cannot read the history of $pot"
-			if [ -n "$pot_commit" ]; then pot_changed="$pot"; break; fi
+			pot_body="$(pot_body_at HEAD "$pot")" || die "check: cannot read the history of $pot"
+			pot_old="$(pot_body_at "$since" "$pot")" || die "check: cannot read the history of $pot"
+			if [ "$pot_body" != "$pot_old" ]; then
+				pot_commit="$(pot_regens "$since" "$pot")" || die "check: cannot read the history of $pot"
+				if [ -n "$pot_commit" ]; then pot_changed="$pot"; break; fi
+			fi
 			pot_header="$pot_header${pot_header:+, }$pot"
-		done <<<"$(git -c core.quotePath=false diff --name-only --diff-filter=d "$since..HEAD" -- "${PDIR}*.pot" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"} 2>/dev/null)"
+		done <<<"$(git -c core.quotePath=false diff --name-only --diff-filter=d "$since..HEAD" -- "${pot_paths[@]}" 2>/dev/null)"
 		if [ -n "$pot_commit" ]; then
-			pot_last="$(git log -1 --format='%h %cs' "$pot_commit")"
-			# commits that changed translation calls and are not in the history of the regen
+			# (more than one regen: a merge put them together)
+			pot_last=""
+			for regen in $pot_commit; do
+				pot_last="$pot_last${pot_last:+, }$(git log -1 --format='%h %cs' "$regen")"
+			done
+			# commits that changed translation calls and are not in the history of a regen
 			late=""
 			for c in $(git log --format=%H -G"(^|[^A-Za-z0-9_])$calls" "$since..HEAD" -- "${PDIR}*.php" "${PDIR}*.js" "${PDIR}*.jsx" "${PDIR}*.ts" "${PDIR}*.tsx" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"} 2>/dev/null); do
-				git merge-base --is-ancestor "$c" "$pot_commit" || late="$late ${c:0:7}"
+				covered=""
+				for regen in $pot_commit; do
+					if git merge-base --is-ancestor "$c" "$regen"; then covered=1; break; fi
+				done
+				[ -n "$covered" ] || late="$late ${c:0:7}"
 			done
 			if [ -z "$late" ]; then
 				echo "OK       $strings added line(s) with translation calls since $since; $pot_changed was regenerated after all of them ($pot_last)"
@@ -1083,7 +1129,7 @@ EOF
 
 	# 6. the version in the .pot header (make-pot writes "<Plugin Name> <version>"). A bump
 	#    leaves it alone, so it stays behind until somebody sets it or regenerates the POT.
-	#    Only a .pot git tracks; those of dependencies, builds and other plugins are not ours.
+	#    Only a .pot git tracks, of the same ones as above.
 	while IFS= read -r pot; do
 		[ -n "$pot" ] && [ -f "$pot" ] || continue
 		project="$(pot_project_id "$pot")"
@@ -1097,7 +1143,7 @@ EOF
 		else
 			echo "WARN     $pot: Project-Id-Version '$project' does not end in $version — set that line, or regenerate the POT"
 		fi
-	done <<<"$(git -c core.quotePath=false ls-files -- "${PDIR}*.pot" ":!${PDIR}vendor" ":!${PDIR}node_modules" ":!${PDIR}dist" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"})"
+	done <<<"$(git -c core.quotePath=false ls-files -- "${pot_paths[@]}")"
 
 	[ $status = 0 ] && echo "DONE" || echo "ATTENTION NEEDED"
 	return $status
