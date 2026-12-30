@@ -114,7 +114,8 @@
 #       line without a newline gets one when the row goes after it). While it
 #       writes, it holds the directory STATE_FILE.lock; a second `log` waits
 #       for it up to 10 seconds. A STATE_FILE that is a symbolic link is
-#       refused.
+#       refused. Exit 0 means that the row was written (even if it could not
+#       be printed); any other exit, that nothing was.
 #
 #   --dry-run (anywhere) prints what would be done instead of doing it.
 #
@@ -582,10 +583,9 @@ cmd_publish() {
 }
 
 # Where the next row of the log goes, from the state file on stdin. Prints
-#   ok <line of the last row> <lines in the file> <1 if the table is CRLF> .
+#   ok <line of the last row> <lines in the file> <1 if the table is CRLF, or 0>
 #   no <why there is no such place>
-# The final dot shows that the line was printed to its end. Names are compared
-# as strings: under LC_ALL=C they are only bytes.
+# Names are compared as strings: under LC_ALL=C they are only bytes.
 log_spot() {
 	LC_ALL=C awk '
 		function stop(why) { if (msg == "") msg = why }
@@ -609,7 +609,7 @@ log_spot() {
 		state == "before" && row {
 			n = split(text, c, "|")
 			first = trim(c[2])
-			if (n != 5 || c[1] != "" || c[5] != "")
+			if (n != 5 || c[5] != "")
 				stop("the table in line " NR " does not have the three columns 日時(JST), ステップ, 内容")
 			else if (first != "日時(JST)" && first != "日時（JST）")
 				stop("the first column in line " NR " is not headed 日時(JST), so a time in JST does not belong there")
@@ -639,7 +639,7 @@ log_spot() {
 			if (!found) stop("no `## ログ` heading")
 			if (!last) stop("no table under `## ログ`")
 			if (msg != "") print "no " msg
-			else print "ok " last " " NR " " crlf " ."
+			else print "ok " last " " NR " " crlf
 		}
 	'
 }
@@ -647,7 +647,7 @@ log_spot() {
 # Read the answer of log_spot for file $1 into LOG_LAST, LOG_LINES and LOG_CR.
 # $2 is the name to show.
 find_log_spot() {
-	local spot form='^ok ([0-9]+) ([0-9]+) ([01]) \.$'
+	local spot form='^ok ([0-9]+) ([0-9]+) ([01])$'
 	spot="$(log_spot < "$1")" || die "could not read the log table of $2 (awk failed); nothing was written"
 	case "$spot" in
 		"no "*) die "nothing was written to $2: ${spot#no }" ;;
@@ -685,30 +685,57 @@ size_of() {
 LOG_LOCK=""
 log_unlock() {
 	[ -n "$LOG_LOCK" ] || return 0
+	# A second signal must not end the clean-up halfway.
+	trap '' HUP INT TERM
 	rm -f "$LOG_LOCK/old" "$LOG_LOCK/row" "$LOG_LOCK/new"
 	rmdir "$LOG_LOCK" 2>/dev/null || true
 	LOG_LOCK=""
 }
 
+# A signal ends the script, except while mkdir runs: LOG_LOCK is not set yet
+# then, so the clean-up would leave the new directory behind.
+LOG_MKDIR=0
+LOG_MKDIR_ERR=""
+LOG_SIGNAL=""
+log_stop() {
+	if [ "$LOG_MKDIR" -eq 1 ]; then
+		LOG_SIGNAL="$1"
+	else
+		exit "$1"
+	fi
+}
+
+# Ask for the lock once.
+log_try_lock() {
+	LOG_MKDIR=1
+	if LOG_MKDIR_ERR="$(trap '' HUP INT TERM; mkdir "$1" 2>&1)"; then
+		LOG_LOCK="$1"
+	fi
+	LOG_MKDIR=0
+	[ -z "$LOG_SIGNAL" ] || exit "$LOG_SIGNAL"
+	[ -n "$LOG_LOCK" ]
+}
+
 log_take_lock() {
-	local lock="$1" tries=0 err
+	local lock="$1" tries=0
 	trap log_unlock EXIT
-	trap 'exit 129' HUP
-	trap 'exit 130' INT
-	trap 'exit 141' PIPE
-	trap 'exit 143' TERM
+	trap 'log_stop 129' HUP
+	trap 'log_stop 130' INT
+	trap 'log_stop 143' TERM
+	# Not `exit 141`: with stderr a closed pipe, bash 5 came back to that trap
+	# from inside itself and never ran the one for EXIT. Ignored, a write to a
+	# closed pipe is an ordinary failure.
+	trap '' PIPE
 	while :; do
-		if err="$(mkdir "$lock" 2>&1)"; then
-			LOG_LOCK="$lock"
-			return 0
-		fi
+		! log_try_lock "$lock" || return 0
 		tries=$((tries + 1))
 		# Not there and not to be made: waiting would not help.
 		if [ ! -e "$lock" ] && [ ! -w "$(dirname "$lock")" ]; then
 			tries="$LOCK_TRIES"
 		fi
 		[ "$tries" -lt "$LOCK_TRIES" ] \
-			|| die "could not take the lock $lock ($err); nothing was written. If no other gate-round.sh log is running, one was killed and left it: delete that directory"
+			|| die "could not take the lock $lock ($LOG_MKDIR_ERR); nothing was written. If it is there and no other gate-round.sh log is running, one was killed and left it. Remove it with:
+  rm -f $(printf '%q %q %q' "$lock/old" "$lock/row" "$lock/new") && rmdir $(printf '%q' "$lock")"
 		sleep "$LOCK_STEP"
 	done
 }
@@ -783,9 +810,12 @@ cmd_log() {
 	got="$(LC_ALL=C sed -n "$((LOG_LAST + 1))p" "$new")" || got=""
 	[ "${got%$'\r'}" = "$row" ] || die "the row did not get a line of its own in the new version of $shown; nothing was written"
 	cmp -s "$file" "$old" || die "$shown was changed by something else in the meantime; nothing was written. Run log again"
-	mv -f "$new" "$file" || die "could not replace $shown"
+	# From here on the row is written: a signal, or a closed output, must not
+	# make it look as if it were not.
+	trap '' HUP INT TERM
+	mv -f "$new" "$file" || die "could not replace $shown; nothing was written"
 	log_unlock
-	printf '%s\n' "$row"
+	printf '%s\n' "$row" || echo "gate-round: the row was written to $shown, but could not be printed" >&2 || true
 }
 
 sub="${1:-}"
