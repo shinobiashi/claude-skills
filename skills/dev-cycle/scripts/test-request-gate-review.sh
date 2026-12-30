@@ -945,6 +945,14 @@ check "looks that fail: the wait goes on (120 to the review, then 300)" napped 4
 FAKE_RUNS=pass FAKE_AUTO="7,$OLD,now,findings 10,$HEAD,now,findings" run 5 --ci-only --since "$T0"
 check "a review only the last read finds: the wait goes on to the next one" has "^COPILOT-AUTO=2 reviews, 2 with findings$"
 check "a review only the last read finds: its URL is printed once" test "$(grep -c "pullrequestreview-101 " <<<"$OUT")" -eq 1
+cat > "$W/bin/gt-fixed.sh" <<'EOS'
+#!/usr/bin/env bash
+for id in 101 102; do printf '=== review %s 2026-01-01T00:00:11Z 2222222 (not head) has_findings=true ===\nhttps://x/%s\n' "$id" "$id"; done
+EOS
+chmod +x "$W/bin/gt-fixed.sh"
+GATE_THREADS="$W/bin/gt-fixed.sh" FAKE_RUNS=pass FAKE_REVIEWS_FAIL_FROM=1 run 5 --ci-only --since "$T0"
+check "every look fails, the read finds two: one more window, then the end" napped 600
+check "every look fails, the read finds two: counted" has "^COPILOT-AUTO=2 reviews, 2 with findings$"
 FAKE_RUNS=pass FAKE_AUTO="1,$HEAD,now,findings" run 5 --ci-only --since 2099-01-01T00:00:00Z
 check "T in the future: unread, not none" has "^COPILOT-AUTO=unread$"
 check "T in the future: says so" has "2099-01-01T00:00:00Z is in the future"
