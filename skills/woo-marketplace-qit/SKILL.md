@@ -625,7 +625,8 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        wc: ['10.9', '11.0', 'latest']
+        # WordPress.org の ZIP の名前。パッチ版まで書く（woocommerce.11.0.zip は無い）。最後の 1 つが最新版
+        wc: ['woocommerce.10.9.5', 'woocommerce.11.0.2', 'woocommerce']
         php: ['8.1', '8.4']
     steps:
       - uses: actions/checkout@v7
@@ -639,13 +640,26 @@ jobs:
       - name: Install wp-env
         run: npm -g install @wordpress/env
       - name: Configure wp-env
+        # - "plugins" は .wp-env.json のものを置き換える（足されない）ので、WooCommerce もここに書く。
+        #   .wp-env.json に env.tests.plugins があると、テスト側ではそちらが優先される
+        # - テスト側の WP_DEBUG の既定は false。env.tests.config に書く（トップレベルの config では変わらない）
+        # - WP_MEMORY_LIMIT: WP-CLI の既定の 128M では、WooCommerce を読み込むと足りないことがある
+        # - WP_DEBUG_LOG: true だと「PHP Warning:」などの行が debug.log に入り、最後のステップの grep に当たらない
         run: |
           cat > .wp-env.override.json << 'EOF'
           {
-            "plugins": ["."],
+            "plugins": [
+              "https://downloads.wordpress.org/plugin/${{ matrix.wc }}.zip",
+              "."
+            ],
             "env": {
               "tests": {
-                "phpVersion": "${{ matrix.php }}"
+                "phpVersion": "${{ matrix.php }}",
+                "config": {
+                  "WP_DEBUG": true,
+                  "WP_DEBUG_LOG": false,
+                  "WP_MEMORY_LIMIT": "256M"
+                }
               }
             }
           }
@@ -653,13 +667,51 @@ jobs:
       - name: Start wp-env
         run: wp-env start
       - name: Verify activation
-        # wp-env はリポジトリのディレクトリ名でプラグインをマウントするため、
-        # スラッグをハードコードせず ${{ github.event.repository.name }} を使う
+        env:
+          # wp-env はリポジトリのディレクトリ名でプラグインをマウントするため、
+          # スラッグをハードコードせず github.event.repository.name を使う
+          PLUGIN: ${{ github.event.repository.name }}
         run: |
-          wp-env run tests-cli wp plugin activate ${{ github.event.repository.name }}
-          wp-env run tests-cli wp plugin list --status=active --format=csv | grep ${{ github.event.repository.name }}
-          # PHPエラーがないことを確認
-          wp-env run tests-cli wp eval "error_reporting(E_ALL); do_action('admin_init');" 2>&1 | grep -v "^$" && echo "OK" || exit 1
+          # --context=cli: 無いと、WooCommerce のセットアップ画面へのリダイレクトが予約されている間、
+          # WP-CLI 3 の plugin コマンドは何もせずに exit 0 で終わる
+          wp_site() { wp-env run tests-cli wp --context=cli "$@"; }
+          wp_site plugin activate woocommerce
+          # リダイレクトの予約を消す。残っていると、次のステップの管理画面の読み込みが途中で止まる
+          wp_site transient delete _wc_activation_redirect
+          wp_site plugin activate "$PLUGIN"
+          wp_site plugin is-active "$PLUGIN"
+          # 有効化の後に 1 度だけ自分の画面（ようこそ画面など）へ移る拡張は、その予約もここで消す
+          # （例: wp_site transient delete my_extension_activation_redirect）
+      - name: Check for PHP errors in wp-admin
+        env:
+          PLUGIN: ${{ github.event.repository.name }}
+        run: |
+          # WordPress を管理画面として読み込み、終わってから admin_init を流す。
+          # - WP_ADMIN が無いと、WooCommerce の admin_init の処理が Fatal になる
+          # - admin_menu は流さない。そこで用意した値を admin_init で使う拡張は、ここで落ちる
+          # - --context=admin は使わない。PHP 8.1 のイメージの WP-CLI 2.12 では、admin_init が init より先に走る
+          status=0
+          out=$(wp-env run tests-cli wp --context=cli --user=1 --exec="define( 'WP_ADMIN', true );" eval "
+            require_once ABSPATH . 'wp-admin/includes/admin.php';
+            do_action( 'admin_init' );
+            echo 'admin_init ' . 'finished';
+          " 2>&1) || status=$?
+          printf '%s\n' "$out"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::wp-admin did not load (exit $status)"
+            exit 1
+          fi
+          # 途中の exit やリダイレクトは exit 0 で終わるので、最後まで進んだことも確かめる
+          if ! LC_ALL=C grep -qF 'admin_init finished' <<< "$out"; then
+            echo "::error::wp-admin stopped before the end of admin_init (an exit or a redirect)"
+            exit 1
+          fi
+          # 拡張の名前がある行だけで落とす（WordPress や WooCommerce 自身の警告では落とさない）。
+          # ほかの行は上の出力で読む
+          if LC_ALL=C grep -E 'PHP [A-Za-z ]+:' <<< "$out" | LC_ALL=C grep -F "$PLUGIN"; then
+            echo "::error::PHP errors that name $PLUGIN"
+            exit 1
+          fi
 ```
 
 ### QIT を GitHub Actions に統合
