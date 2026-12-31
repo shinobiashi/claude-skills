@@ -625,7 +625,8 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        wc: ['10.9', '11.0', 'latest']
+        # WordPress.org の ZIP の名前。パッチ版まで書く（woocommerce.11.0.zip は無い）。最後の 1 つが最新版
+        wc: ['woocommerce.10.9.5', 'woocommerce.11.0.2', 'woocommerce']
         php: ['8.1', '8.4']
     steps:
       - uses: actions/checkout@v7
@@ -639,13 +640,25 @@ jobs:
       - name: Install wp-env
         run: npm -g install @wordpress/env
       - name: Configure wp-env
+        # - "plugins" は .wp-env.json のものを置き換える（足されない）ので、WooCommerce もここに書く
+        # - テスト側の WP_DEBUG の既定は false。env.tests.config に書く（トップレベルの config では変わらない）
+        # - WP_MEMORY_LIMIT: WP-CLI の既定の 128M では、WooCommerce を読み込むと足りないことがある
+        # - WP_DEBUG_LOG: true だとエラーが debug.log に入り、最後のステップの出力に出ない
         run: |
           cat > .wp-env.override.json << 'EOF'
           {
-            "plugins": ["."],
+            "plugins": [
+              "https://downloads.wordpress.org/plugin/${{ matrix.wc }}.zip",
+              "."
+            ],
             "env": {
               "tests": {
-                "phpVersion": "${{ matrix.php }}"
+                "phpVersion": "${{ matrix.php }}",
+                "config": {
+                  "WP_DEBUG": true,
+                  "WP_DEBUG_LOG": false,
+                  "WP_MEMORY_LIMIT": "256M"
+                }
               }
             }
           }
@@ -653,13 +666,43 @@ jobs:
       - name: Start wp-env
         run: wp-env start
       - name: Verify activation
-        # wp-env はリポジトリのディレクトリ名でプラグインをマウントするため、
-        # スラッグをハードコードせず ${{ github.event.repository.name }} を使う
+        env:
+          # wp-env はリポジトリのディレクトリ名でプラグインをマウントするため、
+          # スラッグをハードコードせず github.event.repository.name を使う
+          PLUGIN: ${{ github.event.repository.name }}
         run: |
-          wp-env run tests-cli wp plugin activate ${{ github.event.repository.name }}
-          wp-env run tests-cli wp plugin list --status=active --format=csv | grep ${{ github.event.repository.name }}
-          # PHPエラーがないことを確認
-          wp-env run tests-cli wp eval "error_reporting(E_ALL); do_action('admin_init');" 2>&1 | grep -v "^$" && echo "OK" || exit 1
+          # --context=cli: 無いと、WooCommerce のセットアップ画面へのリダイレクトが予約されている間、
+          # WP-CLI 3 の plugin コマンドは何もせずに exit 0 で終わる
+          wp_site() { wp-env run tests-cli wp --context=cli "$@"; }
+          wp_site plugin activate woocommerce
+          # リダイレクトの予約を消す。残っていると、次のステップの管理画面の読み込みが途中で止まる
+          wp_site transient delete _wc_activation_redirect
+          wp_site plugin activate "$PLUGIN"
+          wp_site plugin is-active "$PLUGIN"
+      - name: Check for PHP errors in wp-admin
+        env:
+          PLUGIN: ${{ github.event.repository.name }}
+        run: |
+          # --context=admin: 管理画面と同じ順で読み込み、admin_init まで進む。do_action( 'admin_init' ) を
+          # 直接呼ぶと、管理画面のファイルが無いので WooCommerce が Fatal になる
+          status=0
+          out=$(wp-env run tests-cli wp --context=admin eval "echo 'admin_init ' . 'finished';" 2>&1) || status=$?
+          printf '%s\n' "$out"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::wp-admin did not load (exit $status)"
+            exit 1
+          fi
+          # 途中の exit やリダイレクトは exit 0 で終わるので、最後まで進んだことも確かめる
+          if ! grep -qF 'admin_init finished' <<< "$out"; then
+            echo "::error::wp-admin stopped before the end of admin_init"
+            exit 1
+          fi
+          # 拡張の名前がある行だけで落とす。WordPress 本体と WP-CLI の組み合わせでも警告が出るため
+          # （PHP 8.1 のイメージの WP-CLI 2.12）。ほかの行は上の出力で読む
+          if grep -E 'PHP [A-Za-z ]+:' <<< "$out" | grep -F "$PLUGIN"; then
+            echo "::error::PHP errors that name $PLUGIN"
+            exit 1
+          fi
 ```
 
 ### QIT を GitHub Actions に統合
