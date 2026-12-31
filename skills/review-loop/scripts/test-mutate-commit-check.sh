@@ -42,6 +42,9 @@ has_re() { grep -qE -e "$1" <<<"$OUT"; }
 # The sha the script printed for the mutated commit.
 out_sha() { sed -n 's/^--- mutated commit \([0-9a-f]*\) .*/\1/p' <<<"$OUT" | head -1; }
 yes_if() { if "$@"; then echo 0; else echo 1; fi; }
+# How a line that is new starts in the diff the script prints: "> " (GNU, BSD),
+# or "+" (BusyBox diff writes the unified form only).
+NEW='^(> |\+)'
 
 # ---- fixture: a repository whose "distribution" is checked from a commit.
 git init -q "$W/repo"
@@ -337,6 +340,62 @@ check "expect: no warning about the NUL byte" "$(has 'ignored null byte' && echo
 run --test-cmd "$CHECK" --remove license.txt --quiet
 check "quiet: prints only the verdict" "$( [ "$STATUS" -eq 0 ] && [ "$OUT" = 'CAUGHT: the check failed on the mutated commit (exit 1).' ] && echo 0 || echo 1 )"
 
+# A colour in the middle of the words of --expect (issue #76), and before them:
+# read, and listed, without it.
+COLOURED='printf "\033[31mFAIL:\033[0m \033[1mmissing\033[22m license.txt\n"; echo {sha} >/dev/null; exit 1'
+run --test-cmd "$COLOURED" --remove license.txt --expect-exit 1 --expect '^FAIL: missing license\.txt$'
+check "expect: a coloured line matches, and is listed without the colour" "$( [ "$STATUS" -eq 0 ] && grep -qxF -e 'FAIL: missing license.txt' <<<"$(sed -n '/^--- matching lines ---$/,$p' <<<"$OUT")" && echo 0 || echo 1 )"
+# A byte that is not UTF-8 before the match, as in test-mutate-check.sh.
+# The UTF-8 locales in which the grep here does not find a match that comes after
+# a byte that is not UTF-8 on its line, or tr stops at one (BSD, BusyBox). In any
+# other, one that is not installed too, the scenarios about such a byte would
+# pass whatever the script does. UTF8_LOCALES sets the ones to try.
+trips() {
+	[ "$(printf 'x \377 FAIL named\n' | LC_ALL=C grep -a -E -e 'FAIL named' | LC_ALL=C tr -d '\0' | LC_ALL=C tr '\377' '?')" = 'x ? FAIL named' ] &&
+		[ "$(printf 'x \377 FAIL named\n' | LC_ALL="$1" grep -a -E -e 'FAIL named' 2>/dev/null | LC_ALL="$1" tr -d '\0' 2>/dev/null | LC_ALL=C tr '\377' '?')" != 'x ? FAIL named' ]
+}
+tried14=0
+for loc in ${UTF8_LOCALES-en_US.UTF-8 C.UTF-8}; do
+	if ! trips "$loc"; then
+		echo "  skip - expect: a non-UTF-8 byte before the match, $loc (grep and tr here do not trip on it in this locale)"
+		continue
+	fi
+	tried14=1
+	OUT="$(LC_ALL="$loc" "$RUN_BASH" "$SCRIPT" --test-cmd 'printf "FAIL: caf\351 missing\nFAIL: 名 missing\n"; echo {sha} >/dev/null; exit 1' --remove license.txt --expect-exit 1 --expect '^FAIL: .* missing$' 2>&1)"
+	STATUS=$?
+	check "expect: a non-UTF-8 byte before the match, $loc: CAUGHT, both lines listed whole" "$( [ "$STATUS" -eq 0 ] && [ "$(sed -n '/^--- matching lines ---$/,$p' <<<"$OUT")" = "$(printf '%s\n' '--- matching lines ---' 'FAIL: caf� missing' 'FAIL: 名 missing')" ] && echo 0 || echo 1 )"
+	OUT="$(LC_ALL="$loc" "$RUN_BASH" "$SCRIPT" --test-cmd 'printf "FAIL: 名 missing\n"; echo {sha} >/dev/null; exit 1' --remove license.txt --expect-exit 1 --expect '^FAIL: . missing$' 2>&1)"
+	STATUS=$?
+	check "expect: \".\" for a character of three bytes, $loc: CAUGHT" "$( [ "$STATUS" -eq 0 ] && echo 0 || echo 1 )"
+done
+[ "$tried14" -eq 1 ] || echo "  skip - expect: a non-UTF-8 byte before the match (no locale to try it in)"
+# The output cannot be read (a sed, then a python3, that fails): nothing is
+# concluded, and the repository is still compared. Without --expect, or with a
+# check that passed, the output is not needed.
+mkdir -p "$W/sed14" "$W/python14"
+printf '#!/bin/sh\nexit 1\n' > "$W/sed14/sed"
+printf '#!/bin/sh\nexit 1\n' > "$W/python14/python3"
+chmod +x "$W/sed14/sed" "$W/python14/python3"
+for tool in sed python; do
+	OUT="$(PATH="$W/${tool}14:$PATH" "$RUN_BASH" "$SCRIPT" --test-cmd 'touch dirty.txt; '"$CHECK" --remove license.txt --expect '^FAIL: missing' 2>&1)"
+	STATUS=$?
+	rm -f dirty.txt
+	check "expect: the output cannot be read ($tool fails): exits 2, no verdict, the repository still compared" "$( [ "$STATUS" -eq 2 ] && has 'NOTHING CONCLUDED: the check failed (exit 1), but its output could not be read' && ! has 'CAUGHT' && has 'WORK TREE CHANGED' && echo 0 || echo 1 )"
+done
+OUT="$(PATH="$W/sed14:$PATH" "$RUN_BASH" "$SCRIPT" --test-cmd "$CHECK" --remove license.txt 2>&1)"; STATUS=$?
+check "no --expect: a sed that fails changes nothing" "$( [ "$STATUS" -eq 0 ] && has 'CAUGHT: the check failed' && echo 0 || echo 1 )"
+OUT="$(PATH="$W/sed14:$PATH" "$RUN_BASH" "$SCRIPT" --test-cmd 'true {sha}' --remove license.txt --expect 'x' 2>&1)"; STATUS=$?
+check "expect: a sed that fails, the check passed: NOT CAUGHT" "$( [ "$STATUS" -eq 1 ] && has 'NOT CAUGHT: the check passed' && echo 0 || echo 1 )"
+# Without python3 (needed for --replace and --delete-matching only), a coloured
+# line still matches. A PATH of links to the commands the script uses.
+mkdir -p "$W/nopython"
+for tool in awk basename bash cat cksum cmp cp diff dirname git grep head mktemp readlink rm sed tail tr xargs; do
+	ln -s "$(command -v "$tool")" "$W/nopython/$tool"
+done
+OUT="$(PATH="$W/nopython" "$(command -v "$RUN_BASH")" "$SCRIPT" --test-cmd "$COLOURED" --remove license.txt --expect-exit 1 --expect '^FAIL: missing license\.txt$' 2>&1)"; STATUS=$?
+check "expect, no python3: a coloured line matches" "$( ! PATH="$W/nopython" command -v python3 >/dev/null && [ "$STATUS" -eq 0 ] && has 'CAUGHT: the check exited 1' && echo 0 || echo 1 )"
+check "expect, how the output is read: HEAD, refs, index and status as before" "$(yes_if same_state)"
+
 # ---- 15. a check that cannot run, or is killed, concludes nothing
 run --test-cmd "$W/no-such-check {sha}" --remove license.txt
 check "127: exits 2" "$( [ "$STATUS" -eq 2 ] && has 'could not run' && echo 0 || echo 1 )"
@@ -392,7 +451,7 @@ run --test-cmd 'touch dirty.txt; '"$CHECK" --remove license.txt
 check "tree changed: exits 2" "$( [ "$STATUS" -eq 2 ] && echo 0 || echo 1 )"
 check "tree changed: still gives the verdict" "$(yes_if has 'CAUGHT: the check failed')"
 check "tree changed: says WORK TREE CHANGED" "$(yes_if has 'WORK TREE CHANGED')"
-check "tree changed: names the untracked file" "$(yes_if has_re '^> \?\? dirty\.txt$')"
+check "tree changed: names the untracked file" "$(yes_if has_re "$NEW"'\?\? dirty\.txt$')"
 rm -f dirty.txt
 run --test-cmd 'git add license.txt && git update-index --chmod=+x license.txt; '"$CHECK" --remove license.txt
 check "index changed: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && echo 0 || echo 1 )"
@@ -407,10 +466,10 @@ check "index changed under the same status: reported" "$( [ "$STATUS" -eq 2 ] &&
 git reset -q -- license.txt && git checkout -q -- license.txt
 # A flag on an index entry: neither ls-files --stage nor git status shows it.
 run --test-cmd 'git update-index --skip-worktree license.txt; '"$CHECK" --remove includes/a.php
-check "skip-worktree set: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> S .*	license\.txt$' && echo 0 || echo 1 )"
+check "skip-worktree set: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re "$NEW"'S .*	license\.txt$' && echo 0 || echo 1 )"
 git update-index --no-skip-worktree license.txt
 run --test-cmd 'git update-index --assume-unchanged license.txt; '"$CHECK" --remove includes/a.php
-check "assume-unchanged set: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> h .*	license\.txt$' && echo 0 || echo 1 )"
+check "assume-unchanged set: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re "$NEW"'h .*	license\.txt$' && echo 0 || echo 1 )"
 git update-index --no-assume-unchanged license.txt
 # A file already modified, or untracked, keeps its status line however much
 # more it changes: its content is compared too. A touch alone is no change.
@@ -418,11 +477,11 @@ printf 'modified\n' >> includes/b.php
 printf 'loose\n' > loose.txt
 ln -s license.txt loose-link
 run --test-cmd 'printf more >> includes/b.php; '"$CHECK" --remove license.txt
-check "a modified file changed further: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> [0-9]+ [0-9]+ \./includes/b\.php$' && echo 0 || echo 1 )"
+check "a modified file changed further: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re "$NEW"'[0-9]+ [0-9]+ \./includes/b\.php$' && echo 0 || echo 1 )"
 run --test-cmd 'printf more >> loose.txt; '"$CHECK" --remove license.txt
-check "an untracked file changed further: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re '^> [0-9]+ [0-9]+ \./loose\.txt$' && echo 0 || echo 1 )"
+check "an untracked file changed further: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re "$NEW"'[0-9]+ [0-9]+ \./loose\.txt$' && echo 0 || echo 1 )"
 run --test-cmd 'ln -sfn plugin.php loose-link; '"$CHECK" --remove license.txt
-check "an untracked link given another target: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has '> link loose-link -> plugin.php' && echo 0 || echo 1 )"
+check "an untracked link given another target: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has_re "$NEW"'link loose-link -> plugin\.php$' && echo 0 || echo 1 )"
 run --test-cmd 'touch -t 200001010000 includes/b.php loose.txt; '"$CHECK" --remove license.txt
 check "the files only touched: not reported" "$( [ "$STATUS" -eq 0 ] && ! has 'WORK TREE CHANGED' && echo 0 || echo 1 )"
 git checkout -q -- includes/b.php
@@ -433,7 +492,7 @@ rm -f loose.txt loose-link
 STATUS=$?
 OUT="$(cat mut.log)"
 rm -f mut.log
-check "own output sent into the work tree: reported, with the way out" "$( [ "$STATUS" -eq 2 ] && has 'send it outside, or to an ignored path' && has_re '^> [0-9]+ [0-9]+ \./mut\.log$' && echo 0 || echo 1 )"
+check "own output sent into the work tree: reported, with the way out" "$( [ "$STATUS" -eq 2 ] && has 'send it outside, or to an ignored path' && has_re "$NEW"'[0-9]+ [0-9]+ \./mut\.log$' && echo 0 || echo 1 )"
 run --test-cmd 'git branch mutate-test-branch; '"$CHECK" --remove license.txt
 check "refs changed: reported" "$( [ "$STATUS" -eq 2 ] && has 'WORK TREE CHANGED' && has 'refs/heads/mutate-test-branch' && echo 0 || echo 1 )"
 git branch -q -D mutate-test-branch
