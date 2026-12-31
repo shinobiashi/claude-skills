@@ -687,7 +687,8 @@ jobs:
           PLUGIN: ${{ github.event.repository.name }}
         run: |
           # WordPress を管理画面として読み込み、終わってから admin_init を流す。
-          # - admin.php を読まないと、WooCommerce の admin_init の処理が Fatal になる
+          # - WP_ADMIN が無いと、WooCommerce の admin_init の処理が Fatal になる
+          # - admin_menu は流さない。そこで用意した値を admin_init で使う拡張は、ここで落ちる
           # - --context=admin は使わない。PHP 8.1 のイメージの WP-CLI 2.12 では、admin_init が init より先に走る
           status=0
           out=$(wp-env run tests-cli wp --context=cli --user=1 --exec="define( 'WP_ADMIN', true );" eval "
