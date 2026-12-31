@@ -671,8 +671,10 @@ def main(argv=None):
                 say(f'{"ERROR":<11} {entry["name"]}: {reason}')
                 continue
             if signals.received is not None and code not in (0, 1):
-                # Only mutate-check.sh's trap (exit 2) or a signal ends it so; a
-                # 0 or 1 is a finished verdict, kept before the batch stops.
+                # mutate-check.sh's trap (exit 2) or a signal ends it so, or a
+                # file whose mode or index entry changed after its verdict (2
+                # as well); a 0 or 1 is a finished verdict, kept before the
+                # batch stops.
                 # The bytes are as before (else the file was written back
                 # above), but when only git still sees a change (a test changed
                 # its mode, or staged it), mutate-check.sh's RESTORE FAILED line

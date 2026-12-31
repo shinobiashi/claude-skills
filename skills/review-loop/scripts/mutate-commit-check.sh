@@ -515,19 +515,20 @@ STATUS=$?
 # The output as --expect reads it: without its terminal escapes, and with each
 # byte that is not UTF-8 replaced. A colour in the middle of the expected words
 # (issue #76) or such a byte before them kept the line from matching. As in
-# mutate-check.sh, which says why it is done so: keep the two in step. Without
-# python3, which this script needs for some mutations only, the bytes stay.
+# mutate-check.sh, which says why it is done so: keep the two in step. Without a
+# python3 that runs (a shim may be there with no version behind it), which this
+# script needs for some mutations only, the bytes stay.
 ESC="$(printf '\033')"
 PLAIN_FILE="$WORK_DIR/out-plain.txt"
 plain_text() {
 	LC_ALL=C sed "s|${ESC}\[[0-?]*[ -/]*[@-~]||g" "$1" >"$2" || return 1
-	command -v python3 >/dev/null 2>&1 || return 0
+	python3 -c '' </dev/null >/dev/null 2>&1 || return 0
 	python3 -c '
 import sys
 with open(sys.argv[1], "rb") as fh:
     text = fh.read().decode("utf-8", "replace")
 with open(sys.argv[1], "wb") as fh:
-    fh.write(text.encode("utf-8"))' "$2"
+    fh.write(text.encode("utf-8"))' "$2" </dev/null
 }
 
 show_tail() {

@@ -285,12 +285,13 @@ Playwright の `line` レポーターは、出力が端末でなくても失敗�
 続けて、UTF-8 でないバイトを U+FFFD（`�`）に置き換える。以前は、macOS の UTF-8 のロケールで、一致する箇所より前にそのバイトがある行を `grep` が見落とし、
 壊れた実行が BROKEN でなく CAUGHT になり、名指したテストも外れた（issue #76）。`--expect` は呼び出し側のロケールのまま照合する（`.` は日本語の 1 文字にも当たる）。
 出力は UTF-8 として読むので、EUC-JP などで書かれた日本語のテスト名には当たらない（ASCII の部分には当たる）。
+UTF-8 でないロケール（`LC_ALL=C` など）では、置き換えた後の `�` は 3 バイトなので、`.` 1 つでは当たらない。
 取り除き・置き換えに失敗したときは、判定せずに exit 2 で止まる。テストが通ったとき（exit 0）は、出力が無くても決まるので NOT CAUGHT を出す。
 
 終了コード: `0` 捕捉できた（ガードは本当にテストされている） / `1` 捕捉できなかった
 （テストが通ってしまった、`--expect` と違うテストが落ちた、変異がコードを壊した〔BROKEN〕、
 `--only` で他のテストも落ちた） / `2` セットアップ失敗か、復元の失敗か、落ちたテストの出力を読めなかった（何も判定していない）。
-判定を出した後にファイルが変わっていたとき（テストが残したプロセスが書いたなど。中身・mode・index）も、RESTORE FAILED の行を出して exit 2 で終わる（以前は判定の終了コードのままだった。issue #98）。
+判定を出した後にファイルが変わっていたとき（テストが残したプロセスが書いたなど。中身と、`--allow-dirty` でなければ mode・index も）も、RESTORE FAILED の行を出して exit 2 で終わる（以前は判定の終了コードのままだった。issue #98）。
 `--expect`・`--failure-line` が `grep -E` で読めない正規表現なら、控えを取る前・テストを走らせる前に exit 2 で止まる
 （以前は `grep` のエラーを「一致なし」と読み、テストを最後まで走らせてから NOT CAUGHT BY THE NAMED TEST と誤って判定した。issue #27）。
 
@@ -345,7 +346,7 @@ null の参照や型エラーは、ガードを外して正当に起きるので
 - **判定を言語化する**（CAUGHT / NOT CAUGHT / NOT CAUGHT BY THE NAMED TEST / BROKEN / NOT CAUGHT CLEANLY）。
   `--test-cmd` は対象テストに絞って渡す（判定は終了ステータスを見る）
 
-`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（200件）が走る
+`bash scripts/test-mutate-check.sh "$PWD/scripts/mutate-check.sh"` で本体のシナリオテスト（202件）が走る
 （引数は絶対パス。テストは作業用リポジトリへ `cd` するので、相対パスだと全件が落ちる）。
 
 ### 何個もまとめて試す（`scripts/mutate-batch.py`）
@@ -472,7 +473,7 @@ C=<Base directory for this skill>/scripts/mutate-commit-check.sh
     126・127（実行できない）と 128 以上（シグナルで死んだ）は、`--expect-exit` と一致しない限り exit 2
   - `--expect <ERE>` で、破った規則を名指す FAIL の行が出力にあることも求める（無ければ NOT CAUGHT BY THE EXPECTED LINE）。`grep -E` で読めなければ走らせる前に exit 2。
     出力は `mutate-check.sh` と同じく、端末のエスケープを取り除き、UTF-8 でないバイトを置き換えてから照合する（以前は、語句の途中に色が挟まると外れた。issue #76）。
-    `python3` が無い環境では、置き換えだけをしない。読めなかったときは NOTHING CONCLUDED（exit 2）
+    `python3` が無い（または動かない）環境では、置き換えだけをしない。読めなかったときは NOTHING CONCLUDED（exit 2）
 - 実行の前後で HEAD・ref（タグを含む）・index・`git status`（未追跡を含む）を比べる。このスクリプトは変えないので、違えば検査のコマンド（か同時に動いた何か）が変えたもので、
   判定の後に WORK TREE CHANGED と差を出して exit 2（実績: 変異を `git checkout` で戻すスクリプトが、まだコミットしていない修正まで巻き戻した。wcpdf-jp-v2 PR #5 の R1）。
   index は skip-worktree・assume-unchanged のフラグも比べる（`ls-files -v`。`--stage` にも `git status` にも出ない）。`git status` に出ているファイル
@@ -485,7 +486,7 @@ C=<Base directory for this skill>/scripts/mutate-commit-check.sh
 - タグに関わる分岐（「タグのコミットからの ZIP の名前」など）は対象外。タグは作らない（クローンでも許可されない）
 - 呼び出しは `bash` のスクリプトなので、Bash ツールの zsh で `path` を変数名にして PATH を壊す類の事故は起きない。何件も試すときも、ループを書かずに 1 件ずつ呼ぶか、`bash -c` の中で書く
 
-`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（151件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
+`bash scripts/test-mutate-commit-check.sh "$PWD/scripts/mutate-commit-check.sh"` でシナリオテスト（154件）が走る（`TEST_BASH=/bin/bash` で bash 3.2 でも流せる）。
 
 ## R3: 最終ラウンド(R2 で APPROVE 条件[R1指摘の全解消 かつ 新規Critical/Highゼロ]を満たせなかった場合のみ)
 

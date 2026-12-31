@@ -374,12 +374,15 @@ done
 # check that passed, the output is not needed.
 mkdir -p "$W/sed14" "$W/python14"
 printf '#!/bin/sh\nexit 1\n' > "$W/sed14/sed"
-printf '#!/bin/sh\nexit 1\n' > "$W/python14/python3"
+printf '#!/bin/sh\n[ -z "$2" ]\n' > "$W/python14/python3"
 chmod +x "$W/sed14/sed" "$W/python14/python3"
 for tool in sed python; do
 	OUT="$(PATH="$W/${tool}14:$PATH" "$RUN_BASH" "$SCRIPT" --test-cmd 'touch dirty.txt; '"$CHECK" --remove license.txt --expect '^FAIL: missing' 2>&1)"
 	STATUS=$?
 	rm -f dirty.txt
+	OUT14="$(PATH="$W/${tool}14:$PATH" "$RUN_BASH" "$SCRIPT" --test-cmd "$CHECK" --remove license.txt --expect '^FAIL: missing' 2>&1)"
+	STATUS14=$?
+	check "expect: the output cannot be read ($tool fails), the repository as before: exits 2" "$( [ "$STATUS14" -eq 2 ] && grep -q '^NOTHING CONCLUDED: ' <<<"$OUT14" && ! grep -q 'CHANGED' <<<"$OUT14" && echo 0 || echo 1 )"
 	check "expect: the output cannot be read ($tool fails): exits 2, no verdict, the repository still compared" "$( [ "$STATUS" -eq 2 ] && has 'NOTHING CONCLUDED: the check failed (exit 1), but its output could not be read' && ! has 'CAUGHT' && has 'WORK TREE CHANGED' && echo 0 || echo 1 )"
 done
 OUT="$(PATH="$W/sed14:$PATH" "$RUN_BASH" "$SCRIPT" --test-cmd "$CHECK" --remove license.txt 2>&1)"; STATUS=$?
@@ -394,6 +397,12 @@ for tool in awk basename bash cat cksum cmp cp diff dirname git grep head mktemp
 done
 OUT="$(PATH="$W/nopython" "$(command -v "$RUN_BASH")" "$SCRIPT" --test-cmd "$COLOURED" --remove license.txt --expect-exit 1 --expect '^FAIL: missing license\.txt$' 2>&1)"; STATUS=$?
 check "expect, no python3: a coloured line matches" "$( ! PATH="$W/nopython" command -v python3 >/dev/null && [ "$STATUS" -eq 0 ] && has 'CAUGHT: the check exited 1' && echo 0 || echo 1 )"
+# A python3 that is there and does not run (a pyenv shim with no version).
+mkdir -p "$W/shim14"
+printf '#!/bin/sh\nexit 127\n' > "$W/shim14/python3"
+chmod +x "$W/shim14/python3"
+OUT="$(PATH="$W/shim14:$PATH" "$RUN_BASH" "$SCRIPT" --test-cmd "$COLOURED" --remove license.txt --expect-exit 1 --expect '^FAIL: missing license\.txt$' 2>&1)"; STATUS=$?
+check "expect, a python3 that does not run: a coloured line matches" "$( [ "$STATUS" -eq 0 ] && has 'CAUGHT: the check exited 1' && echo 0 || echo 1 )"
 check "expect, how the output is read: HEAD, refs, index and status as before" "$(yes_if same_state)"
 
 # ---- 15. a check that cannot run, or is killed, concludes nothing

@@ -613,11 +613,11 @@
 ### Fixed
 - `review-loop`: `mutate-check.sh`・`mutate-batch.py`・`mutate-commit-check.sh` の、レビューで残っていた 10 件を直した（issue #76・#98）。
   誤った判定: macOS の UTF-8 のロケールで、一致する箇所より前に UTF-8 でないバイトがある行を見落としていた。変異がコードを壊した実行が BROKEN でなく CAUGHT（exit 0）になり、名指したテストが落ちていても NOT CAUGHT BY THE NAMED TEST になっていた。照合の前に、そのバイトを U+FFFD に置き換える。`mutate-commit-check.sh` の `--expect` も同じで、語句の途中に色のエスケープが挟まっていても当たるようにした。
-  `mutate-check.sh`: 判定を出した後にファイル（中身・mode・index）が変わっていたら、RESTORE FAILED の行に加えて exit 2 で終わる（以前は判定の終了コードのまま。`mutate-batch.py` ではその件が ERROR になる）。ファイルを戻す `cp` がシグナルで死んでも、もう一度戻す（以前は変異が残った）。テストが通ったときは、出力を読めなくても NOT CAUGHT を出す。
+  `mutate-check.sh`: 判定を出した後にファイル（中身と、`--allow-dirty` でなければ mode・index も）が変わっていたら、RESTORE FAILED の行に加えて exit 2 で終わる（以前は判定の終了コードのまま。`mutate-batch.py` ではその件が ERROR になる）。ファイルを戻す `cp` がシグナルで死んでも、もう一度戻す（以前は変異が残った）。テストが通ったときは、出力を読めなくても NOT CAUGHT を出す。
   `mutate-batch.py`: 早く止める案内の行が、TERM を無視した状態で起動したバッチでは何も止めなかった。無視されていないシグナル（TERM、HUP、INT の順）を送る行にする。
   Alpine 3.20（BusyBox）: `--expect`・`--failure-line` の壊れた正規表現を走らせる前に断り、`--allow-dirty` の変更行数も数える。3 本のテストも通る。
   issue の案から変えた点: `grep` に `LC_ALL=C` は付けない（付けると、`--expect` の `.` や `[[:alpha:]]` が日本語・アクセント付きの 1 文字に当たらなくなる）。
-  できないこと: テストの出力は UTF-8 として読むので、EUC-JP などで書かれた日本語のテスト名には当たらない（ASCII の部分には当たる）。`python3` の無い環境の `mutate-commit-check.sh` は、バイトの置き換えをしない。TERM と HUP の両方を無視したバッチでは、案内の行（INT）を 1 回流しても止まらないことがあり（もう一度流す）、`&` で起動されたテストは INT を無視して残ることがある。BusyBox の `cp` は復元のときにファイルを作り直すので、ハードリンクが切れ、シンボリックリンクは普通のファイルになる。
+  できないこと: テストの出力は UTF-8 として読むので、EUC-JP などで書かれた日本語のテスト名には当たらない（ASCII の部分には当たる）。`LC_ALL=C` などでは、`.` 1 つは置き換えたバイトに当たらない。`python3` の無い（または動かない）環境の `mutate-commit-check.sh` は、バイトの置き換えをしない。TERM と HUP の両方を無視したバッチでは、案内の行（INT）を 1 回流しても止まらないことがあり（もう一度流す）、`&` で起動されたテストは INT を無視して残ることがある。BusyBox の `cp` は復元のときにファイルを作り直すので、ハードリンクが切れ、シンボリックリンクは普通のファイルになる。
 - `woo-marketplace-qit`: GitHub Actions の例の「Activation Test」のジョブが、WooCommerce を入れず、PHP の警告があっても成功していたのを直した（issue #128）。
   WooCommerce を `matrix.wc` の版で入れる（値は WordPress.org の ZIP の名前。`11.0` のような、パッチ版の無い名前の ZIP は無い）。`wp plugin` に `--context=cli` を付け、WooCommerce を先に有効にしてから、拡張を有効にする。`WP_MEMORY_LIMIT`（256M）と、テスト側の `WP_DEBUG`（既定は `false`）も設定に足した。
   PHP のエラーの確認は、WordPress を管理画面として読み込んでから `admin_init` を流し、終了コードが 0 でない、`admin_init` の最後まで進んでいない、`PHP Warning:` などの行に拡張の名前がある、のどれかで落とす。

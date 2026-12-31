@@ -1161,9 +1161,10 @@ done
 # ---- 32. the file changes after the verdict (a process the tests left running):
 #      the RESTORE FAILED line came with the exit status of the verdict (issue
 #      #98: exit 0 with the file changed). A head stand-in, as in scenario 31,
-#      changes it.
-for late in 'echo "// late" >> guard.php' 'chmod 755 guard.php'; do
+#      changes it. The copy taken before the run, gone by then, is the same.
+for late in 'echo "// late" >> guard.php' 'chmod 755 guard.php' "rm -f '$W/work19/pre-run/guard.php'"; do
 	case "$late" in
+		rm*) name="its pre-run copy" says='RESTORE FAILED — the pre-run copy of guard.php was removed during the run' ;;
 		chmod*) name="its mode" says='RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed' ;;
 		*) name="its bytes" says="RESTORE FAILED — guard.php still differs from its state before the run; the copy taken before it is kept at $W/work19/pre-run/guard.php" ;;
 	esac

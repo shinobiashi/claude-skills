@@ -71,7 +71,8 @@
 #   2  RESTORE FAILED, setup error, or the output of tests that failed could
 #      not be read (after the restore) — nothing was concluded. RESTORE FAILED
 #      wins over a verdict printed before it: something changed the file (its
-#      bytes, its mode, the index) after the tests had ended. After
+#      bytes; without --allow-dirty its mode and the index too) after the
+#      tests had ended. After
 #      RESTORE FAILED the copy taken before the run is kept and its path
 #      printed; when the bytes are back and only git still reports a change
 #      (a mode change, a staged file), the line says so and no copy is kept
@@ -502,7 +503,7 @@ import sys
 with open(sys.argv[1], "rb") as fh:
     text = fh.read().decode("utf-8", "replace")
 with open(sys.argv[1], "wb") as fh:
-    fh.write(text.encode("utf-8"))' "$2"
+    fh.write(text.encode("utf-8"))' "$2" </dev/null
 }
 # A failure here is said, not read as "no failure header" — unless the tests
 # passed: that verdict does not need the output (issue #76), only the list of
