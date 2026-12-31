@@ -613,9 +613,9 @@
 ### Fixed
 - `woo-marketplace-qit`: GitHub Actions の例の「Activation Test」のジョブが、WooCommerce を入れず、PHP の警告があっても成功していたのを直した（issue #128）。
   WooCommerce を `matrix.wc` の版で入れる（値は WordPress.org の ZIP の名前。`11.0` のような、パッチ版の無い名前の ZIP は無い）。`wp plugin` に `--context=cli` を付け、WooCommerce を先に有効にしてから、拡張を有効にする。`WP_MEMORY_LIMIT`（256M）と、テスト側の `WP_DEBUG`（既定は `false`）も設定に足した。
-  PHP のエラーの確認は、`wp --context=admin eval` で管理画面として読み込み、終了コードが 0 でない、`admin_init` の最後まで進んでいない、`PHP Warning:` などの行に拡張の名前がある、のどれかで落とす。
-  issue の案から変えた点: `wp eval "do_action('admin_init')"` は使わない（WooCommerce を入れると、正常な拡張でも WooCommerce の中で Fatal になる）。エラーの行は、拡張の名前があるものだけで落とす（PHP 8.1 のイメージは WP-CLI 2.12.0 のままで、正常な拡張でも WordPress 本体のファイルから警告が出る）。
-  できないこと: 拡張が原因でも、警告の行に拡張の名前が出なければ落ちない（出力には残る）。有効化の処理の中だけで出る警告と、管理画面の個別のページや表側で出るエラーは見ない。`.wp-env.json` に `"testsEnvironment": false` があると、テスト側のサイトが無いので動かない。GitHub Actions では流していない（wp-env 12.4.1 で、例の `run:` を `bash -e` で流した）。
+  PHP のエラーの確認は、WordPress を管理画面として読み込んでから `admin_init` を流し、終了コードが 0 でない、`admin_init` の最後まで進んでいない、`PHP Warning:` などの行に拡張の名前がある、のどれかで落とす。
+  issue の案から変えた点: `do_action('admin_init')` の前に、`wp-admin/includes/admin.php` を読む（読まないと、正常な拡張でも WooCommerce の中で Fatal になる）。`--context=admin` は使わない（PHP 8.1 のイメージは WP-CLI 2.12.0 のままで、`admin_init` が `init` より先に走り、正常な拡張が落ち、不具合を見逃した）。エラーの行は、拡張の名前があるものだけで落とす。
+  できないこと: 拡張が原因でも、警告の行に拡張の名前が出なければ落ちない（出力には残る）。有効化の処理の中だけで出る警告、`admin_menu` の処理、管理画面の個別のページ、表側で出るエラーは見ない。有効化の後に自分の画面へ移る拡張は、その予約を消す行を足さないと落ちる。`.wp-env.json` に `env.tests.plugins` があると、`matrix.wc` が効かない。`"testsEnvironment": false` があると、テスト側のサイトが無いので落ちる。GitHub Actions では流していない（wp-env 12.4.1 で、例の `run:` を `bash -e` で流した）。
 - `wp-phpunit`・`wp-e2e-playwright`: wp-env で PHPUnit を流すと、流したコンテナのサイト（`tests-cli` ならテスト用サイト、`cli` なら開発サイト）が初期化されることと、その防ぎ方・戻し方を書いた（issue #109）。プラグインとテーマが無効になり、投稿と設定も消えるので、後の E2E が落ちていた。
   `wp-phpunit`: 既定に勧めるのは、`phpunit.xml.dist` の `<env name="WORDPRESS_TABLE_PREFIX" value="wptests_"/>` でテーブルの接頭辞を分ける方法（サイトは初期化されない）。Option C の `WP_TESTS_DIR` の誤った説明、作業ディレクトリの指定が無くて動かない実行例、wp-env では動かない `install-wp-tests.sh` の手順、環境変数の表の `WP_TESTS_TABLE_PREFIX`（実際は定数）、XML として読めなかった `phpunit.xml.dist` の例（コメントの中に `--` があった）も直した。
   `wp-e2e-playwright`: 初期化されたサイトを E2E の前に戻すスクリプトの例と、それを `pretest:e2e` に置く形、症状の見分け方を足した。起動した直後の wp-env で、WooCommerce の拡張だけが有効になっていない場面にも使える。`.wp-env.json` の例に `WP_MEMORY_LIMIT`（256M）を足した。無いと、WP-CLI 3 で WooCommerce を読み込むコマンドがメモリ不足で止まり、スクリプトも動かないことがある。

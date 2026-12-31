@@ -640,10 +640,11 @@ jobs:
       - name: Install wp-env
         run: npm -g install @wordpress/env
       - name: Configure wp-env
-        # - "plugins" は .wp-env.json のものを置き換える（足されない）ので、WooCommerce もここに書く
+        # - "plugins" は .wp-env.json のものを置き換える（足されない）ので、WooCommerce もここに書く。
+        #   .wp-env.json に env.tests.plugins があると、テスト側ではそちらが優先される
         # - テスト側の WP_DEBUG の既定は false。env.tests.config に書く（トップレベルの config では変わらない）
         # - WP_MEMORY_LIMIT: WP-CLI の既定の 128M では、WooCommerce を読み込むと足りないことがある
-        # - WP_DEBUG_LOG: true だとエラーが debug.log に入り、最後のステップの出力に出ない
+        # - WP_DEBUG_LOG: true だと「PHP Warning:」などの行が debug.log に入り、最後のステップの grep に当たらない
         run: |
           cat > .wp-env.override.json << 'EOF'
           {
@@ -679,27 +680,34 @@ jobs:
           wp_site transient delete _wc_activation_redirect
           wp_site plugin activate "$PLUGIN"
           wp_site plugin is-active "$PLUGIN"
+          # 有効化の後に 1 度だけ自分の画面（ようこそ画面など）へ移る拡張は、その予約もここで消す
+          # （例: wp_site transient delete my_extension_activation_redirect）
       - name: Check for PHP errors in wp-admin
         env:
           PLUGIN: ${{ github.event.repository.name }}
         run: |
-          # --context=admin: 管理画面と同じ順で読み込み、admin_init まで進む。do_action( 'admin_init' ) を
-          # 直接呼ぶと、管理画面のファイルが無いので WooCommerce が Fatal になる
+          # WordPress を管理画面として読み込み、終わってから admin_init を流す。
+          # - admin.php を読まないと、WooCommerce の admin_init の処理が Fatal になる
+          # - --context=admin は使わない。PHP 8.1 のイメージの WP-CLI 2.12 では、admin_init が init より先に走る
           status=0
-          out=$(wp-env run tests-cli wp --context=admin eval "echo 'admin_init ' . 'finished';" 2>&1) || status=$?
+          out=$(wp-env run tests-cli wp --context=cli --user=1 --exec="define( 'WP_ADMIN', true );" eval "
+            require_once ABSPATH . 'wp-admin/includes/admin.php';
+            do_action( 'admin_init' );
+            echo 'admin_init ' . 'finished';
+          " 2>&1) || status=$?
           printf '%s\n' "$out"
           if [ "$status" -ne 0 ]; then
             echo "::error::wp-admin did not load (exit $status)"
             exit 1
           fi
           # 途中の exit やリダイレクトは exit 0 で終わるので、最後まで進んだことも確かめる
-          if ! grep -qF 'admin_init finished' <<< "$out"; then
-            echo "::error::wp-admin stopped before the end of admin_init"
+          if ! LC_ALL=C grep -qF 'admin_init finished' <<< "$out"; then
+            echo "::error::wp-admin stopped before the end of admin_init (an exit or a redirect)"
             exit 1
           fi
-          # 拡張の名前がある行だけで落とす。WordPress 本体と WP-CLI の組み合わせでも警告が出るため
-          # （PHP 8.1 のイメージの WP-CLI 2.12）。ほかの行は上の出力で読む
-          if grep -E 'PHP [A-Za-z ]+:' <<< "$out" | grep -F "$PLUGIN"; then
+          # 拡張の名前がある行だけで落とす（WordPress や WooCommerce 自身の警告では落とさない）。
+          # ほかの行は上の出力で読む
+          if LC_ALL=C grep -E 'PHP [A-Za-z ]+:' <<< "$out" | LC_ALL=C grep -F "$PLUGIN"; then
             echo "::error::PHP errors that name $PLUGIN"
             exit 1
           fi
