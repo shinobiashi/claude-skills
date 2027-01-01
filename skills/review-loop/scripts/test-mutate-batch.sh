@@ -19,6 +19,13 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 check() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi }
+# For a scenario in which the test changes the file's mode and the restore leaves
+# it so: BusyBox cp makes the file anew, with the mode of the copy, and there is
+# no such scene to test. Decided by trying it, not by the name of the system.
+printf 'a\n' > "$W/cp-from"; printf 'b\n' > "$W/cp-to"; chmod 644 "$W/cp-from"; chmod 755 "$W/cp-to"
+cp -- "$W/cp-from" "$W/cp-to"
+if [ -x "$W/cp-to" ]; then CP_KEEPS_MODE=1; else CP_KEEPS_MODE=0; fi
+check_mode() { if [ "$CP_KEEPS_MODE" -eq 1 ]; then check "$@"; else echo "  skip - $1 (cp here gives the file the mode of the copy back)"; fi; }
 has() { grep -qF -- "$1" <<<"$OUT"; }
 batch() { python3 "$W/start.py" python3 -B "$SCRIPT" "$@" 2>&1; }
 
@@ -27,7 +34,7 @@ batch() { python3 "$W/start.py" python3 -B "$SCRIPT" "$@" 2>&1; }
 # "&" in a script, which ignores INT), and what it starts with "&" ignores INT:
 # a shell cannot trap a signal it was started with ignored, and neither script
 # undoes that, so a scenario that sends one would test nothing (issue #40).
-# --group: in a process group of its own; --ignore NAME: with that one ignored.
+# --group: in a process group of its own; --ignore NAME[,NAME]: with those ignored.
 cat > "$W/start.py" <<'EOF'
 import os
 import signal
@@ -41,7 +48,8 @@ if args[0] == '--group':
     os.setpgid(0, 0)
     args = args[1:]
 if args[0] == '--ignore':
-    signal.signal(getattr(signal, args[1]), signal.SIG_IGN)
+    for name in args[1].split(','):
+        signal.signal(getattr(signal, name), signal.SIG_IGN)
     args = args[2:]
 os.execvp(args[0], args)
 EOF
@@ -801,9 +809,9 @@ printf '{"file": "guard.php", "test_cmd": "./runner.sh", "mutations": [%s, %s]}\
 	'{"name": "mode only", "replace": ["current_user_can", "x"], "test_cmd": "chmod +x guard.php; exit 1"}' \
 	'{"name": "after it", "replace": ["current_user_can", "x"], "expect": "test_hides_invisible_items", "allow_dirty": true}' > kept-mode.json
 OUT="$(PATH="$W/mk26:$PATH" python3 -B "$SCRIPT" kept-mode.json 2>&1)"; STATUS=$?
-check "only git diff fails: an ERROR whose reason says the bytes are back" "$(has 'ERROR       mode only: mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' && echo 0 || echo 1)"
+check_mode "only git diff fails: an ERROR whose reason says the bytes are back" "$(has 'ERROR       mode only: mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' && echo 0 || echo 1)"
 check "only git diff fails: no copy is left behind" "$( [ ! -e "$W/work26" ] && echo 0 || echo 1 )"
-check "only git diff fails: nothing written back, the next entry runs" "$( [ "$STATUS" -eq 2 ] && ! has 'was not as before' && has 'CAUGHT      after it' && echo 0 || echo 1)"
+check_mode "only git diff fails: nothing written back, the next entry runs" "$( [ "$STATUS" -eq 2 ] && ! has 'was not as before' && has 'CAUGHT      after it' && echo 0 || echo 1)"
 reset26
 # Killed hard (SIGKILL) with allow_dirty: there is no RESTORE FAILED line, and
 # only the line mutate-check.sh printed before anything ran names the copy.
@@ -897,7 +905,7 @@ check "TERM to mutate-check.sh alone: the reason is its stop line" "$(has 'ERROR
 printf '{"file": "guard.php", "test_cmd": "chmod 755 guard.php; kill -TERM $PPID; exit 1", "mutations": [%s]}\n' \
 	'{"name": "term mode", "replace": ["current_user_can", "x"]}' > term-mode.json
 OUT="$(batch term-mode.json)"; STATUS=$?
-check "TERM to mutate-check.sh alone, the mode changed: the reason is the RESTORE FAILED line" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       term mode: mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back' && echo 0 || echo 1 )"
+check_mode "TERM to mutate-check.sh alone, the mode changed: the reason is the RESTORE FAILED line" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       term mode: mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back' && echo 0 || echo 1 )"
 chmod 644 guard.php
 
 # ---- 29. killed hard after its restore and before its cleanup: the file is as
@@ -997,7 +1005,7 @@ if [ -f started.txt ]; then
 	wait "$PID"; STATUS=$?
 	OUT="$(cat ctrlc-mode.out)"
 	check "ctrl-c, mode changed: exits 130, the bytes are as before" "$( [ "$STATUS" -eq 130 ] && cmp -s guard.php "$W/before30" && echo 0 || echo 1 )"
-	check "ctrl-c, mode changed: STOPPED with the RESTORE FAILED line, not \"the file is as before\"" "$(has 'STOPPED     capability: interrupted; mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' && ! has '(the file is as before)' && echo 0 || echo 1)"
+	check_mode "ctrl-c, mode changed: STOPPED with the RESTORE FAILED line, not \"the file is as before\"" "$(has 'STOPPED     capability: interrupted; mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' && ! has '(the file is as before)' && echo 0 || echo 1)"
 	check "ctrl-c, mode changed: the next entry does not start" "$( [ "$(grep -c . started.txt)" -eq 1 ] && echo 0 || echo 1 )"
 else
 	kill -KILL -- "-$PID" 2>/dev/null
@@ -1040,7 +1048,7 @@ check "STOPPED, a RESTORE FAILED line of another form: the file is as before, th
 reset; chmod 644 guard.php
 printf '{"file": "guard.php", "test_cmd": "chmod 755 guard.php; exit 1", "mutations": [%s]}\n' "$COVERED" > drift-mode.json
 OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" drift-mode.json 2>&1)"; STATUS=$?
-check "killed after its restore, the mode changed: says so, not that the copy is not needed" "$( [ "$STATUS" -eq 2 ] && as_before capability 'it holds the same bytes as the file, but its mode changed from 644 to 755; git still reports it changed: see git status -- guard.php before deleting it' && ! has 'not needed' && echo 0 || echo 1 )"
+check_mode "killed after its restore, the mode changed: says so, not that the copy is not needed" "$( [ "$STATUS" -eq 2 ] && as_before capability 'it holds the same bytes as the file, but its mode changed from 644 to 755; git still reports it changed: see git status -- guard.php before deleting it' && ! has 'not needed' && echo 0 || echo 1 )"
 reset26
 reset
 printf '{"file": "guard.php", "test_cmd": "git add guard.php; exit 1", "mutations": [%s]}\n' "$COVERED" > drift-index.json
@@ -1062,7 +1070,7 @@ reset; printf '%s\n' '<?php' "echo 'current_user_can';" > loose.php; chmod 644 l
 printf '{"file": "loose.php", "test_cmd": "chmod 755 loose.php; exit 1", "allow_dirty": true, "mutations": [%s]}\n' \
 	'{"name": "loose", "replace": ["current_user_can", "x"]}' > drift-loose.json
 OUT="$(PATH="$W/killcp:$PATH" python3 -B "$SCRIPT" drift-loose.json 2>&1)"; STATUS=$?
-check "killed after its restore, a file git does not track: names the mode change" "$( [ "$STATUS" -eq 2 ] && has 'loose.php is as before "loose", but mutate-check.sh ended without removing its pre-run copy (named above); it holds the same bytes as the file, but its mode changed from 644 to 755: see git status -- loose.php before deleting it.' && echo 0 || echo 1 )"
+check_mode "killed after its restore, a file git does not track: names the mode change" "$( [ "$STATUS" -eq 2 ] && has 'loose.php is as before "loose", but mutate-check.sh ended without removing its pre-run copy (named above); it holds the same bytes as the file, but its mode changed from 644 to 755: see git status -- loose.php before deleting it.' && echo 0 || echo 1 )"
 rm -f loose.php
 reset26
 # The git check reads the name literally: as a pathspec, "[ab].php" would also
@@ -1154,11 +1162,13 @@ for _ in $(seq 1 100); do started36 && break; sleep 0.1; done
 if started36; then
 	RUNNERS36="$(sort runner36.pid)"
 	# Not kill -0: it succeeds for a zombie too, and a runner whose bash ended
-	# first stays one in a container whose PID 1 reaps no orphans.
+	# first stays one in a container whose PID 1 reaps no orphans. Not ps -p
+	# either: BusyBox ps has none, and read as "not running" (issue #98).
 	alive36() {
-		local pid
+		local pid all
+		all="$(ps -A -o pid= -o stat=)"
 		for pid in $RUNNERS36; do
-			case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|*Z*) ;; *) return 0 ;; esac
+			case "$(awk -v pid="$pid" '$1 == pid { print $2 }' <<<"$all")" in ''|*Z*) ;; *) return 0 ;; esac
 		done
 		return 1
 	}
@@ -1194,6 +1204,70 @@ else
 	kill -KILL -- "-$PID" 2>/dev/null
 	bad "sigterm alone, slow entry: the slow entry did not start"
 fi
+
+# With TERM ignored when the batch started, mutate-check.sh and its tests ignore
+# it too, and the line sent nothing else: the tests ran to their end (issue #98).
+# It sends the first of TERM, HUP and INT that was not ignored. slow.sh runs for
+# 10 seconds and passes: stopped, the entry is STOPPED, and well before that.
+# INT is sent again while the batch runs, as its message says to: a shell whose
+# command had just ended goes on after one.
+for ignored in SIGTERM:HUP:HUP:129 SIGTERM,SIGHUP:INT:INT:130 SIGHUP:INT:TERM:130; do
+	IFS=: read -r IGN36 SENT36 LINE36 CODE36 <<<"$ignored"
+	reset
+	python3 "$W/start.py" --group --ignore "$IGN36" python3 -B "$SCRIPT" slow.json > ign36.out 2>&1 &
+	PID=$!
+	for _ in $(seq 1 100); do [ -f started.txt ] && break; sleep 0.1; done
+	T36=$SECONDS
+	kill -"$SENT36" "$PID" 2>/dev/null
+	STOP36=""
+	for _ in $(seq 1 60); do
+		STOP36="$(sed -n '/ is still running (mutate-check\.sh, pid /{n;p;}' ign36.out)"
+		[ -n "$STOP36" ] && break
+		sleep 0.1
+	done
+	bash -c "${STOP36:-false}" 2>/dev/null
+	AGAIN36=1
+	if [ "$LINE36" = INT ]; then
+		while sleep 0.5; kill -0 "$PID" 2>/dev/null && [ $((SECONDS - T36)) -lt 8 ]; do
+			bash -c "${STOP36:-false}" 2>/dev/null
+		done
+	fi
+	wait "$PID"; STATUS=$?
+	T36=$((SECONDS - T36))
+	OUT="$(cat ign36.out)"
+	if has 'if the entry goes on, run the line again'; then AGAIN36=0; fi
+	if [ "$LINE36" != INT ]; then AGAIN36=$((1 - AGAIN36)); fi
+	check "$IGN36 ignored from the start: says to run the line again only when it sends INT" "$AGAIN36"
+	check "$IGN36 ignored from the start, SIG$SENT36 to the batch alone: the line sends $LINE36 and stops the entry" "$( [ "${STOP36#"kill -$LINE36 "}" != "$STOP36" ] && has "run the next line ($LINE36 to mutate-check.sh, " && [ "$STATUS" -eq "$CODE36" ] && has 'STOPPED     capability: interrupted (the file is as before)' && [ "$T36" -lt 8 ] && clean_tree && echo 0 || echo 1 )"
+	kill -KILL -- "-$PID" 2>/dev/null
+	git checkout -q -- guard.php
+done
+
+# ---- 36b. a signal reaches the batch while an entry leaves its file changed: the
+#      file is written back, and the exit status is 2, not that of the signal
+#      (issue #98: untested).
+cat > leaky-signal-check.sh <<'EOF'
+#!/usr/bin/env bash
+echo "// mutated" >> guard.php
+kill -TERM "$PPID"
+echo "CAUGHT: the tests failed with the guard broken."
+exit 0
+EOF
+chmod +x leaky-signal-check.sh
+reset; write leaky-signal.json "$COVERED" "$BLOCK"
+OUT="$(MUTATE_BATCH_CHECK="$PWD/leaky-signal-check.sh" batch leaky-signal.json)"; STATUS=$?
+check "a signal, and the file written back: exits 2, not 143" "$( [ "$STATUS" -eq 2 ] && has 'interrupted; no further entry starts.' && has 'guard.php was not as before "capability" after it ran; wrote back the copy taken before it' && has '1 of 2 entries: 1 ERROR' && clean_tree && echo 0 || echo 1 )"
+git checkout -q -- guard.php
+
+# ---- 36c. only the file's mode changes after mutate-check.sh's verdict: it ends
+#      with 2 (issue #98: with 0, and the entry was CAUGHT with nothing said).
+mkdir -p "$W/late36"
+printf '#!/bin/sh\n[ "$1" = -20 ] && chmod 755 guard.php\nexec "%s" "$@"\n' "$(command -v head)" > "$W/late36/head"
+chmod +x "$W/late36/head"
+reset; write late-mode.json "$COVERED"
+OUT="$(PATH="$W/late36:$PATH" batch late-mode.json)"; STATUS=$?
+check "the mode changes after the verdict: an ERROR with the RESTORE FAILED line, exit 2" "$( [ "$STATUS" -eq 2 ] && has 'ERROR       capability: mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back' && echo 0 || echo 1 )"
+chmod 644 guard.php
 
 # ---- 37. names: one line each, and no two alike (issue #12: a line break split
 #      the one line per entry, and two entries of one name could not be told

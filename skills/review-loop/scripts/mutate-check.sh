@@ -34,8 +34,9 @@
 #                         (default: any of the above, see FAILURE_LINE)
 #                      Both are checked before anything runs: one that grep -E
 #                      cannot compile is a setup error. Both are matched against
-#                      the output with its terminal escapes (colour, cursor
-#                      moves) taken out
+#                      the output read as UTF-8, with its terminal escapes
+#                      (colour, cursor moves) taken out and each byte that is
+#                      not UTF-8 replaced (U+FFFD)
 #   --only             with --expect: every failing test must match it, or the
 #                      verdict is NOT CAUGHT CLEANLY (the mutation broke more
 #                      than the guard). Without it, other failures only warn
@@ -67,8 +68,11 @@
 #   0  the mutation was caught (the guard is genuinely covered)
 #   1  the mutation was NOT caught (tests passed, the wrong test failed, the
 #      mutation broke the code, or --only saw other tests fail)
-#   2  RESTORE FAILED, setup error, or the test output could not be read
-#      (after the restore) — nothing was concluded. After
+#   2  RESTORE FAILED, setup error, or the output of tests that failed could
+#      not be read (after the restore) — nothing was concluded. RESTORE FAILED
+#      wins over a verdict printed before it: something changed the file (its
+#      bytes; without --allow-dirty its mode and the index too) after the
+#      tests had ended. After
 #      RESTORE FAILED the copy taken before the run is kept and its path
 #      printed; when the bytes are back and only git still reports a change
 #      (a mode change, a staged file), the line says so and no copy is kept
@@ -157,10 +161,12 @@ fi
 # read as "no match": the tests ran to the end and the verdict was NOT CAUGHT BY
 # THE NAMED TEST, and a bad --failure-line collected no failure at all, so --only
 # and the WARNING went blind too (issue #27). Checked here, before anything is
-# copied or run, with the same grep and the same -e as the checks below.
+# copied or run, with the same grep and the same -e as the checks below. With one
+# empty line to read: BusyBox grep compiles the pattern only once it has a line,
+# and took every pattern when it had none (issue #98).
 check_ere() {
 	local err
-	err="$(grep -E -e "$2" 2>&1 >/dev/null </dev/null)"
+	err="$(grep -E -e "$2" 2>&1 >/dev/null <<<'')"
 	[ $? -ne 2 ] || die "$1 is not a valid extended regular expression: $2 (${err%%$'\n'*})"
 }
 [ -z "$EXPECT" ] || check_ere --expect "$EXPECT"
@@ -233,12 +239,17 @@ RESTORED=0
 # Restoring and cleaning up are deliberately separate: the runner's output
 # lives in the same directory, and the verdict is read from it *after* the
 # file has been put back.
+# RESTORED is set after the cp, not before it: a Ctrl-C reaches the cp too, and
+# one that died of it left the file mutated, as the signal trap found the
+# restore already "done" (issue #98). Now the trap copies again, with signals
+# ignored. A cp that failed or died alone (the script got no signal) is tried
+# once more here. Once the file is back it is never copied over again.
 restore() {
 	[ "$RESTORED" -eq 0 ] || return 0
-	RESTORED=1
 	if [ -e "$BACKUP" ]; then
-		cp -- "$BACKUP" "$FILE"
+		cp -- "$BACKUP" "$FILE" || cp -- "$BACKUP" "$FILE"
 	fi
+	RESTORED=1
 }
 # The copy goes only once the file is back. Deleting it unconditionally threw
 # away the way back the failure message pointed to: with --allow-dirty git
@@ -260,6 +271,10 @@ restore() {
 # it again. Signals are ignored from here on, and by the cp it starts: a second
 # Ctrl-C during the restore ran the trap again, which returned at once and
 # exited before the first call had said where the copy is.
+# A file that is not as before ends the run with exit 2, a verdict printed or
+# not: from the EXIT trap, the exit status stayed that of the verdict, and a
+# file changed after it (a process the tests left running) went out as RESTORE
+# FAILED with exit 0 (issue #98).
 CLEANED=0
 cleanup() {
 	trap '' INT TERM HUP
@@ -268,7 +283,9 @@ cleanup() {
 	restore
 	if is_restored; then
 		rm -rf "$WORK_DIR"
-	elif [ ! -e "$BACKUP" ]; then
+		return 0
+	fi
+	if [ ! -e "$BACKUP" ]; then
 		rm -rf "$WORK_DIR"
 		if [ "$ALLOW_DIRTY" -eq 0 ] && git diff --quiet -- "$FILE" && git diff --cached --quiet -- "$FILE"; then
 			printf '%s: RESTORE FAILED — the pre-run copy of %s was removed during the run, so it was not copied back; the file matches git again, as it did before the run.\n' "$PROG" "$FILE" >&2
@@ -281,6 +298,7 @@ cleanup() {
 	else
 		printf '%s: RESTORE FAILED — %s still differs from its state before the run; the copy taken before it is kept at %s: copy it back by hand.\n' "$PROG" "$FILE" "$BACKUP" >&2
 	fi
+	exit 2
 }
 # Byte-for-byte against the pre-run copy — valid with or without uncommitted
 # changes. A clean file must also still match git, in the index too: a test
@@ -292,10 +310,12 @@ is_restored() {
 }
 # The mutation alone: against the pre-run copy when the file was dirty (git
 # would mix in the uncommitted changes), against git otherwise (unchanged output).
+# The changed lines are counted in the unified form, after its two header lines:
+# BusyBox diff writes no other, and the count of "<" and ">" lines was 0.
 show_diff() {
 	if [ "$ALLOW_DIRTY" -eq 1 ]; then
 		if [ "${1:-}" = "--stat" ]; then
-			printf ' %s | %s lines changed\n' "$FILE" "$(diff -- "$BACKUP" "$FILE" | grep -c '^[<>]')"
+			printf ' %s | %s lines changed\n' "$FILE" "$(diff -u -- "$BACKUP" "$FILE" | tail -n +3 | grep -c '^[-+]')"
 		else
 			diff -u --label "a/$FILE" --label "b/$FILE" -- "$BACKUP" "$FILE"
 		fi
@@ -466,11 +486,31 @@ fi
 # LC_ALL=C: in a UTF-8 locale BSD sed refuses the byte ranges (en_US.UTF-8:
 # "invalid character range"), or takes them and stops at a byte that is not
 # UTF-8 (C.UTF-8: "illegal byte sequence"). It keeps NUL bytes, which grep -a
-# reads below. A sed that fails is said, not read as "no failure header".
+# reads below.
+# Then each byte that is not UTF-8 becomes U+FFFD. In a UTF-8 locale BSD and
+# BusyBox grep do not find a match that comes after such a byte on its line, and
+# BSD tr stops at it: a run that broke the code was CAUGHT instead of BROKEN, a
+# named failure went unmatched, and the list ended in the middle of a line
+# (issue #76). Not LC_ALL=C on the greps: --expect is the caller's, and there "."
+# and [[:alpha:]] no longer match a character such as "é".
+# plain_text IN OUT (mutate-commit-check.sh has it too: keep the two in step).
 ESC="$(printf '\033')"
 PLAIN_FILE="$WORK_DIR/out-plain.txt"
-if ! LC_ALL=C sed "s|${ESC}\[[0-?]*[ -/]*[@-~]||g" "$OUT_FILE" >"$PLAIN_FILE"; then
-	die "could not read the test output: sed failed to take its terminal escapes out (the file is restored; nothing was concluded)"
+plain_text() {
+	LC_ALL=C sed "s|${ESC}\[[0-?]*[ -/]*[@-~]||g" "$1" >"$2" || return 1
+	python3 -c '
+import sys
+with open(sys.argv[1], "rb") as fh:
+    text = fh.read().decode("utf-8", "replace")
+with open(sys.argv[1], "wb") as fh:
+    fh.write(text.encode("utf-8"))' "$2" </dev/null
+}
+# A failure here is said, not read as "no failure header" — unless the tests
+# passed: that verdict does not need the output (issue #76), only the list of
+# failure headers does (a test command that hides its status, "... | tail").
+if ! plain_text "$OUT_FILE" "$PLAIN_FILE"; then
+	[ "$TEST_STATUS" -eq 0 ] || die "could not read the test output: its terminal escapes and the bytes that are not UTF-8 could not be taken out (the file is restored; nothing was concluded)"
+	: >"$PLAIN_FILE"
 fi
 
 # Collected once, without a pipe: `grep -q` closes the pipe on its first

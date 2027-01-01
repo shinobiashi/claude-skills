@@ -45,8 +45,10 @@ wrong:
     alone lets the running entry finish: its verdict is kept, then the batch
     stops. Still running 2 seconds after the signal, the entry is named on
     stderr, with a command line that stops it sooner (mutate-check.sh and
-    every process under it). A signal ignored when the batch starts stays
-    ignored: SIGHUP under nohup, SIGINT for a job a script starts with "&".
+    every process under it; with SIGTERM, or the first of SIGHUP and SIGINT
+    that was not ignored when the batch started). A signal ignored when the
+    batch starts stays ignored: SIGHUP under nohup, SIGINT for a job a script
+    starts with "&".
 
 The JSON file:
 
@@ -97,7 +99,8 @@ escaped (\\u6a29).
 Exit status: 0 every entry caught (with --dry-run: every entry applies),
 1 an entry not caught, 2 an entry ERROR, a file not restored, or a wrong
 mutations file — 2 wins over 1: a batch with an entry that concluded nothing
-is incomplete — 129 SIGHUP, 130 Ctrl-C, 143 SIGTERM.
+is incomplete — 129 SIGHUP, 130 Ctrl-C, 143 SIGTERM (2 when the file also had to
+be written back).
 
 MUTATE_BATCH_CHECK overrides the path of mutate-check.sh (for the tests).
 """
@@ -463,8 +466,22 @@ def rescue(path, before):
     return kept
 
 
-def stop_command(pid):
-    """A command line that sends TERM to mutate-check.sh (pid), then to every
+def stop_signal():
+    """The name of the signal the stop line sends: TERM, or when that was
+    ignored as the batch started, HUP, then INT. An ignored signal is ignored by
+    mutate-check.sh (bash cannot trap it) and its tests too, and the line stopped
+    nothing (issue #98). One of them is left: this is asked once one has come.
+    INT comes last: what the tests started with "&" ignores it, and a shell goes
+    on after one INT when the command it was running had just ended (10 of 30
+    loops did), so the message says to run the line again."""
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        if signal.getsignal(signum) != signal.SIG_IGN:
+            return signum.name[3:]
+    return 'TERM'
+
+
+def stop_command(pid, name):
+    """A command line that sends a signal to mutate-check.sh (pid), then to every
     process under it, parents first. The tree is read when the line runs, not
     when it is printed: by then the tests have started others. `pkill -P`
     reached the direct child only: of a test_cmd such as "a && b" that is the
@@ -472,7 +489,7 @@ def stop_command(pid):
     (issue #40)."""
     walk = ('{c[$2]=c[$2]" "$1} END{q[n=1]=%d; for(i=1;i<=n;i++){print q[i]; '
             'm=split(c[q[i]],k); for(j=1;j<=m;j++)q[++n]=k[j]}}' % pid)
-    return f"kill -TERM $(ps -A -o pid= -o ppid= | awk '{walk}')"
+    return f"kill -{name} $(ps -A -o pid= -o ppid= | awk '{walk}')"
 
 
 def run(args, signals, name):
@@ -496,11 +513,12 @@ def run(args, signals, name):
             except subprocess.TimeoutExpired:
                 if told or signals.when is None or time.monotonic() - signals.when < 2:
                     continue
-                told = True
+                told, stop = True, stop_signal()
+                again = '; a shell can outlive one INT: if the entry goes on, run the line again' if stop == 'INT' else ''
                 say(f'{PROG}: "{name}" is still running (mutate-check.sh, pid {process.pid}, '
                     f'for {int(time.monotonic() - started)}s); the batch waits until its tests end, then stops. '
-                    'To stop it sooner, run the next line (TERM to mutate-check.sh, whose trap restores the file, '
-                    f'then to every process under it):\n{stop_command(process.pid)}', sys.stderr)
+                    f'To stop it sooner, run the next line ({stop} to mutate-check.sh, whose trap restores the file, '
+                    f'then to every process under it{again}):\n{stop_command(process.pid, stop)}', sys.stderr)
     finally:
         # Never leave it running: the file is compared once this returns.
         if process.returncode is None:
@@ -653,8 +671,10 @@ def main(argv=None):
                 say(f'{"ERROR":<11} {entry["name"]}: {reason}')
                 continue
             if signals.received is not None and code not in (0, 1):
-                # Only mutate-check.sh's trap (exit 2) or a signal ends it so; a
-                # 0 or 1 is a finished verdict, kept before the batch stops.
+                # mutate-check.sh's trap (exit 2) or a signal ends it so, or a
+                # file whose mode or index entry changed after its verdict (2
+                # as well); a 0 or 1 is a finished verdict, kept before the
+                # batch stops.
                 # The bytes are as before (else the file was written back
                 # above), but when only git still sees a change (a test changed
                 # its mode, or staged it), mutate-check.sh's RESTORE FAILED line

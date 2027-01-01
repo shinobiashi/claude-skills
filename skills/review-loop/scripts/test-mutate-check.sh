@@ -15,6 +15,13 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  ok   - $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; }
 check() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi }
+# For a scenario in which the test changes the file's mode and the restore leaves
+# it so: BusyBox cp makes the file anew, with the mode of the copy, and there is
+# no such scene to test. Decided by trying it, not by the name of the system.
+printf 'a\n' > "$W/cp-from"; printf 'b\n' > "$W/cp-to"; chmod 644 "$W/cp-from"; chmod 755 "$W/cp-to"
+cp -- "$W/cp-from" "$W/cp-to"
+if [ -x "$W/cp-to" ]; then CP_KEEPS_MODE=1; else CP_KEEPS_MODE=0; fi
+check_mode() { if [ "$CP_KEEPS_MODE" -eq 1 ]; then check "$@"; else echo "  skip - $1 (cp here gives the file the mode of the copy back)"; fi; }
 
 # Starts a command with INT, TERM and HUP at their defaults, as a terminal does.
 # This suite may itself have been started with one of them ignored (nohup, or
@@ -615,6 +622,33 @@ STATUS=$?
 check "removed from the index by the test: exits 2, says the bytes are back but git reports a change, no verdict" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' <<<"$OUT" && ! grep -q 'CAUGHT' <<<"$OUT" && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
 git reset -q -- guard.php
 reset19
+# The restoring cp dies of a signal in the middle of its write. A Ctrl-C goes to
+# the whole process group, so the script gets it too: its trap has to copy
+# again. It found the restore already "done", and left the file mutated (issue
+# #98). A cp that dies alone (KILL here) is tried again, and the verdict stands.
+for sig in TERM INT HUP KILL; do
+	mkdir -p "$W/dyingcp-$sig"
+	{
+		sed '/^\[ "\$n" -eq 1 \]/,$d' "$W/badcp/cp"
+		printf '[ "$n" -eq 2 ] || exec "%s" "$@"\n' "$REAL_CP"
+		printf 'printf partial > "$3"\n'
+		[ "$sig" = KILL ] || printf 'kill -%s $PPID\n' "$sig"
+		printf 'kill -%s $$\nsleep 5\n' "$sig"
+	} > "$W/dyingcp-$sig/cp"
+	cp "$W/mk19/mktemp" "$W/dyingcp-$sig/mktemp"
+	chmod +x "$W/dyingcp-$sig/cp" "$W/dyingcp-$sig/mktemp"
+	OUT="$(PATH="$W/dyingcp-$sig:$PATH" python3 "$W/start.py" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh \
+		--delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	restored_again() { clean_tree && kept_nothing && [ "$(cat "$W/cp-calls")" -eq 3 ] && ! grep -q 'RESTORE FAILED' <<<"$OUT"; }
+	kept_nothing() { [ ! -e "$W/work19" ]; }
+	if [ "$sig" = KILL ]; then
+		check "the restoring cp dies alone: copied again, CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT' <<<"$OUT" && restored_again && echo 0 || echo 1 )"
+	else
+		check "the restoring cp dies of the SIG$sig that stops the run: copied again, exit 2" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e "mutate-check.sh: stopped by SIG$sig; nothing was concluded." <<<"$OUT" && restored_again && echo 0 || echo 1 )"
+	fi
+	reset19
+done
 # A restore that works still leaves nothing behind, after a verdict or a refusal.
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
@@ -641,7 +675,7 @@ cp guard.php "$W/before19"
 OUT="$(PATH="$W/mk19:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'chmod +x guard.php; exit 1' \
 	--delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "mode only: exits 2, says once that the bytes are back" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && grep -qF -e 'RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' <<<"$OUT" && echo 0 || echo 1 )"
+check_mode "mode only: exits 2, says once that the bytes are back" "$( [ "$STATUS" -eq 2 ] && restore_failed_once && grep -qF -e 'RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed (its mode? the index?): see git status -- guard.php. The pre-run copy held the same bytes and was removed.' <<<"$OUT" && echo 0 || echo 1 )"
 check "mode only: the bytes are as before, the work directory removed" "$(cmp -s "$W/before19" guard.php && [ ! -e "$W/work19" ] && echo 0 || echo 1)"
 chmod 644 guard.php
 reset19
@@ -803,7 +837,7 @@ done
 OUT="$(PATH="$W/mk19:$PATH" python3 "$W/start.py" bash "$SCRIPT" --file guard.php --test-cmd 'chmod 755 guard.php; kill -TERM $PPID; exit 1' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 bytes_back_last() { case "$(last_line)" in 'mutate-check.sh: RESTORE FAILED — the bytes of guard.php are back'*) return 0 ;; esac; return 1; }
-check "stopped by SIGTERM, the mode changed: the stop line, then RESTORE FAILED last" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: stopped by SIGTERM; nothing was concluded.' <<<"$OUT" && bytes_back_last && echo 0 || echo 1 )"
+check_mode "stopped by SIGTERM, the mode changed: the stop line, then RESTORE FAILED last" "$( [ "$STATUS" -eq 2 ] && grep -qxF -e 'mutate-check.sh: stopped by SIGTERM; nothing was concluded.' <<<"$OUT" && bytes_back_last && echo 0 || echo 1 )"
 chmod 644 guard.php
 reset19
 
@@ -943,23 +977,28 @@ EOF
 chmod +x line28.sh color28.sh broken28.sh badbyte28.sh csi28.sh
 # From "--- restored" on (the verdict, the list, the quoted errors): the
 # --stat of the mutation above it is git's, coloured under color.diff=always.
-has_esc() { grep -qF -- "$ESC" <<<"$(LC_ALL=C sed -n '/^--- restored/,$p' <<<"$OUT")"; }
+# Without that line there is nothing to look at, and that is no "no escape".
+no_esc() {
+	local shown
+	shown="$(LC_ALL=C sed -n '/^--- restored/,$p' <<<"$OUT")"
+	[ -n "$shown" ] && ! grep -qF -- "$ESC" <<<"$shown"
+}
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./line28.sh \
 	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "escape before the header: the named failure is CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && echo 0 || echo 1 )"
 check "escape before the header: the header is listed whole, without the escape" "$(grep -qxF -- "$H28" <<<"$OUT" && echo 0 || echo 1)"
-check "escape before the header: no escape anywhere in the output" "$(has_esc && echo 1 || echo 0)"
+check "escape before the header: no escape anywhere in the output" "$(no_esc && echo 0 || echo 1)"
 check "escape before the header: file restored" "$(clean_tree && echo 0 || echo 1)"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./csi28.sh \
 	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "other CSI before the header (?, :, intermediate byte): CAUGHT, listed whole" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && grep -qxF -- "$H28" <<<"$OUT" && ! has_esc && echo 0 || echo 1 )"
+check "other CSI before the header (?, :, intermediate byte): CAUGHT, listed whole" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && grep -qxF -- "$H28" <<<"$OUT" && no_esc && echo 0 || echo 1 )"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./color28.sh --only \
 	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
 check "coloured headers, --only: the other failure is seen (NOT CAUGHT CLEANLY)" "$( [ "$STATUS" -eq 1 ] && grep -q '^NOT CAUGHT CLEANLY' <<<"$OUT" && echo 0 || echo 1 )"
-check "coloured headers, --only: both listed whole, without colour" "$(grep -qxF -- "$H28" <<<"$OUT" && grep -qxF -- "$O28" <<<"$OUT" && ! has_esc && echo 0 || echo 1)"
+check "coloured headers, --only: both listed whole, without colour" "$(grep -qxF -- "$H28" <<<"$OUT" && grep -qxF -- "$O28" <<<"$OUT" && no_esc && echo 0 || echo 1)"
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./color28.sh \
 	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
@@ -967,16 +1006,31 @@ check "coloured headers: CAUGHT, warning of the other one" "$( [ "$STATUS" -eq 0
 OUT="$(bash "$SCRIPT" --file guard.php --test-cmd ./broken28.sh \
 	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
 STATUS=$?
-check "coloured error: BROKEN, quoting the line without colour" "$( [ "$STATUS" -eq 1 ] && grep -q '^BROKEN' <<<"$OUT" && grep -qxF -- 'PHP Parse error:  syntax error, unexpected token "}" in guard.php on line 3' <<<"$OUT" && ! has_esc && echo 0 || echo 1 )"
+check "coloured error: BROKEN, quoting the line without colour" "$( [ "$STATUS" -eq 1 ] && grep -q '^BROKEN' <<<"$OUT" && grep -qxF -- 'PHP Parse error:  syntax error, unexpected token "}" in guard.php on line 3' <<<"$OUT" && no_esc && echo 0 || echo 1 )"
 # In a UTF-8 locale BSD sed refuses the byte ranges of the pattern
 # (en_US.UTF-8: "invalid character range"), or takes them and stops at the byte
 # that is not UTF-8 (C.UTF-8: "illegal byte sequence"): taken out under LC_ALL=C.
-for loc in en_US.UTF-8 C.UTF-8; do
+# Only in a locale where that makes a difference: in one that is not installed,
+# or with GNU sed, this would pass without LC_ALL=C in the script.
+sed_trips() {
+	local out
+	out="$(printf 'x \377\n\033[2Ky\n' | LC_ALL="$1" sed "s|${ESC}\[[0-?]*[ -/]*[@-~]||g" 2>/dev/null | LC_ALL=C tr '\377' '?')"
+	[ "$out" != "$(printf 'x ?\ny')" ]
+}
+if sed_trips C; then bad "escape and a non-UTF-8 byte: sed under LC_ALL=C takes the escape out"; fi
+tried28=0
+for loc in ${UTF8_LOCALES-en_US.UTF-8 C.UTF-8}; do
+	if ! sed_trips "$loc"; then
+		echo "  skip - escape and a non-UTF-8 byte, $loc (sed here does not trip on them in this locale)"
+		continue
+	fi
+	tried28=1
 	OUT="$(LC_ALL="$loc" bash "$SCRIPT" --file guard.php --test-cmd ./badbyte28.sh \
 		--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
 	STATUS=$?
 	check "escape and a non-UTF-8 byte, $loc: CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && grep -qxF -- "${H28}" <<<"$OUT" && echo 0 || echo 1 )"
 done
+[ "$tried28" -eq 1 ] || echo "  skip - escape and a non-UTF-8 byte (no locale to try them in)"
 # A sed that fails is said and concludes nothing (exit 2, its line last, which
 # mutate-batch.py takes as the reason); it is not read as "no failure header".
 mkdir -p "$W/sed28"
@@ -991,6 +1045,26 @@ check "sed fails: exit 2, no verdict" "$( [ "$STATUS" -eq 2 ] && ! grep -q 'CAUG
 check "sed fails: says the output could not be read, on the last line" "$(tail -n 1 <<<"$OUT" | grep -q '^mutate-check.sh: could not read the test output' && echo 0 || echo 1)"
 check "sed fails: file restored, work directory removed" "$(clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1)"
 reset19
+# When the tests passed, the verdict does not need the output (issue #76: a sed
+# that failed took it away, exit 2).
+OUT="$(PATH="$W/sed28:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./blind.sh --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "sed fails, the tests passed: NOT CAUGHT, exit 1" "$( [ "$STATUS" -eq 1 ] && grep -q '^NOT CAUGHT: the tests passed' <<<"$OUT" && clean_tree && [ ! -e "$W/work19" ] && echo 0 || echo 1 )"
+reset19
+# The list of failure headers is still read then: it shows a test command that
+# hides its exit status.
+OUT="$(bash "$SCRIPT" --file guard.php --test-cmd './runner.sh | cat' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "failing tests with exit 0: NOT CAUGHT, and they are listed" "$( [ "$STATUS" -eq 1 ] && grep -q '^NOT CAUGHT: the tests passed' <<<"$OUT" && grep -qxF -e '1) Test_Guard::test_hides_invisible_items' <<<"$OUT" && echo 0 || echo 1 )"
+# The python3 that replaces the bytes that are not UTF-8 fails: the same. (The
+# one that applies the mutation is `python3 -`.)
+mkdir -p "$W/python28"
+printf '#!/bin/sh\n[ "$1" = -c ] && exit 1\nexec "%s" "$@"\n' "$(command -v python3)" > "$W/python28/python3"
+chmod +x "$W/python28/python3"
+OUT="$(PATH="$W/python28:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./line28.sh \
+	--expect 'named test' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "python3 fails on the output: exit 2, no verdict, says so last, file restored" "$( [ "$STATUS" -eq 2 ] && ! grep -q 'CAUGHT' <<<"$OUT" && grep -q '^mutate-check.sh: could not read the test output' <<<"$(tail -n 1 <<<"$OUT")" && clean_tree && echo 0 || echo 1 )"
 
 # ---- 29. a file git cannot answer for (outside this work tree: git diff exits
 #      128) is refused for that, not as "has uncommitted changes" (issue #40).
@@ -1083,6 +1157,94 @@ EOF
 	STATUS=$?
 	check "SIG$sig after a dry run's restore: restored, exit 0" "$( [ "$STATUS" -eq 0 ] && [ -e "$W/sent31" ] && [ "$(tail -n 1 <<<"$OUT")" = 'restored.' ] && ! grep -q 'stopped by' <<<"$OUT" && clean_tree && echo 0 || echo 1 )"
 done
+
+# ---- 32. the file changes after the verdict (a process the tests left running):
+#      the RESTORE FAILED line came with the exit status of the verdict (issue
+#      #98: exit 0 with the file changed). A head stand-in, as in scenario 31,
+#      changes it. The copy taken before the run, gone by then, is the same.
+for late in 'echo "// late" >> guard.php' 'chmod 755 guard.php' "rm -f '$W/work19/pre-run/guard.php'"; do
+	case "$late" in
+		rm*) name="its pre-run copy" says='RESTORE FAILED — the pre-run copy of guard.php was removed during the run' ;;
+		chmod*) name="its mode" says='RESTORE FAILED — the bytes of guard.php are back, but git diff still reports it changed' ;;
+		*) name="its bytes" says="RESTORE FAILED — guard.php still differs from its state before the run; the copy taken before it is kept at $W/work19/pre-run/guard.php" ;;
+	esac
+	mkdir -p "$W/late32"
+	printf '#!/bin/sh\n[ "$1" = -20 ] && { %s; }\nexec "%s" "$@"\n' "$late" "$REAL_HEAD" > "$W/late32/head"
+	cp "$W/mk19/mktemp" "$W/late32/mktemp"
+	chmod +x "$W/late32/head" "$W/late32/mktemp"
+	reset19
+	OUT="$(PATH="$W/late32:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "the file changes after CAUGHT ($name): RESTORE FAILED, exit 2" "$( [ "$STATUS" -eq 2 ] && grep -q '^CAUGHT' <<<"$OUT" && grep -qF -e "$says" <<<"$(last_line)" && echo 0 || echo 1 )"
+	OUT="$(reset19; PATH="$W/late32:$PATH" bash "$SCRIPT" --file guard.php --test-cmd ./runner.sh --expect 'another test' --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "the file changes after NOT CAUGHT BY THE NAMED TEST ($name): RESTORE FAILED, exit 2" "$( [ "$STATUS" -eq 2 ] && grep -q '^NOT CAUGHT BY THE NAMED TEST' <<<"$OUT" && grep -qF -e "$says" <<<"$(last_line)" && echo 0 || echo 1 )"
+	chmod 644 guard.php
+	reset19
+done
+
+# ---- 33. a byte that is not UTF-8 before the match, on its line (issue #76). In
+#      a UTF-8 locale BSD grep did not find the match, and BSD tr stopped at the
+#      byte: a broken run was CAUGHT, a named failure went unmatched, and the
+#      failures after the byte were not listed.
+# The UTF-8 locales in which the grep here does not find a match that comes after
+# a byte that is not UTF-8 on its line, or tr stops at one (BSD, BusyBox). In any
+# other, one that is not installed too, the scenarios about such a byte would
+# pass whatever the script does. UTF8_LOCALES sets the ones to try.
+trips() {
+	[ "$(printf 'x \377 FAIL named\n' | LC_ALL=C grep -a -E -e 'FAIL named' | LC_ALL=C tr -d '\0' | LC_ALL=C tr '\377' '?')" = 'x ? FAIL named' ] &&
+		[ "$(printf 'x \377 FAIL named\n' | LC_ALL="$1" grep -a -E -e 'FAIL named' 2>/dev/null | LC_ALL="$1" tr -d '\0' 2>/dev/null | LC_ALL=C tr '\377' '?')" != 'x ? FAIL named' ]
+}
+cat > broken33.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	exit 0
+fi
+printf '1) Test_Guard::test_hides_invisible_items\n'
+printf 'caf\351: PHP Parse error:  syntax error, unexpected token "}"\n'
+exit 1
+EOF
+cat > named33.sh <<'EOF'
+#!/usr/bin/env bash
+if grep -q "current_user_can" guard.php; then
+	exit 0
+fi
+printf '1) caf\351 named test\n'
+printf '2) caf\351 other test\n'
+printf '3) 名 last test\n'
+exit 1
+EOF
+chmod +x broken33.sh named33.sh
+tried33=0
+for loc in ${UTF8_LOCALES-en_US.UTF-8 C.UTF-8}; do
+	if ! trips "$loc"; then
+		echo "  skip - a non-UTF-8 byte before the match, $loc (grep and tr here do not trip on it in this locale)"
+		continue
+	fi
+	tried33=1
+	OUT="$(LC_ALL="$loc" bash "$SCRIPT" --file guard.php --test-cmd ./broken33.sh --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "a non-UTF-8 byte before the error, $loc: BROKEN, quoting the whole line" "$( [ "$STATUS" -eq 1 ] && grep -q '^BROKEN' <<<"$OUT" && grep -qxF -e 'caf�: PHP Parse error:  syntax error, unexpected token "}"' <<<"$OUT" && echo 0 || echo 1 )"
+	OUT="$(LC_ALL="$loc" bash "$SCRIPT" --file guard.php --test-cmd ./named33.sh --expect 'named test' --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "a non-UTF-8 byte before the name, $loc: CAUGHT, the others counted, all listed whole" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && grep -q '^WARNING: 2 other failing test' <<<"$OUT" && [ "$(sed -n '/^--- failing tests ---$/,$p' <<<"$OUT")" = "$(printf '%s\n' '--- failing tests ---' '1) caf� named test' '2) caf� other test' '3) 名 last test')" ] && ! grep -qi 'illegal byte' <<<"$OUT" && echo 0 || echo 1 )"
+	# --expect keeps the caller's locale: under LC_ALL=C "." is one byte, and
+	# this one would not match (or, for the others, not be left out).
+	OUT="$(LC_ALL="$loc" bash "$SCRIPT" --file guard.php --test-cmd ./named33.sh --expect '^3\) . last test$' --delete-matching 'current_user_can' 2>&1)"
+	STATUS=$?
+	check "--expect with \".\" for a character of three bytes, $loc: CAUGHT" "$( [ "$STATUS" -eq 0 ] && grep -q '^CAUGHT: a failing test matches' <<<"$OUT" && grep -q '^WARNING: 2 other failing test' <<<"$OUT" && echo 0 || echo 1 )"
+done
+[ "$tried33" -eq 1 ] || echo "  skip - a non-UTF-8 byte before the match (no locale to try it in)"
+
+# ---- 34. a git that explains itself over several lines (hints, a warning first):
+#      the refusal gives the last one, which says why, and stays one line. It is
+#      what mutate-batch.py prints as the reason.
+mkdir -p "$W/git34"
+printf '#!/bin/sh\n[ "$1" = diff ] && { printf "warning: first line\\nfatal: the reason\\n" >&2; exit 128; }\nexec "%s" "$@"\n' "$REAL_GIT" > "$W/git34/git"
+chmod +x "$W/git34/git"
+OUT="$(PATH="$W/git34:$PATH" bash "$SCRIPT" --file guard.php --test-cmd 'exit 1' --delete-matching 'current_user_can' 2>&1)"
+STATUS=$?
+check "git diff fails over several lines: refused in one line, with the last as the reason" "$( [ "$STATUS" -eq 2 ] && [ "$(grep -c . <<<"$OUT")" -eq 1 ] && grep -qF -e 'mutate-check.sh: git cannot check guard.php here (fatal: the reason): ' <<<"$OUT" && clean_tree && echo 0 || echo 1 )"
 
 echo ""
 echo "passed: $PASS  failed: $FAIL"

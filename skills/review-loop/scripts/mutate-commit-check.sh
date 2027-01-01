@@ -54,7 +54,10 @@
 #                      exit status of its own for a usage error (bin/build-zip.sh:
 #                      1 FAIL, 2 usage): otherwise that error reads as CAUGHT
 #   --expect <ERE>     additionally require a line of the check's output to
-#                      match (the FAIL line that names the broken rule).
+#                      match (the FAIL line that names the broken rule). The
+#                      output is read as mutate-check.sh reads it: as UTF-8, with
+#                      its terminal escapes (colour) taken out and each byte that
+#                      is not UTF-8 replaced (U+FFFD; not without python3).
 #                      Checked before anything runs: one grep -E cannot compile
 #                      is a setup error
 #   --dry-run          build the commit, show its sha and
@@ -74,9 +77,9 @@
 #   0  the mutation was caught
 #   1  the mutation was NOT caught (the check passed, exited with another
 #      status than --expect-exit, or printed no line matching --expect)
-#   2  setup error, a test command that could not run or was killed, the
-#      repository changed during the run, or stopped by INT, TERM or HUP —
-#      nothing was concluded
+#   2  setup error, a test command that could not run or was killed, its output
+#      could not be read (with --expect), the repository changed during the run,
+#      or stopped by INT, TERM or HUP — nothing was concluded
 
 set -uo pipefail
 
@@ -162,8 +165,9 @@ if [ -n "$EXPECT_EXIT" ]; then
 fi
 # A pattern grep cannot compile made the check of the output fail with exit 2,
 # read as "no match" (mutate-check.sh, issue #27): refused before anything runs.
+# One empty line to read: BusyBox grep takes any pattern when it has none.
 if [ -n "$EXPECT" ]; then
-	err="$(grep -E -e "$EXPECT" 2>&1 >/dev/null </dev/null)"
+	err="$(grep -E -e "$EXPECT" 2>&1 >/dev/null <<<'')"
 	[ $? -ne 2 ] || die "--expect is not a valid extended regular expression: $EXPECT (${err%%$'\n'*})"
 fi
 
@@ -508,14 +512,24 @@ say "--- running: $RUN_CMD ---"
 bash -c "$RUN_CMD" >"$OUT_FILE" 2>&1
 STATUS=$?
 
-# Collected once, not with grep -q in a pipe (pipefail would read its early
-# exit as a failure), and with -e: a pattern may start with "-". -a: output
-# with a NUL byte is "binary" to grep, which then prints "Binary file …
-# matches" instead of the line (GNU grep 3.5 and later to stderr, leaving
-# nothing to match). The NUL bytes are then dropped: a $( ) that meets one
-# warns "ignored null byte in input" (bash 4.4 and later).
-MATCHED=""
-[ -z "$EXPECT" ] || MATCHED="$(grep -a -E -e "$EXPECT" "$OUT_FILE" | tr -d '\0' || true)"
+# The output as --expect reads it: without its terminal escapes, and with each
+# byte that is not UTF-8 replaced. A colour in the middle of the expected words
+# (issue #76) or such a byte before them kept the line from matching. As in
+# mutate-check.sh, which says why it is done so: keep the two in step. Without a
+# python3 that runs (a shim may be there with no version behind it), which this
+# script needs for some mutations only, the bytes stay.
+ESC="$(printf '\033')"
+PLAIN_FILE="$WORK_DIR/out-plain.txt"
+plain_text() {
+	LC_ALL=C sed "s|${ESC}\[[0-?]*[ -/]*[@-~]||g" "$1" >"$2" || return 1
+	python3 -c '' </dev/null >/dev/null 2>&1 || return 0
+	python3 -c '
+import sys
+with open(sys.argv[1], "rb") as fh:
+    text = fh.read().decode("utf-8", "replace")
+with open(sys.argv[1], "wb") as fh:
+    fh.write(text.encode("utf-8"))' "$2" </dev/null
+}
 
 show_tail() {
 	printf -- '--- the last lines of its output ---\n'
@@ -541,6 +555,23 @@ elif [ -n "$EXPECT_EXIT" ]; then
 	printf 'NOT CAUGHT: the check exited %s, not %s — it failed for another reason.\n' "$STATUS" "$EXPECT_EXIT"
 	show_tail
 	VERDICT=1
+fi
+
+# Collected once, not with grep -q in a pipe (pipefail would read its early
+# exit as a failure), and with -e: a pattern may start with "-". -a: output
+# with a NUL byte is "binary" to grep, which then prints "Binary file …
+# matches" instead of the line (GNU grep 3.5 and later to stderr, leaving
+# nothing to match). The NUL bytes are then dropped: a $( ) that meets one
+# warns "ignored null byte in input" (bash 4.4 and later).
+MATCHED=""
+if [ "$VERDICT" -eq 0 ] && [ -n "$EXPECT" ]; then
+	if plain_text "$OUT_FILE" "$PLAIN_FILE"; then
+		MATCHED="$(grep -a -E -e "$EXPECT" "$PLAIN_FILE" | tr -d '\0' || true)"
+	else
+		printf 'NOTHING CONCLUDED: the check failed (exit %s), but its output could not be read: its terminal escapes and the bytes that are not UTF-8 could not be taken out.\n' "$STATUS"
+		show_tail
+		VERDICT=2
+	fi
 fi
 
 if [ "$VERDICT" -eq 0 ]; then
