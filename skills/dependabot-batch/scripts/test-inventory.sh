@@ -284,13 +284,15 @@ jobs:
 
 # #15: the bumped action cannot be resolved, so the job ends in Set up job. The job's steps and the
 # log lines are those of a public run (tt-a1i/tokenmeter, run 52360250199): the API lists no step
-# after Set up job, and the log does not name the step. The workflow's step names are made up.
+# after Set up job, and the log does not name the step. The workflow's step names and the Release
+# job, which fails in Complete job, are made up.
 SETUP_FAILED = steps(("Set up job", "failure"))
 b15 = "dependabot/github_actions/aquasecurity/trivy-action-0.28.0"
 h15 = pr(15, "ci: bump aquasecurity/trivy-action from 0.27.0 to 0.28.0", b15,
          [bot(meta(("aquasecurity/trivy-action", "0.28.0", "production", "minor")))], files=(".github/workflows/ci.yml",))
 runs(b15, run(151, b15, h15, conclusion="failure"))
-jobs(151, ("Filesystem", "failure", SETUP_FAILED))
+jobs(151, ("Filesystem", "failure", SETUP_FAILED),
+     ("Release", "failure", steps(("Set up job", "success"), ("Complete job", "failure"))))
 put("run view 151 --attempt 1 --log-failed",
     "Filesystem\tUNKNOWN STEP\t2026-12-28T18:40:01.6606407Z Prepare all required actions\n"
     "Filesystem\tUNKNOWN STEP\t2026-12-28T18:40:01.6654123Z Getting action download info\n"
@@ -302,23 +304,31 @@ jobs:
     steps:
       - name: Set up ${{ env.SCANNER }}
         uses: aquasecurity/trivy-action@0.28.0
+  release:
+    name: Release
+    steps:
+      - name: Complete ${{ env.TARGET }}
+        uses: aquasecurity/trivy-action@0.28.0
 """)
 
-# #16: made up from the same job: the first attempt ended in Set up job, the second passed.
+# #16: made up from the same job: the first attempt ended in Set up job, the second passed, and the
+# older head ended there too.
 b16 = "dependabot/npm_and_yarn/qux-2.0.0"
 h16 = pr(16, "chore(deps-dev): bump qux from 1.0.0 to 2.0.0", b16, [bot(meta(("qux", "2.0.0", "development", "major")))])
-runs(b16, run(161, b16, h16, attempt=2))
+runs(b16, run(161, b16, h16, attempt=2), run(162, b16, "8" * 40, conclusion="failure", created="2026-11-04T00:00:00Z"))
 jobs(161, ("JS", "success", GREEN_JS))
 jobs(161, ("JS", "failure", SETUP_FAILED), attempt=1)
+jobs(162, ("JS", "failure", SETUP_FAILED))
 put("run view 161 --attempt 1 --log-failed", "")
 
 # #17: made up, no run seen so far has these: steps listed as skipped after a failed Set up job,
-# and a failed Complete job.
+# a failed Complete job, and a Set up job that timed out.
 b17 = "dependabot/npm_and_yarn/quux-2.0.0"
 h17 = pr(17, "chore(deps-dev): bump quux from 1.0.0 to 2.0.0", b17, [bot(meta(("quux", "2.0.0", "development", "major")))])
 runs(b17, run(171, b17, h17, conclusion="failure"))
 jobs(171, ("Lint", "failure", steps(("Set up job", "failure"), ("Stylelint", "skipped"), ("Complete job", "skipped"))),
-     ("Docs", "failure", steps(("Set up job", "success"), ("Build the docs", "success"), ("Complete job", "failure"))))
+     ("Docs", "failure", steps(("Set up job", "success"), ("Build the docs", "success"), ("Complete job", "failure"))),
+     ("Slow", "timed_out", steps(("Set up job", "timed_out"))))
 put("run view 171 --attempt 1 --log-failed", "")
 
 # #18: cancelled while it was being set up. The shape is that of cancelled jobs in WordPress/gutenberg.
@@ -421,10 +431,15 @@ has "with the line that says why" "    Unable to resolve action \`aquasecurity/t
 # shellcheck disable=SC2016  # the literal ${{ }} of a workflow file
 has "a step whose name could match Set up job is still not proved" \
     '- #15 aquasecurity/trivy-action: step "Set up ${{ env.SCANNER }}" in .github/workflows/ci.yml: not seen in the run (its job was skipped or ended before it'
+# shellcheck disable=SC2016  # the literal ${{ }} of a workflow file
+has "nor is one whose name could match Complete job" \
+    '- #15 aquasecurity/trivy-action: step "Complete ${{ env.TARGET }}" in .github/workflows/ci.yml: not seen in the run'
 has "an attempt that failed in Set up job is reported behind a green run" "- #16 attempt 1 failed, a retry passed: JS / Set up job"
+has "and so is one on an older head" "- #16 failed on the older head 8888888: JS / Set up job"
 has "steps listed after a failed Set up job were never reached" "- #17 failed: Lint / Set up job -> never reached: Stylelint"
 hasnt "and are not read as skipped by a condition" "for information, conditional steps"
 has "a failed Complete job is reported" "- #17 failed: Docs / Complete job"
+has "a Set up job that timed out is reported" "- #17 failed: Slow / Set up job"
 has "a job cancelled in Set up job reads like one cancelled in any other step" "- #18 failed: E2E / Set up job"
 
 echo "== no finding, but steps CI did not run"
