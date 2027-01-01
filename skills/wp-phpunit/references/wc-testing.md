@@ -71,7 +71,9 @@ require_once __DIR__ . '/helpers/class-my-plugin-fixtures.php';
 ```
 
 There is nothing to delete afterwards: `WP_UnitTestCase` rolls the database back after each test, WooCommerce's own tables
-included. What WooCommerce keeps in memory stays, such as notices: call `wc_clear_notices()` before a test that counts them.
+included. What WooCommerce keeps in memory stays. `WC()->session`, `WC()->customer` and `WC()->cart` are ready to use, but
+notices and cart items are still there in the next test: call `wc_clear_notices()` and `WC()->cart->empty_cart()` in
+`setUp()` of the tests that depend on them.
 
 ### Products
 
@@ -143,8 +145,9 @@ class My_Plugin_Order_Test extends WP_UnitTestCase {
 }
 ```
 
-These tests run with HPOS off, because nothing turns it on in the test installation. To run them on HPOS, set the option in
-the bootstrap, in the `muplugins_loaded` callback, before WooCommerce is loaded:
+These tests run with HPOS off: WooCommerce turns it on at `admin_init`, which they never reach. (`_handleAjax()` of
+`WP_Ajax_UnitTestCase` does fire `admin_init`, so HPOS can come on in the middle of such a test.) To run them on HPOS, set
+the option in the bootstrap, in the `muplugins_loaded` callback, before WooCommerce is loaded:
 
 ```php
 update_option( 'woocommerce_custom_orders_table_enabled', 'yes' );

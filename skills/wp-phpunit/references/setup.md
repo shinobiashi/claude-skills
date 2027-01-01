@@ -14,6 +14,7 @@ my-plugin/
 │   └── install-wp-tests.sh      # WP test suite installer script
 ├── tests/
 │   ├── bootstrap.php            # PHPUnit bootstrap (shared entry point)
+│   ├── helpers/                 # Your own fixtures (WooCommerce extensions: see wc-testing.md)
 │   ├── unit/                    # Fast tests — no WordPress loaded
 │   │   ├── ExampleTest.php
 │   │   └── ...
