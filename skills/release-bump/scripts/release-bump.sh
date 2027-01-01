@@ -41,6 +41,9 @@
 #       files in it can be carriers; the repository root's own files (root
 #       package.json, CLAUDE.md) are listed as MENTION, and other directories
 #       (another plugin of the monorepo) are not searched.
+#       Last, a POT line for every .pot whose header `bump` looks at: the
+#       file, the line and the value of its Project-Id-Version ('-' and a
+#       remark when it has none). Its version may be an older one.
 #
 #   prs [--since <tag>] [--changelog-ref <ref>] [--skip <n,n,...>]
 #       List the PRs merged into the default branch after <since> (default:
@@ -55,14 +58,27 @@
 #       on the canonical remote, else the working tree) mentions #<number> or
 #       one of the PR's linked issues; skip for numbers given with --skip.
 #
-#   bump <version> [--date <YYYY-MM-DD>] [--entries <file>] [--allow-dirty]
+#   bump <version> [--date <YYYY-MM-DD>] [--entries <file>]
+#        [--upgrade-notice <file>] [--allow-dirty]
 #       Rewrite every carrier from the current version to <version>, update
 #       package.json / package-lock.json through `npm version` when they
 #       exist, and insert the changelog heading `= <version> - <date> =`
 #       (date: today) with the bullets of <file> at the top of == Changelog ==.
 #       When the newest existing heading has no date (`= x.y.z =`), the new
 #       one has none either and --date is ignored.
-#       Refuses when the heading already exists or the tree is dirty.
+#       The version at the end of the Project-Id-Version of every .pot that
+#       `check` looks at is set too, also when it is not the current one (a
+#       NOTE then shows the old value: the POT itself may be as old). Nothing
+#       else in the .pot changes: this is no regen. A value that does not end
+#       in a version, and a .pot without one, are left alone with a NOTE. .po
+#       and .mo files are not looked at.
+#       With --upgrade-notice, `= <version> =` and the text of that file go
+#       above the newest entry of the readme's Upgrade Notice; a readme
+#       without that section is left alone with a NOTE.
+#       Refuses, before anything is written, when the changelog heading (or,
+#       with --upgrade-notice, the notice) already exists, the text of the
+#       notice is empty or has a line that would be read as a heading, or the
+#       tree is dirty.
 #
 #   add-entries <file> [--version <x.y.z>]
 #       Append the bullets of <file> to the changelog block of <version>
@@ -125,6 +141,8 @@ usage() { sed -n '2,/^set -euo pipefail$/p' "$SELF" | sed '$d' | sed 's/^# \{0,1
 
 die() { echo "release-bump: $*" >&2; exit 2; }
 
+TAB="$(printf '\t')"
+
 # --- repository facts ------------------------------------------------------
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
@@ -153,6 +171,7 @@ gh_repo() { # $1 = remote -> owner/repo
 PLUGIN_DIR_ARG="${RELEASE_BUMP_PLUGIN_DIR:-}"
 OTHER_DIRS=""
 OTHER_EXCLUDES=()
+POT_PATHS=()
 TAG_PREFIX="${RELEASE_BUMP_TAG_PREFIX:-}"
 # Set by resolve_plugin: the plugin directory ("" for the root, else "dir/"),
 # the main plugin file and the readme, all relative to the repository root.
@@ -290,6 +309,9 @@ resolve_plugin() {
 	fi
 	README="${PDIR}readme.txt"
 	find_other_plugins
+	# the .pot files of this plugin: not those of dependencies, builds and another
+	# plugin below the plugin directory
+	POT_PATHS=("${PDIR}*.pot" ":!${PDIR}vendor" ":!${PDIR}node_modules" ":!${PDIR}dist" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"})
 }
 
 # Prints "date" when the newest changelog heading is `= x.y.z - <date> =` (or
@@ -487,24 +509,37 @@ changelog_heading() { # $1 = version; its first changelog heading, empty when th
 	changelog_section | grep -E "^= $(regex_escape "$1")( |$)" | head -1 || true
 }
 
+# How the WordPress.org readme parser reads a line, for the awk programs that
+# look at the Upgrade Notice: a section starts at a line that begins with '=='
+# or '##' (not '###'), and in it a line that begins with '=' or '#' is a
+# heading. section(t) is the name of the section that the line t (trimmed)
+# starts, "" when it starts none.
+README_AWK='
+	function trim(s) { gsub(/^[ \t\r]+|[ \t\r]+$/, "", s); return s }
+	function title(s) { gsub(/^[#= \t]+|[#= \t]+$/, "", s); return s }
+	function heading(t) { return t ~ /^[=#]/ }
+	function section(t) {
+		if (t !~ /^==/ && (t !~ /^##/ || t ~ /^###/)) return ""
+		t = tolower(title(t)); gsub(/ /, "_", t)
+		return t == "" ? "-" : t
+	}'
+
 # The headings of the readme's Upgrade Notice section, one per line without
-# their markers. Read as the WordPress.org readme parser does: a section starts
-# at a line that begins with '==' or '##' (not '###'), and in it a line that
-# begins with '=' or '#' is a heading. The parser keys the notices by the whole
-# heading, so '= 1.2.3 =' is the notice of 1.2.3 and '= 1.2.3 - <date> =' is not.
+# their markers. The parser keys the notices by the whole heading, so
+# '= 1.2.3 =' is the notice of 1.2.3 and '= 1.2.3 - <date> =' is not.
 # (Not read as there: a heading with another right below it, which the parser
 # drops, one inside a `...` block, and bold lines as headings.)
 upgrade_notice_headings() {
-	LC_ALL=C awk '
+	LC_ALL=C awk "$README_AWK"'
 		{
-			t = $0; gsub(/^[ \t\r]+|[ \t\r]+$/, "", t)
-			title = t; gsub(/^[#= \t]+|[#= \t]+$/, "", title)
-			if (t ~ /^==/ || (t ~ /^##/ && t !~ /^###/)) {
-				name = tolower(title); gsub(/ /, "_", name)
-				insec = (name == "upgrade_notice"); next
-			}
-			if (insec && t ~ /^[=#]/) print title
+			t = trim($0); name = section(t)
+			if (name != "") { insec = (name == "upgrade_notice"); next }
+			if (insec && heading(t)) print title(t)
 		}' "$README"
+}
+
+has_upgrade_notice() {
+	LC_ALL=C awk "$README_AWK"'section(trim($0)) == "upgrade_notice" { f = 1; exit } END { exit !f }' "$README"
 }
 
 # Words per readme section, as the WordPress.org readme parser counts them
@@ -548,10 +583,42 @@ readme_section_words() {
 		}' "$README"
 }
 
+# The .pot files of this plugin that git tracks, one per line.
+tracked_pots() { git -c core.quotePath=false ls-files -- "${POT_PATHS[@]}"; }
+
+# The Project-Id-Version of a .pot in the working tree, as <line> TAB <value>:
+# the line is the one its text ends on. Prints nothing when it has none. A long
+# value may go on in the next lines (msgcat wraps it before the version). Only
+# the header is read (the same entry as in pot_body_at): a string of the plugin
+# can have such a line too. `detect`, `bump` and `check` all read it here.
+pot_project_id() { # $1 = .pot
+	LC_ALL=C awk '
+		NR == 1 { sub(/^\357\273\277/, "") }
+		header && !/^"/ { exit }
+		header && (on || /^"Project-Id-Version:/) {
+			on = 1; sub(/[ \t\r]+$/, ""); last = /\\n"$/
+			sub(/^"/, ""); sub(/(\\n)?"$/, ""); v = v $0
+			if (/[^ \t]/) line = NR
+			if (last) exit
+		}
+		id && /^msgstr / { header = 1 }
+		{ id = /^msgid ""/ }
+		END {
+			sub(/^Project-Id-Version:[ \t]*/, "", v); sub(/[ \t]+$/, "", v)
+			if (v != "") print line "\t" v
+		}' "$1"
+}
+
+# Whether a Project-Id-Version ends in this version, standing on its own
+# (11.2.3 does not end in 1.2.3).
+ends_in_version() { # $1 = value, $2 = version
+	case "${1%"$2"}" in "$1"|*[0-9.]) return 1 ;; esac
+}
+
 # --- detect ----------------------------------------------------------------
 
 cmd_detect() {
-	local new="" remote branch version prev
+	local new="" remote branch version prev pot project
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--version) new="$2"; shift 2 ;;
@@ -586,6 +653,11 @@ cmd_detect() {
 		echo "WARN=$PLUGIN is not tracked by git; git grep finds no carriers in it and bump refuses"
 	fi
 	classify_lines "$version" "$PLUGIN"
+	while IFS= read -r pot; do
+		[ -n "$pot" ] && [ -f "$pot" ] || continue
+		project="$(pot_project_id "$pot")"
+		printf 'POT\t%s\t%s\n' "$pot" "${project:--${TAB}(no Project-Id-Version)}"
+	done <<<"$(tracked_pots)"
 }
 
 # --- prs -------------------------------------------------------------------
@@ -726,6 +798,98 @@ insert_changelog_block() { # $1 = version, $2 = date ("" = a heading without one
 		}' "$README" > "$tmp" && cat "$tmp" > "$README" && rm -f "$tmp"
 }
 
+# The text of an Upgrade Notice file without the blank lines around it, and
+# without carriage returns (insert_upgrade_notice() writes the readme's own).
+notice_text() { # $1 = file
+	LC_ALL=C awk '
+		{ sub(/\r$/, "") }
+		/[^ \t]/ { for (; blank > 0; blank--) print ""; print; any = 1; next }
+		any { blank++ }' "$1"
+}
+
+# Whether a line of the text would be a heading, or start a section, to the
+# WordPress.org parser: the rest of the notice would be lost, or worse.
+notice_has_heading() { # $1 = text
+	LC_ALL=C awk "$README_AWK"'heading(trim($0)) { f = 1; exit } END { exit !f }' <<<"$1"
+}
+
+# Puts the notice above the first heading of the Upgrade Notice section, or at
+# its end when it has none yet (text before the first heading belongs to no
+# version, and must not become part of the new notice). Nothing else moves,
+# but blank lines at the end of a section without a heading become one.
+insert_upgrade_notice() { # $1 = version, $2 = text
+	local tmp
+	tmp="$(mktemp)"
+	NOTICE="$2" LC_ALL=C awk -v v="$1" "$README_AWK"'
+		function put(s) { print s cr }
+		function notice(   i, n, l) {
+			put("= " v " =")
+			n = split(ENVIRON["NOTICE"], l, "\n")
+			for (i = 1; i <= n; i++) put(l[i])
+			done = 1
+		}
+		function release(   i) { for (i = 1; i <= blank; i++) print held[i]; blank = 0 }
+		{ t = trim($0); name = section(t) }
+		insec && !done && name == "" && t == "" { held[++blank] = $0; next }
+		insec && !done && name == "" && heading(t) { release(); notice(); put("") }
+		insec && !done && name != "" { put(""); notice(); put("") }
+		insec && !done { release() }
+		name != "" { insec = (name == "upgrade_notice"); if (insec && !done) cr = ($0 ~ /\r$/) ? "\r" : "" }
+		{ print }
+		END { if (insec && !done) { put(""); notice() } }' "$README" > "$tmp" && cat "$tmp" > "$README" && rm -f "$tmp"
+}
+
+# The version at the end of a Project-Id-Version that is not the current one:
+# the longest x.y.z (with a suffix) the value ends in, "" when there is none.
+trailing_version() { # $1 = value
+	LC_ALL=C awk 'match($0, /[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$/) { print substr($0, RSTART) }' <<<"$1"
+}
+
+# Sets the version at the end of the line of a .pot header that holds the end
+# of its Project-Id-Version. Not rewrite_line(), which takes the first match
+# on the line: the name of the plugin may hold the same digits. Returns 1,
+# with the file as it was, when the line does not end in the old version (a
+# wrapped value that breaks inside it). Any other failure stops the bump here:
+# the caller reads the result in a condition, where set -e does not.
+rewrite_pot_version() { # $1 = .pot, $2 = line number, $3 = old, $4 = new
+	local tmp rc=0
+	tmp="$(mktemp)"
+	LC_ALL=C awk -v n="$2" -v old="$3" -v new="$4" '
+		NR == n {
+			match($0, /[ \t]*(\\n)?"[ \t\r]*$/)
+			at = RSTART - length(old)
+			if (RSTART == 0 || at < 1 || substr($0, at, length(old)) != old) { bad = 3; exit }
+			$0 = substr($0, 1, at - 1) new substr($0, RSTART)
+		}
+		{ print }
+		END { exit bad }' "$1" > "$tmp" || rc=$?
+	if [ $rc = 0 ]; then cat "$tmp" > "$1" || rc=$?; fi
+	rm -f "$tmp"
+	case $rc in 0) ;; 3) return 1 ;; *) die "bump: cannot write $1 (the lines named above are written)" ;; esac
+}
+
+bump_pots() { # $1 = list of .pot files, $2 = old, $3 = new
+	local pot spot line project old
+	while IFS= read -r pot; do
+		[ -n "$pot" ] && [ -f "$pot" ] || continue
+		if [ -L "$pot" ]; then echo "NOTE $pot is a symbolic link; its Project-Id-Version is left alone"; continue; fi
+		spot="$(pot_project_id "$pot")"
+		if [ -z "$spot" ]; then echo "NOTE $pot has no Project-Id-Version; none is written"; continue; fi
+		line="${spot%%"$TAB"*}"; project="${spot#*"$TAB"}"
+		if ends_in_version "$project" "$3"; then echo "$pot:$line: Project-Id-Version is already at $3"; continue; fi
+		old="$2"
+		if ! ends_in_version "$project" "$old"; then old="$(trailing_version "$project")"; fi
+		if [ -z "$old" ] || ! ends_in_version "$project" "$old" || ! rewrite_pot_version "$pot" "$line" "$old" "$3"; then
+			echo "NOTE $pot: Project-Id-Version '$project' does not end in a version that can be replaced; left alone"
+			continue
+		fi
+		echo "$pot:$line: $old -> $3 (Project-Id-Version)"
+		if [ "$old" != "$2" ]; then
+			echo "NOTE $pot: Project-Id-Version was '$project', not at $2 — the POT itself may be out of date too; only this line was changed"
+		fi
+	done <<<"$1"
+}
+
 # package.json is a carrier and is rewritten with the others; this handles
 # package-lock.json, which classify_lines skips. With npm, `npm version`
 # rewrites both files (package.json is then left out of the carrier loop).
@@ -752,10 +916,12 @@ bump_package_json() { # $1 = old, $2 = new
 
 cmd_bump() {
 	local new="" date="" entries="" allow_dirty=0 version lines kind file line text style
+	local notice_file="" notice="" pots
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--date) date="$2"; shift 2 ;;
 			--entries) entries="$2"; shift 2 ;;
+			--upgrade-notice) notice_file="${2:-}"; [ -n "$notice_file" ] || die "bump: --upgrade-notice needs a file"; shift 2 ;;
 			--allow-dirty) allow_dirty=1; shift ;;
 			-*) die "bump: unknown option $1" ;;
 			*) [ -z "$new" ] || die "bump: one version only"; new="$1"; shift ;;
@@ -765,6 +931,14 @@ cmd_bump() {
 	is_semver "$new" || die "bump: '$new' is not x.y.z (no v prefix)"
 	[ -z "$date" ] || printf '%s' "$date" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' || die "bump: --date must be YYYY-MM-DD"
 	[ -z "$entries" ] || [ -f "$entries" ] || die "bump: entries file not found: $entries"
+	if [ -n "$notice_file" ]; then
+		[ -f "$notice_file" ] && [ -r "$notice_file" ] || die "bump: upgrade notice file not found: $notice_file"
+		notice="$(notice_text "$notice_file")"
+		[ -n "$notice" ] || die "bump: the upgrade notice file is empty: $notice_file"
+		if notice_has_heading "$notice"; then
+			die "bump: a line of $notice_file begins with '=' or '#', which readme.txt reads as a heading (give the text only; bump writes '= $new =')"
+		fi
+	fi
 	if [ $allow_dirty = 0 ] && [ -n "$(git status --porcelain)" ]; then
 		die "bump: the working tree has changes (commit or stash them, or --allow-dirty)"
 	fi
@@ -783,6 +957,15 @@ cmd_bump() {
 	# are rewritten: refuse here first, so that nothing is left half bumped
 	grep -q '^== Changelog ==' "$README" || die "bump: $README has no '== Changelog ==' section"
 	[ -z "$(changelog_heading "$new")" ] || die "bump: $README already has a changelog heading for $new"
+	if [ -n "$notice" ]; then
+		if ! has_upgrade_notice; then
+			echo "NOTE $README has no '== Upgrade Notice ==' section; the notice is not written"
+			notice=""
+		elif LC_ALL=C grep -qxF -- "$new" <<<"$(upgrade_notice_headings)"; then
+			die "bump: $README already has an Upgrade Notice for $new"
+		fi
+	fi
+	pots="$(tracked_pots)" || die "bump: cannot list the .pot files"
 
 	# Take the list before rewriting anything: git grep must not see a file
 	# that has already been bumped. package.json is handled by npm below, so
@@ -799,8 +982,13 @@ cmd_bump() {
 		echo "$file:$line: $version -> $new"
 	done
 	bump_package_json "$version" "$new"
+	bump_pots "$pots" "$version" "$new"
 	insert_changelog_block "$new" "$date" "$entries"
 	echo "$README: added '= $new${date:+ - $date} =' with $(if [ -n "$entries" ]; then grep -c . "$entries"; else echo 0; fi) entries"
+	if [ -n "$notice" ]; then
+		insert_upgrade_notice "$new" "$notice"
+		echo "$README: added '= $new =' to the Upgrade Notice"
+	fi
 	echo "DONE version=$new date=${date:-none}"
 }
 
@@ -905,31 +1093,12 @@ pot_regens() { # $1 = since, $2 = .pot (relative to the root)
 	done
 }
 
-# The Project-Id-Version of a .pot in the working tree ("" when it has none). A
-# long value may go on in the next lines (msgcat wraps it before the version).
-# Only the header is read (the same entry as in pot_body_at): a string of the
-# plugin can have such a line too.
-pot_project_id() { # $1 = .pot
-	LC_ALL=C awk '
-		NR == 1 { sub(/^\357\273\277/, "") }
-		header && !/^"/ { exit }
-		header && (on || /^"Project-Id-Version:/) {
-			on = 1; sub(/[ \t\r]+$/, ""); last = /\\n"$/
-			sub(/^"/, ""); sub(/(\\n)?"$/, ""); v = v $0
-			if (last) exit
-		}
-		id && /^msgstr / { header = 1 }
-		{ id = /^msgid ""/ }
-		END { sub(/^Project-Id-Version:[ \t]*/, "", v); sub(/[ \t]+$/, "", v); print v }' "$1"
-}
-
 cmd_check() {
 	local since="" skip="" status=0 remote branch version carriers n behind cur
 	local heading missing unref strings pot_changed pot_last number kind sha issues ref title
 	local calls pot_commit late c sizes long sec words limit
 	local lock spots top good stale said line steps val
-	local prev notices pot pot_header project front regen covered pot_body pot_old
-	local pot_paths=()
+	local prev notices pot pot_header project regen covered pot_body pot_old
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--since) since="$2"; shift 2 ;;
@@ -1090,8 +1259,6 @@ EOF
 	#    A call may end its line at `__(`: prettier puts a long string on the next line
 	#    (Japanized-for-WooCommerce #330 added two such JS strings and was not counted).
 	#    Another plugin below the plugin directory has its own POT and is left out.
-	#    Nor are the .pot files of dependencies and builds this plugin's.
-	pot_paths=("${PDIR}*.pot" ":!${PDIR}vendor" ":!${PDIR}node_modules" ":!${PDIR}dist" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"})
 	calls="(__|_e|_x|_ex|_n|_nx|_n_noop|_nx_noop|esc_html__|esc_html_e|esc_html_x|esc_attr__|esc_attr_e|esc_attr_x)\\([[:space:]]*(['\"]|\$)"
 	strings="$(git diff "$since..HEAD" -- "${PDIR}*.php" "${PDIR}*.js" "${PDIR}*.jsx" "${PDIR}*.ts" "${PDIR}*.tsx" ${OTHER_EXCLUDES[@]+"${OTHER_EXCLUDES[@]}"} 2>/dev/null \
 		| grep -cE "^\+.*[^A-Za-z0-9_]$calls" || true)"
@@ -1108,7 +1275,7 @@ EOF
 				if [ -n "$pot_commit" ]; then pot_changed="$pot"; break; fi
 			fi
 			pot_header="$pot_header${pot_header:+, }$pot"
-		done <<<"$(git -c core.quotePath=false diff --name-only --diff-filter=d "$since..HEAD" -- "${pot_paths[@]}" 2>/dev/null)"
+		done <<<"$(git -c core.quotePath=false diff --name-only --diff-filter=d "$since..HEAD" -- "${POT_PATHS[@]}" 2>/dev/null)"
 		if [ -n "$pot_commit" ]; then
 			# (more than one regen: a merge put them together)
 			pot_last=""
@@ -1136,23 +1303,21 @@ EOF
 		echo "OK       no translation calls added since $since"
 	fi
 
-	# 6. the version in the .pot header (make-pot writes "<Plugin Name> <version>"). A bump
-	#    leaves it alone, so it stays behind until somebody sets it or regenerates the POT.
-	#    Only a .pot git tracks, of the same ones as above.
+	# 6. the version in the .pot header (make-pot writes "<Plugin Name> <version>"). `bump`
+	#    sets it; it stays behind after a bump by hand, a POT from another branch, or when the
+	#    value ends in no version. Only a .pot git tracks, of the same ones as above.
 	while IFS= read -r pot; do
 		[ -n "$pot" ] && [ -f "$pot" ] || continue
 		project="$(pot_project_id "$pot")"
-		front="${project%"$version"}"
-		# the version must stand on its own (11.2.3 does not end in 1.2.3)
-		case "$front" in "$project"|*[0-9.]) front="" ;; *) front=ok ;; esac
-		if [ -n "$front" ]; then
+		project="${project#*"$TAB"}"
+		if ends_in_version "$project" "$version"; then
 			echo "OK       $pot: Project-Id-Version ends in $version"
 		elif [ -z "$project" ]; then
 			echo "WARN     $pot has no Project-Id-Version (expected one that ends in $version)"
 		else
 			echo "WARN     $pot: Project-Id-Version '$project' does not end in $version — set that line, or regenerate the POT"
 		fi
-	done <<<"$(git -c core.quotePath=false ls-files -- "${pot_paths[@]}")"
+	done <<<"$(tracked_pots)"
 
 	[ $status = 0 ] && echo "DONE" || echo "ATTENTION NEEDED"
 	return $status

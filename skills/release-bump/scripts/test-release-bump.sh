@@ -196,7 +196,7 @@ has "^MENTION${TAB}my-plugin.php${TAB}9${TAB}"; check "prose in the plugin file 
 ! has '@since'; check "@since lines are not listed" $?
 ! has "= 1\.2\.3 - 2026" ; check "changelog headings are not listed" $?
 ! has "^MENTION${TAB}docs/notes.md${TAB}2${TAB}" ; check "1.2.30 and 11.2.3 do not match 1.2.3" $?
-! has "pot" ; check ".pot files are skipped" $?
+! has "^(CARRIER|MENTION)${TAB}[^${TAB}]*\.pot${TAB}" ; check ".pot files hold no carriers and no mentions" $?
 run detect --version 1.3.0
 has '^RELEASE_BRANCH=release/1\.3\.0$' && has '^NEW_VERSION=1\.3\.0$'; check "--version adds the release branch name" $?
 git tag -d 1.2.3 v1.2.3 >/dev/null
@@ -1444,6 +1444,259 @@ git add -A && git commit -q -m init
 run8 bump 1.1.0 --date 2026-02-01
 [ "$RC" -eq 0 ] && LC_ALL=C grep -q '^ \* Version: 1\.1\.0$' older.php && [ "$(LC_ALL=C sed -n '6p' readme.txt)" = '= 1.1.0 - 2026-02-01 =' ]; check "bytes: a byte in an older block does not leave the versions bumped without a heading" $?
 has '^CLAUDE\.md:1: 1\.0\.0 -> 1\.1\.0$' && LC_ALL=C grep -qx -- '- バージョン：1\.1\.0' CLAUDE.md; check "bytes: 'バージョン：x.y.z' (full-width colon) is still a carrier under LC_ALL=C" $?
+unset FAKE_PRS
+
+# ---- bump: the .pot header and the Upgrade Notice (issue #88) ------------
+# Each scene starts from the tag 1.0.0 and compares whole files, so a byte
+# that changes anywhere else in them fails it.
+echo "== bump pot and notice"
+git init -q --bare "$W/hdr.git"
+git clone -q "$W/hdr.git" "$W/hdr" 2>/dev/null
+cd "$W/hdr" || exit 1
+git config user.email t@example.com
+git config user.name tester
+git config core.autocrlf false
+git checkout -q -b main
+export FAKE_PRS=""
+printf "<?php\n/**\n * Plugin Name: Hdr\n * Version: 1.0.0\n * Text Domain: hdr\n */\ndefine( 'HDR_VERSION', '1.0.0' );\n" > hdr.php
+printf '=== Hdr ===\nStable tag: 1.0.0\n\n== Changelog ==\n\n= 1.0.0 =\n* First (#1)\n' > readme.txt
+git add -A && git commit -q -m init && git push -q -u origin main 2>/dev/null
+git tag 1.0.0
+HP=languages/hdr.pot
+mkdir -p "$W/want"
+# A .pot whose header holds $1 (printf format: the Project-Id-Version lines). Its
+# body has a string that reads like the header line and one that holds a version.
+hdr_pot() {
+	printf '# Copyright (C) 2026 Hdr 1.0.0\nmsgid ""\nmsgstr ""\n'
+	# shellcheck disable=SC2059
+	printf "$1"
+	printf '"X-Generator: WP-CLI 1.0.0\\n"\n\n#: hdr.php:1\nmsgid ""\n"Project-Id-Version: Hdr 1.0.0\\n"\nmsgstr ""\n\nmsgid "Hdr 1.0.0"\nmsgstr ""\n'
+}
+hdr_repo() { git checkout -q -f main && git reset -q --hard 1.0.0 && git clean -q -fdx && git checkout -q -B work && mkdir -p languages; }
+# $1 = header lines before, $2 = after (printf formats), then bump's own arguments
+pot_scene() {
+	hdr_repo
+	hdr_pot "$1" > "$HP"; hdr_pot "$2" > "$W/want/pot"
+	commit "feat: POT"
+	shift 2
+	run bump 1.1.0 "$@"
+}
+# the bump ended well, the .pot is byte for byte the expected one, and each $1... is a whole line of the output
+pot_is() {
+	[ "$RC" -eq 0 ] && has '^DONE version=1\.1\.0 ' && cmp -s "$HP" "$W/want/pot" || return 1
+	local l
+	for l in "$@"; do LC_ALL=C grep -qxF -- "$l" <<<"$OUT" || return 1; done
+}
+lacks() { ! LC_ALL=C grep -qxF -- "$1" <<<"$OUT"; } # $1 = a whole line
+pot_quiet() { ! has '^NOTE'; }
+wrote() { printf '%s:%s: %s -> 1.1.0 (Project-Id-Version)' "$HP" "$1" "$2"; } # $1 = line, $2 = old
+was() { printf "NOTE %s: Project-Id-Version was '%s', not at 1.0.0 — the POT itself may be out of date too; only this line was changed" "$HP" "$1"; }
+left() { printf "NOTE %s: Project-Id-Version '%s' does not end in a version that can be replaced; left alone" "$HP" "$1"; }
+
+pot_scene '"Project-Id-Version: Hdr 1.0.0\\n"\n' '"Project-Id-Version: Hdr 1.1.0\\n"\n'
+expect "pot header: the version is set, the look-alike lines of the body are not" pot_is "$(wrote 4 1.0.0)"
+expect "pot header: nothing to note about a .pot at the current version" pot_quiet
+pot_scene '"Project-Id-Version: 1.0.0 for 1.0.0 1.0.0\\n"\n' '"Project-Id-Version: 1.0.0 for 1.0.0 1.1.0\\n"\n'
+expect "pot header: only the version at the end is set, not the same digits in the name" pot_is "$(wrote 4 1.0.0)"
+pot_scene '"Project-Id-Version: 1.0.0\\n"\n' '"Project-Id-Version: 1.1.0\\n"\n'
+expect "pot header: a value that is only the version" pot_is "$(wrote 4 1.0.0)"
+pot_scene '"Project-Id-Version: Hdr 0.9.0\\n"\n' '"Project-Id-Version: Hdr 1.1.0\\n"\n'
+expect "pot header: an older version is set too, and its old value is noted" pot_is "$(wrote 4 0.9.0)" "$(was 'Hdr 0.9.0')"
+pot_scene '"Project-Id-Version: Hdr 0.9.0-beta.2\\n"\n' '"Project-Id-Version: Hdr 1.1.0\\n"\n'
+expect "pot header: an older version goes with its suffix" pot_is "$(wrote 4 0.9.0-beta.2)" "$(was 'Hdr 0.9.0-beta.2')"
+pot_scene '"Project-Id-Version: Hdr 11.0.0\\n"\n' '"Project-Id-Version: Hdr 1.1.0\\n"\n'
+expect "pot header: 11.0.0 is not the current 1.0.0 behind a 1" pot_is "$(wrote 4 11.0.0)" "$(was 'Hdr 11.0.0')"
+pot_scene '"Project-Id-Version: Hdr 1.1.0\\n"\n' '"Project-Id-Version: Hdr 1.1.0\\n"\n'
+expect "pot header: one that is at the new version already" pot_is "$HP:4: Project-Id-Version is already at 1.1.0"
+pot_scene '"Project-Id-Version: Hdr for WooCommerce\\n"\n' '"Project-Id-Version: Hdr for WooCommerce\\n"\n'
+expect "pot header: a value without a version is left alone with a NOTE" pot_is "$(left 'Hdr for WooCommerce')"
+pot_scene '"Project-Id-Version: Hdr 1.0.0 (draft)\\n"\n' '"Project-Id-Version: Hdr 1.0.0 (draft)\\n"\n'
+expect "pot header: a version that does not end the value is left alone" pot_is "$(left 'Hdr 1.0.0 (draft)')"
+pot_scene '"Project-Id-Version: Hdr .1.0.0\\n"\n' '"Project-Id-Version: Hdr .1.0.0\\n"\n'
+expect "pot header: a version that does not stand on its own is left alone" pot_is "$(left 'Hdr .1.0.0')"
+pot_scene '' ''
+expect "pot header: a .pot without the line gets none, with a NOTE" pot_is "NOTE $HP has no Project-Id-Version; none is written"
+pot_scene '"Project-Id-Version: A long name with 1.0.0 in it "\n"Hdr 1.0.0\\n"\n' '"Project-Id-Version: A long name with 1.0.0 in it "\n"Hdr 1.1.0\\n"\n'
+expect "pot header: a wrapped value is set on the line it ends on" pot_is "$(wrote 5 1.0.0)"
+pot_scene '"Project-Id-Version: Hdr 1.0.0"\n"\\n"\n' '"Project-Id-Version: Hdr 1.1.0"\n"\\n"\n'
+expect "pot header: a value with its newline on the next line" pot_is "$(wrote 4 1.0.0)"
+pot_scene '"Project-Id-Version: Hdr 0.9.0-"\n"beta\\n"\n' '"Project-Id-Version: Hdr 0.9.0-"\n"beta\\n"\n'
+expect "pot header: a version that is broken over two lines is left alone" pot_is "$(left 'Hdr 0.9.0-beta')"
+pot_scene '"Project-Id-Version: Hdr 1.0.0 \\n" \n' '"Project-Id-Version: Hdr 1.1.0 \\n" \n'
+expect "pot header: blanks after the version stay" pot_is "$(wrote 4 1.0.0)"
+
+# a .pot that cannot be written is not reported as written (root can write it)
+hdr_repo
+hdr_pot '"Project-Id-Version: Hdr 1.0.0\\n"\n' > "$HP"; cp "$HP" "$W/want/pot"; commit "feat: POT"
+chmod a-w "$HP"
+if [ -w "$HP" ]; then echo "  skip - pot header: a read-only .pot (this user can write it)"; else
+	run bump 1.1.0
+	not_written() { [ "$RC" -eq 2 ] && cmp -s "$HP" "$W/want/pot" && has "^release-bump: bump: cannot write $HP " && lacks "$(wrote 4 1.0.0)" && ! has '^DONE'; }
+	expect "pot header: a .pot that cannot be written stops the bump" not_written
+fi
+chmod u+w "$HP"
+
+# a byte order mark and CRLF
+bom_pot() { printf '\357\273\277msgid ""\r\nmsgstr ""\r\n"Project-Id-Version: Hdr %s\\n"\r\n\r\nmsgid "a"\r\nmsgstr ""\r\n' "$1"; }
+hdr_repo
+bom_pot 1.0.0 > "$HP"; bom_pot 1.1.0 > "$W/want/pot"; commit "feat: POT"
+run bump 1.1.0
+expect "pot header: a byte order mark and CRLF are kept" pot_is "$(wrote 3 1.0.0)"
+
+# which files: the ones check looks at
+hdr_repo
+mkdir -p vendor/x node_modules/x dist plugins/other modules
+for f in languages/hdr.pot languages/two.pot modules/m.pot vendor/x/x.pot node_modules/x/x.pot dist/d.pot plugins/other/o.pot languages/hdr-ja.po; do
+	hdr_pot '"Project-Id-Version: Hdr 1.0.0\\n"\n' > "$f"
+done
+printf 'Hdr 1.0.0' > languages/hdr-ja.mo
+printf "<?php\n/**\n * Plugin Name: Other\n * Version: 1.0.0\n * Text Domain: other\n */\n" > plugins/other/other.php
+git add -A -f && git commit -q -m "feat: many"
+hdr_pot '"Project-Id-Version: Hdr 1.0.0\\n"\n' > languages/untracked.pot; cp languages/untracked.pot "$W/want/untracked"
+printf '%s\n' hdr.php languages/hdr.pot languages/two.pot modules/m.pot readme.txt > "$W/want/files"
+run detect
+OUT_DETECT="$(LC_ALL=C grep '^POT' <<<"$OUT")"
+pots_listed() { [ "$OUT_DETECT" = "$(for f in languages/hdr.pot languages/two.pot modules/m.pot; do printf 'POT\t%s\t4\tHdr 1.0.0\n' "$f"; done)" ]; }
+expect "pot header: detect lists the .pot files bump writes, with their value" pots_listed
+run bump 1.1.0 --allow-dirty
+only_ours() { [ "$RC" -eq 0 ] && [ "$(git diff --name-only)" = "$(cat "$W/want/files")" ] && cmp -s languages/untracked.pot "$W/want/untracked"; }
+expect "pot header: dependencies, builds, another plugin, .po, .mo and untracked files are left alone" only_ours
+
+hdr_repo
+hdr_pot '' > "$HP"; commit "feat: POT"
+run detect
+expect "pot header: detect shows a .pot without the line" has "^POT${TAB}$HP${TAB}-${TAB}\(no Project-Id-Version\)\$"
+
+# a .pot that is a link: what it points to may be outside the repository
+hdr_repo
+hdr_pot '"Project-Id-Version: Hdr 1.0.0\\n"\n' > "$W/want/outside.pot"; cp "$W/want/outside.pot" "$W/want/outside.old"
+ln -s "$W/want/outside.pot" "$HP"; commit "feat: link"
+run bump 1.1.0
+link_kept() { [ "$RC" -eq 0 ] && [ -L "$HP" ] && cmp -s "$W/want/outside.pot" "$W/want/outside.old" && LC_ALL=C grep -qxF "NOTE $HP is a symbolic link; its Project-Id-Version is left alone" <<<"$OUT"; }
+expect "pot header: a symbolic link is not written through" link_kept
+
+# a plugin directory: its own .pot only
+git init -q "$W/hdrmono" && cd "$W/hdrmono" || exit 1
+git config user.email t@example.com
+git config user.name tester
+mkdir -p plugins/a plugins/b
+for p in a b; do
+	printf "<?php\n/**\n * Plugin Name: %s\n * Version: 1.0.0\n * Text Domain: %s\n */\n" "$p" "$p" > "plugins/$p/$p.php"
+	printf '=== %s ===\nStable tag: 1.0.0\n\n== Changelog ==\n\n= 1.0.0 =\n* First\n\n== Upgrade Notice ==\n\n= 1.0.0 =\nOld.\n' "$p" > "plugins/$p/readme.txt"
+	hdr_pot '"Project-Id-Version: P 1.0.0\\n"\n' > "plugins/$p/$p.pot"
+done
+hdr_pot '"Project-Id-Version: Root 1.0.0\\n"\n' > root.pot
+commit init
+printf 'New.\n' > "$W/hdr-new.txt"
+run bump 1.1.0 --plugin plugins/a --upgrade-notice "$W/hdr-new.txt"
+mono_ours() { [ "$RC" -eq 0 ] && [ "$(git diff --name-only | tr '\n' ' ')" = 'plugins/a/a.php plugins/a/a.pot plugins/a/readme.txt ' ] && [ "$(LC_ALL=C grep -c '^= 1\.1\.0 =$' plugins/a/readme.txt)" -eq 2 ]; }
+expect "pot header: with --plugin, that plugin's .pot and readme only" mono_ours
+cd "$W/hdr" || exit 1
+
+# -- the Upgrade Notice. The readme is written as: $1 what follows the
+# changelog, before; $2 the same after (printf formats). The text of the notice
+# is in $W/hdr-notice.txt
+hdr_readme() { # $1 = Stable tag, $2 = 1 for the new block, $3 = what follows (printf format)
+	printf '=== Hdr ===\nStable tag: %s\n\n== Changelog ==\n\n' "$1"
+	if [ "$2" = 1 ]; then printf '= 1.1.0 =\n\n'; fi
+	printf '= 1.0.0 =\n* First (#1)\n'
+	# shellcheck disable=SC2059
+	printf "$3"
+}
+notice_bump() { # $1 = before, $2 = after
+	hdr_repo
+	hdr_readme 1.0.0 0 "$1" > readme.txt; hdr_readme 1.1.0 1 "$2" > "$W/want/readme"
+	git add -A && git commit -q --allow-empty -m "docs: readme"
+	run bump 1.1.0 --upgrade-notice "$W/hdr-notice.txt"
+}
+readme_is() { # $1 = a line of the output
+	[ "$RC" -eq 0 ] && has '^DONE version=1\.1\.0 ' && cmp -s readme.txt "$W/want/readme" && LC_ALL=C grep -qxF -- "$1" <<<"$OUT"
+}
+lacks_line() { [ "$RC" -eq 0 ] && lacks "$1"; }
+ADDED="readme.txt: added '= 1.1.0 =' to the Upgrade Notice"
+printf 'Read \\this & that: 100%% 日本.\n' > "$W/hdr-notice.txt"
+N='Read \\this & that: 100%% 日本.'   # the same as a printf format
+notice_bump '\n== Upgrade Notice ==\n\n= 1.0.0 =\nOld.\n' "\n== Upgrade Notice ==\n\n= 1.1.0 =\n$N\n\n= 1.0.0 =\nOld.\n"
+expect "notice bump: the new one goes above the newest" readme_is "$ADDED"
+notice_bump '\n== Upgrade Notice ==\n= 1.0.0 =\nOld.\n\n== More ==\n\n= 1.0.0 =\nx\n' "\n== Upgrade Notice ==\n= 1.1.0 =\n$N\n\n= 1.0.0 =\nOld.\n\n== More ==\n\n= 1.0.0 =\nx\n"
+expect "notice bump: no blank line below the section title, and a section after it" readme_is "$ADDED"
+notice_bump '\n== Upgrade Notice ==\n\nNotes.\n \n\n= 1.0.0 =\nOld.\n' "\n== Upgrade Notice ==\n\nNotes.\n \n\n= 1.1.0 =\n$N\n\n= 1.0.0 =\nOld.\n"
+expect "notice bump: text before the first heading stays before the new one" readme_is "$ADDED"
+notice_bump '\n== Upgrade Notice ==\n' "\n== Upgrade Notice ==\n\n= 1.1.0 =\n$N\n"
+expect "notice bump: an empty section at the end of the readme" readme_is "$ADDED"
+notice_bump '\n== Upgrade Notice ==\n\n\n== More ==\n\nx\n' "\n== Upgrade Notice ==\n\n= 1.1.0 =\n$N\n\n== More ==\n\nx\n"
+expect "notice bump: an empty section before another one" readme_is "$ADDED"
+notice_bump '\n== Upgrade Notice ==\n\nNotes.\n\n## More\n\nx\n' "\n== Upgrade Notice ==\n\nNotes.\n\n= 1.1.0 =\n$N\n\n## More\n\nx\n"
+expect "notice bump: a section with text and no heading" readme_is "$ADDED"
+notice_bump '\n## upgrade notice ##\r\n\r\n### 1.0.0\r\nOld.\r\n' "\n## upgrade notice ##\r\n\r\n= 1.1.0 =\r\n$N\r\n\r\n### 1.0.0\r\nOld.\r\n"
+expect "notice bump: a Markdown title and CRLF" readme_is "$ADDED"
+run check
+expect "notice bump: check finds the notice bump wrote there" has "^OK +readme\.txt Upgrade Notice has '= 1\.1\.0 ='\$"
+notice_bump '\n## Upgrade Notice\n### 1.0.0\nOld.\n' "\n## Upgrade Notice\n= 1.1.0 =\n$N\n\n### 1.0.0\nOld.\n"
+expect "notice bump: a '###' line is a heading of the section, not another section" readme_is "$ADDED"
+printf '\n \r\nOne.\r\n\r\nTwo.\r\n\r\n\n' > "$W/hdr-notice.txt"
+notice_bump '\n== Upgrade Notice ==\n\n= 1.0.0 =\nOld.\n' "\n== Upgrade Notice ==\n\n= 1.1.0 =\nOne.\n\nTwo.\n\n= 1.0.0 =\nOld.\n"
+expect "notice bump: blank lines around the text and its CRLF are dropped, one inside it stays" readme_is "$ADDED"
+printf 'New.\n' > "$W/hdr-notice.txt"
+notice_bump '\n== FAQ ==\n\nUpgrade Notice\n' '\n== FAQ ==\n\nUpgrade Notice\n'
+expect "notice bump: a readme without the section is left alone with a NOTE" readme_is "NOTE readme.txt has no '== Upgrade Notice ==' section; the notice is not written"
+expect "notice bump: and says nothing of a notice that was added" lacks_line "$ADDED"
+
+# refused before anything is written
+refused() { # $1 = the message; the work tree is as it was
+	[ "$RC" -eq 2 ] && LC_ALL=C grep -qxF -- "release-bump: bump: $1" <<<"$OUT" && [ -z "$(git status --porcelain)" ]
+}
+refuse_scene() { # $1 = the text of the notice (printf format), $2 = what follows the changelog
+	# shellcheck disable=SC2059
+	printf "$1" > "$W/hdr-notice.txt"
+	hdr_repo
+	hdr_pot '"Project-Id-Version: Hdr 1.0.0\\n"\n' > "$HP"
+	hdr_readme 1.0.0 0 "$2" > readme.txt; commit "docs: readme"
+	run bump 1.1.0 --upgrade-notice "$W/hdr-notice.txt"
+}
+OLD_NOTICE='\n== Upgrade Notice ==\n\n= 1.0.0 =\nOld.\n'
+READ_AS="a line of $W/hdr-notice.txt begins with '=' or '#', which readme.txt reads as a heading (give the text only; bump writes '= 1.1.0 =')"
+refuse_scene 'New.\n' '\n== Upgrade Notice ==\n\n= 1.0.0 =\nOld.\n\n= 1.1.0 =\nWritten before.\n'
+expect "notice bump: refused when the notice of the version exists" refused "readme.txt already has an Upgrade Notice for 1.1.0"
+refuse_scene ' \n\r\n\n' "$OLD_NOTICE"
+expect "notice bump: refused when the text is blank" refused "the upgrade notice file is empty: $W/hdr-notice.txt"
+refuse_scene 'New.\n = 1.1.0 =\n' "$OLD_NOTICE"
+expect "notice bump: refused when a line would be a heading (=)" refused "$READ_AS"
+refuse_scene '#12 is fixed.\n' "$OLD_NOTICE"
+expect "notice bump: refused when a line would be a heading (#)" refused "$READ_AS"
+run bump 1.1.0 --upgrade-notice "$W/no-such-file"
+expect "notice bump: refused when the file is missing" refused "upgrade notice file not found: $W/no-such-file"
+run bump 1.1.0 --upgrade-notice ''
+expect "notice bump: refused when the file name is empty" refused "--upgrade-notice needs a file"
+
+# bump, commit, check: both lines are OK, and the bump is no regen (issue #86)
+printf 'New.\n' > "$W/hdr-notice.txt"
+hdr_repo
+hdr_pot '"Project-Id-Version: Hdr 1.0.0\\n"\n' > "$HP"; hdr_readme 1.0.0 0 "$OLD_NOTICE" > readme.txt; commit "docs: readme and POT"
+git tag -f 1.0.0-base >/dev/null
+printf "<?php\necho __( 'New', 'hdr' );\n" > a.php; commit "feat: new string"
+run bump 1.1.0 --upgrade-notice "$W/hdr-notice.txt"; commit "chore: bump"
+run check --since 1.0.0-base
+expect "bump then check: the .pot header is OK" says "OK       $HP: Project-Id-Version ends in 1.1.0"
+expect "bump then check: the Upgrade Notice is OK" says "OK       readme.txt Upgrade Notice has '= 1.1.0 ='"
+expect "bump then check: the header that bump wrote is not a regen" says "WARN     1 added line(s) with translation calls since 1.0.0-base and no .pot change outside the header of $HP — a POT regen is probably needed"
+
+# bytes that are not UTF-8, in the value, the readme and the notice
+hdr_repo
+hdr_pot "\"Project-Id-Version: Caf$B 0.9.0\\\\n\"\n" > "$HP"; hdr_pot "\"Project-Id-Version: Caf$B 1.1.0\\\\n\"\n" > "$W/want/pot"
+hdr_readme 1.0.0 0 "\n== FAQ ==\n\nCaf$B?\n\n== Upgrade Notice ==\n\nCaf$B\n\n= 1.0.0 =\n" > readme.txt; commit "docs: bytes"
+hdr_readme 1.1.0 1 "\n== FAQ ==\n\nCaf$B?\n\n== Upgrade Notice ==\n\nCaf$B\n\n= 1.1.0 =\nNew caf$B.\n\n= 1.0.0 =\n" > "$W/want/readme"
+printf 'New caf%s.\n' "$B" > "$W/hdr-notice.txt"
+run8 detect
+expect "bytes: detect shows the Project-Id-Version" has "^POT${TAB}$HP${TAB}4${TAB}Caf$B 0\.9\.0\$"
+run8 bump 1.1.0 --upgrade-notice "$W/hdr-notice.txt"
+expect "bytes: bump sets the Project-Id-Version" pot_is "$(wrote 4 0.9.0)" "$(was "Caf$B 0.9.0")"
+expect "bytes: bump writes the Upgrade Notice" readme_is "$ADDED"
+hdr_repo
+hdr_readme 1.0.0 0 "$OLD_NOTICE" > readme.txt; commit "docs: readme"
+printf 'New caf%s.\n= 1.1.0 =\n' "$B" > "$W/hdr-notice.txt"
+run8 bump 1.1.0 --upgrade-notice "$W/hdr-notice.txt"
+expect "bytes: a heading after the byte in the text of the notice is refused" refused "$READ_AS"
 unset FAKE_PRS
 
 echo ""
