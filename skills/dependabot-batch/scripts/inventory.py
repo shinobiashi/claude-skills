@@ -176,15 +176,23 @@ def summarize_update(pr):
 # ---- what the CI did ------------------------------------------------------------------------------
 
 
+# The runner's own steps, in no workflow file. They only matter when they fail: an action that
+# cannot be resolved ends the job in "Set up job", and the API then lists no step after it.
+RUNNER_STEPS = ("Set up job", "Complete job")
+
+
 def step_view(job):
-    """A job's steps as ran / failed / never reached / skipped by a condition. Post steps are noise."""
+    """A job's steps as ran / failed / never reached / skipped by a condition. Post steps are noise,
+    and so are the runner's own steps unless they failed."""
     ran, failed, unreached, conditional = [], [], [], []
     for step in job.get("steps", []):
         name, conclusion = step.get("name", ""), step.get("conclusion")
-        if name.startswith("Post ") or name in ("Set up job", "Complete job"):
+        if name.startswith("Post "):
             continue
         if conclusion in ("failure", "timed_out", "cancelled"):
             failed.append(name)
+        elif name in RUNNER_STEPS:
+            continue
         elif conclusion == "skipped":
             (unreached if failed else conditional).append(name)
         elif conclusion in ("success", "neutral"):
@@ -384,11 +392,12 @@ def step_state(ci, path, name, job=None):
         if not jobs:
             return f"not seen in the run (no job named {job!r} in it)"
     matches = step_matcher(name)
-    if any(matches(step) for j in jobs for step in j["ran"] + j["failed"]):
+    # `Set up ${{ env.TOOL }}` would match a failed "Set up job", where no step of the workflow ran.
+    if any(matches(step) for j in jobs for step in j["ran"] + j["failed"] if step not in RUNNER_STEPS):
         return "ran"
     if any(matches(step) for j in jobs for step in j["conditional"] + j["unreached"]):
         return "skipped"
-    return "not seen in the run (its job was skipped, or the run names the step differently)"
+    return "not seen in the run (its job was skipped or ended before it, or the run names the step differently)"
 
 
 # ---- the batch --------------------------------------------------------------------------------------
