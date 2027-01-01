@@ -611,6 +611,11 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `dependabot-batch`: `inventory.py` が、ランナーの準備（`Set up job`）で落ちた job を報告するようにした（issue #91）。`Set up job`・`Complete job` を結果を見ずに捨てていたので、アクションを解決できずに落ちた PR は、表では `fail` なのに、どの job がなぜ落ちたかが出なかった。
+  この 2 つは、failure・timed_out・cancelled のときだけ「Failed, or green only after a retry」に出る（再実行の前の試行と、古い head の分も）。今の head と再実行の前の試行では、`Unable to resolve action …` のような原因の行も付く。
+  「Not proved by CI」は、落ちた `Set up job` を、名前に式のある step（`Set up ${{ env.SCANNER }}` など）が流れた証拠に数えない。見つからない step の説明に、job がその前に終わった場合を足した。
+  issue の想定と違った点: GitHub の API は、`Set up job` で落ちた job に、後ろの step を skipped で返さず、`Set up job` だけを返す。そのため、流れなかった step の名前（`never reached`）は出ない。
+  できないこと: step が 1 つも無いまま failure で終わった job と、`Post …` だけが失敗した job は、これまでどおり出ない。`timed_out` の `Set up job` と、success 以外の `Complete job` は、実データでは見ていない。
 - `wp-phpunit`・`wp-e2e-playwright`・`woo-marketplace-qit`: WooCommerce のテストの例を、案内している入手先で動くものに書き換え、HPOS・メモリの上限・`tests-cli` の説明の誤りと漏れを直した（issue #127・#129・#130）。
   `references/wc-testing.md`: 例は `WC_Unit_Test_Case` と `WC_Helper_*` を使っていたが、どちらも WooCommerce 本体のテスト用で、WordPress.org の ZIP には無く、Composer の `woocommerce/woocommerce` は 5.9.1 で止まっているので、写すとクラスが見つからずに止まった。`WP_UnitTestCase` と WooCommerce の CRUD のクラスだけを使う例にし、商品・注文・顧客を作る小さなヘルパーの例を足した。Subscriptions の例も、ZIP に無い `WCS_Helper_Subscription` をやめて `wcs_create_subscription()` にした。注文のメタを `get_post_meta()` で読む例と、「商品は自動でロールバックされない」という誤りも直し、テストは HPOS が無効で流れることと、有効にして流す方法を足した。
   `references/setup.md`: WooCommerce 用のブートストラップは、`WC_DIR` が無ければプラグインの隣の `woocommerce` を読む（以前は `vendor/woocommerce/woocommerce`）。wp-env では `WC_DIR` の指定が要らなくなった。`tests/legacy/bootstrap.php` があれば読む処理は外した。

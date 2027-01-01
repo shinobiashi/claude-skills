@@ -115,8 +115,8 @@ b1 = "dependabot/github_actions/actions/upload-artifact-7"
 h1 = pr(1, "ci: bump actions/upload-artifact from 4 to 7", b1,
         [bot(meta(("actions/upload-artifact", "'7'", "production", "major")))], files=(".github/workflows/ci.yml",))
 runs(b1, run(11, b1, h1))
-# PHP is made up: the runs seen so far give Set up job and Complete job no conclusion but success,
-# and the step filter only shows when they have another. A skipped one would be a conditional step.
+# PHP is made up: no run seen so far gives Set up job or Complete job the conclusion skipped, and
+# without the step filter a skipped one would be a conditional step. (Failed ones: #15 to #18.)
 SETUP_SKIPPED = steps(("Set up job", "skipped"), ("PHPCS", "success"), ("Complete job", "skipped"))
 jobs(11, ("JS", "success", GREEN_JS), ("E2E", "success", GREEN_E2E), ("PHP", "success", SETUP_SKIPPED))
 workflow = """name: CI
@@ -281,6 +281,52 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v8
 """)
+
+# #15: the bumped action cannot be resolved, so the job ends in Set up job. The job's steps and the
+# log lines are those of a public run (tt-a1i/tokenmeter, run 52360250199): the API lists no step
+# after Set up job, and the log does not name the step. The workflow's step names are made up.
+SETUP_FAILED = steps(("Set up job", "failure"))
+b15 = "dependabot/github_actions/aquasecurity/trivy-action-0.28.0"
+h15 = pr(15, "ci: bump aquasecurity/trivy-action from 0.27.0 to 0.28.0", b15,
+         [bot(meta(("aquasecurity/trivy-action", "0.28.0", "production", "minor")))], files=(".github/workflows/ci.yml",))
+runs(b15, run(151, b15, h15, conclusion="failure"))
+jobs(151, ("Filesystem", "failure", SETUP_FAILED))
+put("run view 151 --attempt 1 --log-failed",
+    "Filesystem\tUNKNOWN STEP\t2026-12-28T18:40:01.6606407Z Prepare all required actions\n"
+    "Filesystem\tUNKNOWN STEP\t2026-12-28T18:40:01.6654123Z Getting action download info\n"
+    "Filesystem\tUNKNOWN STEP\t2026-12-28T18:40:02.0867028Z ##[error]Unable to resolve action `aquasecurity/trivy-action@0.28.0`, unable to find version `0.28.0`\n")
+put(f"api -H Accept: application/vnd.github.raw repos/o/r/contents/.github/workflows/ci.yml?ref={h15}", """name: CI
+jobs:
+  filesystem:
+    name: Filesystem
+    steps:
+      - name: Set up ${{ env.SCANNER }}
+        uses: aquasecurity/trivy-action@0.28.0
+""")
+
+# #16: made up from the same job: the first attempt ended in Set up job, the second passed.
+b16 = "dependabot/npm_and_yarn/qux-2.0.0"
+h16 = pr(16, "chore(deps-dev): bump qux from 1.0.0 to 2.0.0", b16, [bot(meta(("qux", "2.0.0", "development", "major")))])
+runs(b16, run(161, b16, h16, attempt=2))
+jobs(161, ("JS", "success", GREEN_JS))
+jobs(161, ("JS", "failure", SETUP_FAILED), attempt=1)
+put("run view 161 --attempt 1 --log-failed", "")
+
+# #17: made up, no run seen so far has these: steps listed as skipped after a failed Set up job,
+# and a failed Complete job.
+b17 = "dependabot/npm_and_yarn/quux-2.0.0"
+h17 = pr(17, "chore(deps-dev): bump quux from 1.0.0 to 2.0.0", b17, [bot(meta(("quux", "2.0.0", "development", "major")))])
+runs(b17, run(171, b17, h17, conclusion="failure"))
+jobs(171, ("Lint", "failure", steps(("Set up job", "failure"), ("Stylelint", "skipped"), ("Complete job", "skipped"))),
+     ("Docs", "failure", steps(("Set up job", "success"), ("Build the docs", "success"), ("Complete job", "failure"))))
+put("run view 171 --attempt 1 --log-failed", "")
+
+# #18: cancelled while it was being set up. The shape is that of cancelled jobs in WordPress/gutenberg.
+b18 = "dependabot/npm_and_yarn/corge-2.0.0"
+h18 = pr(18, "chore(deps-dev): bump corge from 1.0.0 to 2.0.0", b18, [bot(meta(("corge", "2.0.0", "development", "major")))])
+runs(b18, run(181, b18, h18, conclusion="cancelled"))
+jobs(181, ("E2E", "cancelled", steps(("Set up job", "cancelled"))))
+put("run view 181 --attempt 1 --log-failed", "")
 PY
 
 echo "inventory.py"
@@ -365,6 +411,21 @@ has "a cancelled run beside a passing one of the same workflow is no failure" "|
 hasnt "and its cancelled step is not a failure" "#12 failed"
 has "a step is matched in its own job, not in another job with a step of the same name" \
     '#14 actions/upload-artifact: step "Upload artifact" in .github/workflows/ci.yml: skipped'
+
+echo "== a job that ends in the runner's own steps"
+run 15 16 17 18
+status "reads the third batch" 0
+if [ -f "$FX/.misses" ]; then echo "  (unexpected gh calls)"; sed 's/^/    /' "$FX/.misses"; fi
+has "a job that failed in Set up job is reported" "- #15 failed: Filesystem / Set up job"
+has "with the line that says why" "    Unable to resolve action \`aquasecurity/trivy-action@0.28.0\`, unable to find version \`0.28.0\`"
+# shellcheck disable=SC2016  # the literal ${{ }} of a workflow file
+has "a step whose name could match Set up job is still not proved" \
+    '- #15 aquasecurity/trivy-action: step "Set up ${{ env.SCANNER }}" in .github/workflows/ci.yml: not seen in the run (its job was skipped or ended before it'
+has "an attempt that failed in Set up job is reported behind a green run" "- #16 attempt 1 failed, a retry passed: JS / Set up job"
+has "steps listed after a failed Set up job were never reached" "- #17 failed: Lint / Set up job -> never reached: Stylelint"
+hasnt "and are not read as skipped by a condition" "for information, conditional steps"
+has "a failed Complete job is reported" "- #17 failed: Docs / Complete job"
+has "a job cancelled in Set up job reads like one cancelled in any other step" "- #18 failed: E2E / Set up job"
 
 echo "== no finding, but steps CI did not run"
 WF_KEY="$(printf '%s' "api repos/o/r/actions/workflows?per_page=100" | tr -c 'A-Za-z0-9._-' '-')"
