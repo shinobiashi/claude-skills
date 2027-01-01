@@ -41,9 +41,10 @@
 #       files in it can be carriers; the repository root's own files (root
 #       package.json, CLAUDE.md) are listed as MENTION, and other directories
 #       (another plugin of the monorepo) are not searched.
-#       Last, a POT line for every .pot whose header `bump` looks at: the
+#       Last, a POT line for every .pot of the plugin that git tracks: the
 #       file, the line and the value of its Project-Id-Version ('-' and a
-#       remark when it has none). Its version may be an older one.
+#       remark when it has none or cannot be read). Its version may be an
+#       older one; `bump` sets it when the value ends in a version.
 #
 #   prs [--since <tag>] [--changelog-ref <ref>] [--skip <n,n,...>]
 #       List the PRs merged into the default branch after <since> (default:
@@ -66,18 +67,22 @@
 #       (date: today) with the bullets of <file> at the top of == Changelog ==.
 #       When the newest existing heading has no date (`= x.y.z =`), the new
 #       one has none either and --date is ignored.
+#       (Files are given as absolute paths, or relative to the repository root.)
 #       The version at the end of the Project-Id-Version of every .pot that
 #       `check` looks at is set too, also when it is not the current one (a
-#       NOTE then shows the old value: the POT itself may be as old). Nothing
+#       NOTE then shows the old value: the POT may be out of date, or belong to
+#       a library that is shipped with the plugin). Nothing
 #       else in the .pot changes: this is no regen. A value that does not end
 #       in a version, and a .pot without one, are left alone with a NOTE. .po
 #       and .mo files are not looked at.
 #       With --upgrade-notice, `= <version> =` and the text of that file go
 #       above the newest entry of the readme's Upgrade Notice; a readme
-#       without that section is left alone with a NOTE.
+#       without that section, or whose notices have bold lines as headings
+#       (they stop being headings next to a `= ... =`), is left alone with a NOTE.
 #       Refuses, before anything is written, when the changelog heading (or,
 #       with --upgrade-notice, the notice) already exists, the text of the
-#       notice is empty or has a line that would be read as a heading, or the
+#       notice is empty, has a line that would be read as a heading or a line
+#       break other than LF and CRLF, a .pot cannot be read or written, or the
 #       tree is dirty.
 #
 #   add-entries <file> [--version <x.y.z>]
@@ -538,8 +543,17 @@ upgrade_notice_headings() {
 		}' "$README"
 }
 
-has_upgrade_notice() {
-	LC_ALL=C awk "$README_AWK"'section(trim($0)) == "upgrade_notice" { f = 1; exit } END { exit !f }' "$README"
+# Whether a '= x.y.z =' can be added to the Upgrade Notice: "ok", "none" (no
+# such section) or "bold". The parser takes lines that are bold as a whole for
+# the headings of a section that has no other; the first '=' heading would turn
+# all of them, and the versions they name, into text.
+upgrade_notice_state() {
+	LC_ALL=C awk "$README_AWK"'
+		{ t = trim($0); name = section(t) }
+		name != "" { insec = (name == "upgrade_notice"); if (insec) found = 1; next }
+		insec && heading(t) { headings = 1 }
+		insec && t ~ /^[*][*]/ && t ~ /[*][*]$/ { bold = 1 }
+		END { print !found ? "none" : (bold && !headings) ? "bold" : "ok" }' "$README"
 }
 
 # Words per readme section, as the WordPress.org readme parser counts them
@@ -583,8 +597,9 @@ readme_section_words() {
 		}' "$README"
 }
 
-# The .pot files of this plugin that git tracks, one per line.
-tracked_pots() { git -c core.quotePath=false ls-files -- "${POT_PATHS[@]}"; }
+# The .pot files of this plugin that git tracks, one per line (-z: without it
+# git puts a name with a quote, a backslash or a tab in quotes).
+tracked_pots() { git ls-files -z -- "${POT_PATHS[@]}" | tr '\0' '\n'; }
 
 # The Project-Id-Version of a .pot in the working tree, as <line> TAB <value>:
 # the line is the one its text ends on. Prints nothing when it has none. A long
@@ -655,7 +670,7 @@ cmd_detect() {
 	classify_lines "$version" "$PLUGIN"
 	while IFS= read -r pot; do
 		[ -n "$pot" ] && [ -f "$pot" ] || continue
-		project="$(pot_project_id "$pot")"
+		project="$(pot_project_id "$pot" 2>/dev/null)" || project="-${TAB}(cannot be read)"
 		printf 'POT\t%s\t%s\n' "$pot" "${project:--${TAB}(no Project-Id-Version)}"
 	done <<<"$(tracked_pots)"
 }
@@ -798,10 +813,12 @@ insert_changelog_block() { # $1 = version, $2 = date ("" = a heading without one
 		}' "$README" > "$tmp" && cat "$tmp" > "$README" && rm -f "$tmp"
 }
 
-# The text of an Upgrade Notice file without the blank lines around it, and
-# without carriage returns (insert_upgrade_notice() writes the readme's own).
+# The text of an Upgrade Notice file without a byte order mark and the blank
+# lines around it, and without the carriage returns at the line ends
+# (insert_upgrade_notice() writes the readme's own).
 notice_text() { # $1 = file
 	LC_ALL=C awk '
+		NR == 1 { sub(/^\357\273\277/, "") }
 		{ sub(/\r$/, "") }
 		/[^ \t]/ { for (; blank > 0; blank--) print ""; print; any = 1; next }
 		any { blank++ }' "$1"
@@ -811,6 +828,13 @@ notice_text() { # $1 = file
 # WordPress.org parser: the rest of the notice would be lost, or worse.
 notice_has_heading() { # $1 = text
 	LC_ALL=C awk "$README_AWK"'heading(trim($0)) { f = 1; exit } END { exit !f }' <<<"$1"
+}
+
+# Whether the text has a line break that the parser sees (PCRE \R) and the line
+# tools here do not: a lone CR, VT, FF, NEL, U+2028, U+2029. A heading could
+# hide behind one.
+notice_has_odd_break() { # $1 = text
+	LC_ALL=C awk '/[\013\014\r]|\302\205|\342\200[\250\251]/ { f = 1; exit } END { exit !f }' <<<"$1"
 }
 
 # Puts the notice above the first heading of the Upgrade Notice section, or at
@@ -852,17 +876,18 @@ trailing_version() { # $1 = value
 # wrapped value that breaks inside it). Any other failure stops the bump here:
 # the caller reads the result in a condition, where set -e does not.
 rewrite_pot_version() { # $1 = .pot, $2 = line number, $3 = old, $4 = new
-	local tmp rc=0
+	local tmp rc=0 last
 	tmp="$(mktemp)"
-	LC_ALL=C awk -v n="$2" -v old="$3" -v new="$4" '
+	last="$(tail -c 1 "$1" | wc -l | tr -d ' ')" # 0: the last line has no newline, and gets none
+	LC_ALL=C awk -v n="$2" -v old="$3" -v new="$4" -v last="$last" '
 		NR == n {
 			match($0, /[ \t]*(\\n)?"[ \t\r]*$/)
 			at = RSTART - length(old)
 			if (RSTART == 0 || at < 1 || substr($0, at, length(old)) != old) { bad = 3; exit }
 			$0 = substr($0, 1, at - 1) new substr($0, RSTART)
 		}
-		{ print }
-		END { exit bad }' "$1" > "$tmp" || rc=$?
+		{ printf "%s%s", (NR > 1 ? "\n" : ""), $0 }
+		END { if (bad) exit bad; if (last) print "" }' "$1" > "$tmp" || rc=$?
 	if [ $rc = 0 ]; then cat "$tmp" > "$1" || rc=$?; fi
 	rm -f "$tmp"
 	case $rc in 0) ;; 3) return 1 ;; *) die "bump: cannot write $1 (the lines named above are written)" ;; esac
@@ -885,7 +910,7 @@ bump_pots() { # $1 = list of .pot files, $2 = old, $3 = new
 		fi
 		echo "$pot:$line: $old -> $3 (Project-Id-Version)"
 		if [ "$old" != "$2" ]; then
-			echo "NOTE $pot: Project-Id-Version was '$project', not at $2 — the POT itself may be out of date too; only this line was changed"
+			echo "NOTE $pot: Project-Id-Version was '$project', not at $2 — is this the POT of this plugin, and up to date? Only this line was changed"
 		fi
 	done <<<"$1"
 }
@@ -916,7 +941,7 @@ bump_package_json() { # $1 = old, $2 = new
 
 cmd_bump() {
 	local new="" date="" entries="" allow_dirty=0 version lines kind file line text style
-	local notice_file="" notice="" pots
+	local notice_file="" notice="" pots pot
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--date) date="$2"; shift 2 ;;
@@ -938,6 +963,7 @@ cmd_bump() {
 		if notice_has_heading "$notice"; then
 			die "bump: a line of $notice_file begins with '=' or '#', which readme.txt reads as a heading (give the text only; bump writes '= $new =')"
 		fi
+		if notice_has_odd_break "$notice"; then die "bump: $notice_file has a line break other than LF and CRLF"; fi
 	fi
 	if [ $allow_dirty = 0 ] && [ -n "$(git status --porcelain)" ]; then
 		die "bump: the working tree has changes (commit or stash them, or --allow-dirty)"
@@ -958,14 +984,24 @@ cmd_bump() {
 	grep -q '^== Changelog ==' "$README" || die "bump: $README has no '== Changelog ==' section"
 	[ -z "$(changelog_heading "$new")" ] || die "bump: $README already has a changelog heading for $new"
 	if [ -n "$notice" ]; then
-		if ! has_upgrade_notice; then
-			echo "NOTE $README has no '== Upgrade Notice ==' section; the notice is not written"
-			notice=""
-		elif LC_ALL=C grep -qxF -- "$new" <<<"$(upgrade_notice_headings)"; then
+		if LC_ALL=C grep -qxF -- "$new" <<<"$(upgrade_notice_headings)"; then
 			die "bump: $README already has an Upgrade Notice for $new"
 		fi
+		case "$(upgrade_notice_state)" in
+			ok) ;;
+			bold)
+				echo "NOTE the Upgrade Notice of $README has bold lines as headings, which a '= $new =' would turn into text; the notice is not written"
+				notice="" ;;
+			*)
+				echo "NOTE $README has no '== Upgrade Notice ==' section; the notice is not written"
+				notice="" ;;
+		esac
 	fi
 	pots="$(tracked_pots)" || die "bump: cannot list the .pot files"
+	while IFS= read -r pot; do
+		[ -n "$pot" ] && [ -f "$pot" ] && [ ! -L "$pot" ] || continue
+		[ -r "$pot" ] && [ -w "$pot" ] || die "bump: cannot read and write $pot"
+	done <<<"$pots"
 
 	# Take the list before rewriting anything: git grep must not see a file
 	# that has already been bumped. package.json is handled by npm below, so

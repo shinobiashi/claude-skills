@@ -1490,7 +1490,7 @@ pot_is() {
 lacks() { ! LC_ALL=C grep -qxF -- "$1" <<<"$OUT"; } # $1 = a whole line
 pot_quiet() { ! has '^NOTE'; }
 wrote() { printf '%s:%s: %s -> 1.1.0 (Project-Id-Version)' "$HP" "$1" "$2"; } # $1 = line, $2 = old
-was() { printf "NOTE %s: Project-Id-Version was '%s', not at 1.0.0 — the POT itself may be out of date too; only this line was changed" "$HP" "$1"; }
+was() { printf "NOTE %s: Project-Id-Version was '%s', not at 1.0.0 — is this the POT of this plugin, and up to date? Only this line was changed" "$HP" "$1"; }
 left() { printf "NOTE %s: Project-Id-Version '%s' does not end in a version that can be replaced; left alone" "$HP" "$1"; }
 
 pot_scene '"Project-Id-Version: Hdr 1.0.0\\n"\n' '"Project-Id-Version: Hdr 1.1.0\\n"\n'
@@ -1525,16 +1525,50 @@ expect "pot header: a version that is broken over two lines is left alone" pot_i
 pot_scene '"Project-Id-Version: Hdr 1.0.0 \\n" \n' '"Project-Id-Version: Hdr 1.1.0 \\n" \n'
 expect "pot header: blanks after the version stay" pot_is "$(wrote 4 1.0.0)"
 
-# a .pot that cannot be written is not reported as written (root can write it)
+# the last line of the file has no newline, and gets none
 hdr_repo
-hdr_pot '"Project-Id-Version: Hdr 1.0.0\\n"\n' > "$HP"; cp "$HP" "$W/want/pot"; commit "feat: POT"
+printf 'msgid ""\nmsgstr ""\n"X: y\\n"\n"Project-Id-Version: Hdr 1.0.0\\n"' > "$HP"; commit "feat: POT"
+printf 'msgid ""\nmsgstr ""\n"X: y\\n"\n"Project-Id-Version: Hdr 1.1.0\\n"' > "$W/want/pot"
+run bump 1.1.0
+expect "pot header: a file that ends without a newline still does" pot_is "$(wrote 4 1.0.0)"
+
+# a .pot that cannot be read or written: nothing is half bumped (root can do both)
+refused() { # $1 = the message; the work tree is as it was
+	[ "$RC" -eq 2 ] && LC_ALL=C grep -qxF -- "release-bump: bump: $1" <<<"$OUT" && [ -z "$(git status --porcelain)" ]
+}
+hdr_repo
+hdr_pot '"Project-Id-Version: Hdr 1.0.0\\n"\n' > "$HP"; cp "$HP" "$W/want/pot"
+printf '{\n  "name": "hdr",\n  "version": "1.0.0"\n}\n' > package.json; commit "feat: POT"
 chmod a-w "$HP"
-if [ -w "$HP" ]; then echo "  skip - pot header: a read-only .pot (this user can write it)"; else
+if [ -w "$HP" ]; then echo "  skip - pot header: a .pot without permissions (this user can write it)"; else
 	run bump 1.1.0
+	expect "pot header: a .pot that cannot be written: refused before anything is written" refused "cannot read and write $HP"
+	chmod u+w,a-r "$HP"
+	run bump 1.1.0 --allow-dirty   # git cannot tell that the file is unchanged
+	chmod u+r "$HP"
+	expect "pot header: a .pot that cannot be read: refused before anything is written" refused "cannot read and write $HP"
+	chmod a-r "$HP"
+	run detect
+	chmod u+r "$HP"
+	unread_shown() { [ "$RC" -eq 0 ] && has "^POT${TAB}$HP${TAB}-${TAB}\(cannot be read\)\$"; }
+	expect "pot header: detect goes on past a .pot that cannot be read" unread_shown
+	# it stops being writable on the way: here the fake npm, which runs before, sees to that
+	mv "$W/bin/npm" "$W/npm.kept"
+	printf '#!/bin/sh\nchmod a-w "%s"\n' "$HP" > "$W/bin/npm"; chmod +x "$W/bin/npm"
+	run bump 1.1.0
+	mv -f "$W/npm.kept" "$W/bin/npm"
 	not_written() { [ "$RC" -eq 2 ] && cmp -s "$HP" "$W/want/pot" && has "^release-bump: bump: cannot write $HP " && lacks "$(wrote 4 1.0.0)" && ! has '^DONE'; }
-	expect "pot header: a .pot that cannot be written stops the bump" not_written
+	expect "pot header: a write that fails is not reported as written" not_written
 fi
-chmod u+w "$HP"
+chmod u+rw "$HP"
+
+# a .pot that is gone from the work tree, and a name that git would quote
+hdr_repo
+hdr_pot '"Project-Id-Version: Hdr 1.0.0\\n"\n' > "$HP"; cp "$HP" languages/gone.pot; cp "$HP" 'languages/a "b".pot'; commit "feat: POT"
+rm languages/gone.pot
+run bump 1.1.0 --allow-dirty
+gone_skipped() { [ "$RC" -eq 0 ] && has '^DONE' && ! has 'gone' && [ ! -e languages/gone.pot ] && LC_ALL=C grep -qF 'Hdr 1.1.0' 'languages/a "b".pot' && LC_ALL=C grep -qF 'Hdr 1.1.0' "$HP"; }
+expect "pot header: a deleted .pot is skipped, one with a quote in its name is not" gone_skipped
 
 # a byte order mark and CRLF
 bom_pot() { printf '\357\273\277msgid ""\r\nmsgstr ""\r\n"Project-Id-Version: Hdr %s\\n"\r\n\r\nmsgid "a"\r\nmsgstr ""\r\n' "$1"; }
@@ -1574,6 +1608,11 @@ ln -s "$W/want/outside.pot" "$HP"; commit "feat: link"
 run bump 1.1.0
 link_kept() { [ "$RC" -eq 0 ] && [ -L "$HP" ] && cmp -s "$W/want/outside.pot" "$W/want/outside.old" && LC_ALL=C grep -qxF "NOTE $HP is a symbolic link; its Project-Id-Version is left alone" <<<"$OUT"; }
 expect "pot header: a symbolic link is not written through" link_kept
+
+chmod a-w "$W/want/outside.pot"
+git checkout -q -- . && run bump 1.1.0
+chmod u+w "$W/want/outside.pot"
+expect "pot header: a link whose target cannot be written does not stop the bump" link_kept
 
 # a plugin directory: its own .pot only
 git init -q "$W/hdrmono" && cd "$W/hdrmono" || exit 1
@@ -1642,10 +1681,22 @@ notice_bump '\n== FAQ ==\n\nUpgrade Notice\n' '\n== FAQ ==\n\nUpgrade Notice\n'
 expect "notice bump: a readme without the section is left alone with a NOTE" readme_is "NOTE readme.txt has no '== Upgrade Notice ==' section; the notice is not written"
 expect "notice bump: and says nothing of a notice that was added" lacks_line "$ADDED"
 
+notice_bump '\n== Upgrade Notice ==\n\n= 11.1.0 =\nOld.\n' "\n== Upgrade Notice ==\n\n= 1.1.0 =\nNew.\n\n= 11.1.0 =\nOld.\n"
+expect "notice bump: 11.1.0 is not the notice of 1.1.0" readme_is "$ADDED"
+# lines that are bold as a whole are the headings of a section without others
+BOLD="NOTE the Upgrade Notice of readme.txt has bold lines as headings, which a '= 1.1.0 =' would turn into text; the notice is not written"
+notice_bump '\n== Upgrade Notice ==\n\n **1.0.0** \nOld.\n\n== More ==\n\n= x =\n' '\n== Upgrade Notice ==\n\n **1.0.0** \nOld.\n\n== More ==\n\n= x =\n'
+expect "notice bump: bold headings are left alone with a NOTE" readme_is "$BOLD"
+expect "notice bump: and says nothing of a notice that was added to them" lacks_line "$ADDED"
+notice_bump '\n== Upgrade Notice ==\n\n= 1.0.0 =\n**Old.**\n' '\n== Upgrade Notice ==\n\n= 1.1.0 =\nNew.\n\n= 1.0.0 =\n**Old.**\n'
+expect "notice bump: a bold line next to a '=' heading is text" readme_is "$ADDED"
+notice_bump '\n== FAQ ==\n\n**Q**\nA\n\n== Upgrade Notice ==\n\n**Note** that.\n\nA **word**\n' '\n== FAQ ==\n\n**Q**\nA\n\n== Upgrade Notice ==\n\n**Note** that.\n\nA **word**\n\n= 1.1.0 =\nNew.\n'
+expect "notice bump: a line that is bold in part, or in another section, is no heading" readme_is "$ADDED"
+printf '\357\273\277New.\n' > "$W/hdr-notice.txt"
+notice_bump '\n== Upgrade Notice ==\n\n= 1.0.0 =\nOld.\n' '\n== Upgrade Notice ==\n\n= 1.1.0 =\nNew.\n\n= 1.0.0 =\nOld.\n'
+expect "notice bump: a byte order mark of the text is dropped" readme_is "$ADDED"
+
 # refused before anything is written
-refused() { # $1 = the message; the work tree is as it was
-	[ "$RC" -eq 2 ] && LC_ALL=C grep -qxF -- "release-bump: bump: $1" <<<"$OUT" && [ -z "$(git status --porcelain)" ]
-}
 refuse_scene() { # $1 = the text of the notice (printf format), $2 = what follows the changelog
 	# shellcheck disable=SC2059
 	printf "$1" > "$W/hdr-notice.txt"
@@ -1664,6 +1715,10 @@ refuse_scene 'New.\n = 1.1.0 =\n' "$OLD_NOTICE"
 expect "notice bump: refused when a line would be a heading (=)" refused "$READ_AS"
 refuse_scene '#12 is fixed.\n' "$OLD_NOTICE"
 expect "notice bump: refused when a line would be a heading (#)" refused "$READ_AS"
+for odd in '\r' '\013' '\014' '\302\205' '\342\200\250' '\342\200\251'; do
+	refuse_scene "New.$odd= 9.9.9 =\nLost.\n" "$OLD_NOTICE"
+	expect "notice bump: refused when a heading hides behind a line break the parser sees ($odd)" refused "$W/hdr-notice.txt has a line break other than LF and CRLF"
+done
 run bump 1.1.0 --upgrade-notice "$W/no-such-file"
 expect "notice bump: refused when the file is missing" refused "upgrade notice file not found: $W/no-such-file"
 run bump 1.1.0 --upgrade-notice ''

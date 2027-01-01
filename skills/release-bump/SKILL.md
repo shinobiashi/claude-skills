@@ -112,19 +112,22 @@ R=<Base directory for this skill>/scripts/release-bump.sh
   （`check` も、この変更を作り直しと数えない）。対象は `check` が見る `.pot` と同じ（git が追跡するもの。プラグインのディレクトリの直下の
   `vendor/`・`node_modules/`・`dist/` と、下にある別のプラグインの分は除く）で、`detect` の `POT` 行に今の値が出る。CARRIER ではない
   （古い版数のままの `.pot` もあるため）。次のときは NOTE を出すので、**報告に写す**:
-  - 末尾の版数が今の版でなかった（`Project-Id-Version was '…', not at a.b.c`）: 書き換えたうえで、元の値を出す。POT の中身も古いことがあるので、
-    作り直しが要るかをユーザーに確認する（ヘッダーからはもう分からない）
+  - 末尾の版数が今の版でなかった（`Project-Id-Version was '…', not at a.b.c`）: 書き換えたうえで、元の値を出す。元の値の名前が
+    プラグインのものでなければ（同梱したライブラリやテスト用の POT）、その行を元に戻す。プラグインの POT なら、中身も古いことがあるので、
+    作り直しが要るかもしれないことを報告に書く（ヘッダーからはもう分からない）
   - 値が版数で終わらない、行が無い、版数が 2 行に分かれている、`.pot` がシンボリックリンク: 何も書かない（推測で足さない）
 - `bump --upgrade-notice <file>` は、`== Upgrade Notice ==` の最初の見出しの上に `= x.y.z =` と `<file>` の文を足す。付けなければ
-  Upgrade Notice には触れない。セクションの無い readme では、足さずに NOTE を出す。新しい版の見出しが既にある、`<file>` が空、`=` か `#` で始まる行がある
-  （パーサーが見出しと読む）ときは、何も書き換えずに止まる
+  Upgrade Notice には触れない。セクションの無い readme と、太字の行（`**x.y.z**`）だけを見出しにした Upgrade Notice では、足さずに NOTE を出す
+  （パーサーは `=` の見出しが 1 つでもあると太字を見出しと読まないので、足すと前の版の文が消える）。新しい版の見出しが既にある、`<file>` が空、
+  `=` か `#` で始まる行がある（パーサーが見出しと読む）、LF・CRLF でない改行があるときは、何も書き換えずに止まる
+- `.pot` が読めない・書けないときも、`bump` は何も書き換えずに止まる
 - `tag` は「版数に `v` が付いていない」「作業ツリーがクリーン」「default ブランチ上で HEAD = 本流の先端」「プラグインヘッダー・
   `Stable tag` が <ver>」「changelog 見出しがある」「タグ（`<接頭辞><ver>`）が未存在」をすべて検査し、
   **本流リモート以外への push を拒む**（フォークには SVN の secrets が無く、失敗 run が残るだけ）
 - `check` は readme.txt の各セクションの語数を、WordPress.org の readme パーサー（`plugin-directory/readme/class-parser.php`）と同じ数え方で数える。
   上限は changelog と FAQ が 5,000 語、それ以外のセクションが 2,500 語（Upgrade Notice は無制限。知らない見出しのセクションは Description に足される）。
   上限の 90%（changelog なら 4,500 語）を超えると WARN を出す。WARN なので `check` の exit は変わらない
-- bash 3.2 / BSD awk で動く（Ubuntu の bash 5・mawk でも確認）。`bash scripts/test-release-bump.sh` でシナリオテスト（326 件）
+- bash 3.2 / BSD awk で動く（Ubuntu の bash 5・mawk でも確認）。`bash scripts/test-release-bump.sh` でシナリオテスト（344 件）
 
 ## モード
 
@@ -155,7 +158,7 @@ default ブランチ上で bump PR がマージ済みなら `tag`、それ以外
    `bump <x.y.z> --date <date> --entries <file>`（Upgrade Notice を書くなら `--upgrade-notice <file>` も）→ `git diff` を見て、
    **版数の行、changelog、`.pot` の `Project-Id-Version` の 1 行、渡した Upgrade Notice のほかが変わっていない**
    ことを確認（`@since` が変わっていたら即座に直してスクリプトのバグとして報告）。`.po` の `Project-Id-Version` など、スクリプトが
-   書かないものをリポジトリの規約が求めるなら、ここで手で足す。`bump` が `.pot` について NOTE を出したら、7 の報告に入れる
+   書かないものをリポジトリの規約が求めるなら、ここで手で足す。`bump` が NOTE を出したら、上の「スクリプト」の説明のとおりに扱い、7 の報告に入れる
 6. **commit / push / PR**: `git add` は変わったファイルを明示（`-A` は使わない）。
    `chore: bump version to <x.y.z> and add changelog`。本流へ push し、
    `gh pr create --repo <owner/repo> --base <default> --head <release-branch>`（フォーク運用で本流へ push しているので
@@ -212,9 +215,7 @@ npm workspaces のように、プラグインの版数がリポジトリ直下�
 
 `git merge <remote>/<default>` を release ブランチの worktree で行い、push する。**rebase はしない**（push 済み
 ブランチの履歴を書き換え、force push が要る）。コンフリクトは readme.txt の `Stable tag` と changelog 見出し、
-`CLAUDE.md` の版数行に出やすい。release 側（新しい版数）を採って解消し、解消した内容を報告する。main で POT が作り直されていると、
-`.pot` のヘッダーの `Project-Id-Version` もぶつかりうる。ぶつかったのがその行だけなら同じく release 側の行を採り（ファイルごと release 側にしない。
-main で作り直した中身が消える）、ほかの行もぶつかったら止まって相談する。それ以外のファイルで
+`CLAUDE.md` の版数行に出やすい。release 側（新しい版数）を採って解消し、解消した内容を報告する。それ以外のファイルで
 コンフリクトしたら止まって相談する。merge 後に `check` を再実行する。
 
 ### `tag <x.y.z>` — タグを打つ（bump PR のマージ後）
