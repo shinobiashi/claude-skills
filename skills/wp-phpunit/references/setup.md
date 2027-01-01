@@ -14,6 +14,7 @@ my-plugin/
 │   └── install-wp-tests.sh      # WP test suite installer script
 ├── tests/
 │   ├── bootstrap.php            # PHPUnit bootstrap (shared entry point)
+│   ├── helpers/                 # Your own fixtures (WooCommerce extensions: see wc-testing.md)
 │   ├── unit/                    # Fast tests — no WordPress loaded
 │   │   ├── ExampleTest.php
 │   │   └── ...
@@ -132,7 +133,7 @@ require $wp_tests_dir . '/includes/bootstrap.php';
 /**
  * PHPUnit bootstrap for a WooCommerce extension.
  *
- * Requires WooCommerce to be installed alongside WordPress or loaded via Composer.
+ * Looks for WooCommerce next to this plugin (wp-content/plugins/woocommerce). If it is somewhere else, set WC_DIR.
  *
  * Usage:
  *   WP_TESTS_DIR=/tmp/wordpress-tests-lib \
@@ -145,7 +146,7 @@ require_once dirname( __DIR__ ) . '/vendor/autoload.php';
 
 // 2. Resolve paths.
 $wp_tests_dir = getenv( 'WP_TESTS_DIR' ) ?: rtrim( sys_get_temp_dir(), '/\\' ) . '/wordpress-tests-lib';
-$wc_dir       = getenv( 'WC_DIR' ) ?: dirname( __DIR__ ) . '/vendor/woocommerce/woocommerce';
+$wc_dir       = getenv( 'WC_DIR' ) ?: dirname( __DIR__, 2 ) . '/woocommerce';
 
 if ( ! file_exists( $wp_tests_dir . '/includes/functions.php' ) ) {
     echo "ERROR: WordPress test library not found at: {$wp_tests_dir}\n";
@@ -154,6 +155,7 @@ if ( ! file_exists( $wp_tests_dir . '/includes/functions.php' ) ) {
 
 if ( ! file_exists( $wc_dir . '/woocommerce.php' ) ) {
     echo "ERROR: WooCommerce not found at: {$wc_dir}\n";
+    echo "  Set WC_DIR to the directory that contains woocommerce.php.\n";
     exit( 1 );
 }
 
@@ -171,17 +173,12 @@ tests_add_filter( 'muplugins_loaded', static function () use ( $wc_dir ) {
 
 // 5. Boot WordPress test environment.
 require $wp_tests_dir . '/includes/bootstrap.php';
-
-// 6. Load WooCommerce test helpers (WC_Helper_Product, WC_Helper_Order, etc.).
-$wc_tests_framework = $wc_dir . '/tests/legacy/bootstrap.php';
-if ( file_exists( $wc_tests_framework ) ) {
-    echo "Loading WooCommerce test framework...\n";
-    require_once $wc_tests_framework;
-}
 ```
 
-> If using the `woocommerce/woocommerce` Composer package, the helpers are at
-> `vendor/woocommerce/woocommerce/tests/legacy/`.
+Without a WooCommerce next to the plugin (in CI without wp-env, for example), unpack the ZIP from WordPress.org
+(`https://downloads.wordpress.org/plugin/woocommerce.zip`, or `woocommerce.11.4.2.zip` for one version) and point `WC_DIR`
+at it. Don't use the Composer package `woocommerce/woocommerce`: its last version is 5.9.1. The ZIP has no
+`WC_Unit_Test_Case`; write the tests on `WP_UnitTestCase` (`wc-testing.md`).
 
 ---
 
@@ -257,9 +254,8 @@ so its `localhost` default does not work there).
    ```bash
    npx wp-env run tests-cli --env-cwd='wp-content/plugins/my-plugin' vendor/bin/phpunit
    ```
-   For a WooCommerce extension whose WooCommerce comes from `.wp-env.json`, put
-   `env WC_DIR=/var/www/html/wp-content/plugins/woocommerce` before `vendor/bin/phpunit`: the bootstrap above looks in
-   `vendor/` otherwise.
+   A WooCommerce extension needs nothing more when its WooCommerce comes from `.wp-env.json`: that puts it next to the
+   plugin, where the bootstrap above looks.
 4. Check once that the site survives: run this before and after step 3. A run that wipes the site leaves `Test Blog`,
    the test library's title. (If it prints `Test Blog` before step 3 too, an earlier run wiped the site: restore it first.)
    ```bash
@@ -280,7 +276,7 @@ the tests site; `cli`: the development site):
 | `permalink_structure` | not set |
 | Posts, comments, terms, users, options, site title | gone; they can't be restored, only created again |
 | Tables of plugins (WooCommerce's HPOS orders, for example) | kept, with their old rows |
-| HPOS | off. WooCommerce, once active again, turns it on at the next wp-admin page load (`admin_init`), but not if an active WooCommerce extension does not declare HPOS compatibility or the site already has orders |
+| HPOS | off. WooCommerce, once active again, turns it on at the next wp-admin page load (`admin_init`), and the old HPOS orders are listed again. It stays off if an order was created after the wipe and before that page load, or if an active WooCommerce extension does not declare HPOS compatibility |
 
 CI does not show it when the E2E job starts from a fresh environment. It shows up locally, when E2E runs after PHPUnit.
 
@@ -298,7 +294,9 @@ library, with the path of a config file of your own that sets another `$table_pr
   run logs `Table 'wptests_…' doesn't exist` errors before it does.)
 - Files are still shared: `wp-content/uploads` is the site's.
 - With `WP_MEMORY_LIMIT` in `.wp-env.json`, the test library prints `Constant WP_MEMORY_LIMIT already defined`. The tests
-  still run.
+  still run, but with that value as their memory limit: the library could not set its own `-1` (no limit). If a test stops
+  with `Allowed memory size of … bytes exhausted`, set a larger value and run `npx wp-env start` again. Tests that load
+  WooCommerce are not limited (11.4.2): its installation creates a placeholder image, and WordPress lifts the limit for that.
 
 A site that is already wiped stays wiped after you add the prefix. Restore it once with the script in the
 `wp-e2e-playwright` skill (`references/setup.md`, "Restoring the tests site before E2E"). It restores the tests site;
@@ -312,7 +310,6 @@ for a development site that was wiped from `cli`, run it with `cli` as its argum
 |---|---|---|
 | `WP_TESTS_DIR` | `/tmp/wordpress-tests-lib` | Path to WP test library (functions.php, bootstrap.php) |
 | `WP_CORE_DIR` | `/tmp/wordpress` | Path to WordPress core installation |
-| `WC_DIR` | `vendor/woocommerce/woocommerce` | Path to WooCommerce plugin |
-| `WC_UNIT_TESTS_DIR` | `$WC_DIR/tests/legacy` | Path to WC test helpers |
+| `WC_DIR` | `woocommerce` next to the plugin | Path to WooCommerce plugin |
 | `WP_PHP_BINARY` | `php` | PHP binary to use when running tests |
 | `WORDPRESS_TABLE_PREFIX` | `wp_` | wp-env only: table prefix for the tests. The default is the site's own prefix; set `wptests_` |
