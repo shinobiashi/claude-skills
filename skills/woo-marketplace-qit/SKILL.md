@@ -387,7 +387,7 @@ test.describe( 'Checkout Integration', () => {
 | woocommerce/woocommerce-sniffs | 2.0.0 | wpcs `^3.4.1` が必要 |
 | phpstan/phpstan | 2.2.13 | |
 | php-stubs/woocommerce-stubs | 11.1.0 | WooCommerce 11.1 対応 |
-| PHPUnit | `^9.6` | WP/WC テストスイート（wp-phpunit / `WC_Unit_Test_Case`）の要件 |
+| PHPUnit | `^9.6` | WP/WC テストスイート（wp-phpunit / `WP_UnitTestCase`）の要件 |
 
 ### PHPCS（PHP CodeSniffer）
 

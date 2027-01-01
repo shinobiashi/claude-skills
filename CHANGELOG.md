@@ -611,6 +611,13 @@
   既存のスクリプトと手順（`gate-threads.sh`、`request-gate-review.sh`、手書きの `git push`）はそのまま使える（追加のみ）
 
 ### Fixed
+- `wp-phpunit`・`wp-e2e-playwright`・`woo-marketplace-qit`: WooCommerce のテストの例を、案内している入手先で動くものに書き換え、HPOS・メモリの上限・`tests-cli` の説明の誤りと漏れを直した（issue #127・#129・#130）。
+  `references/wc-testing.md`: 例は `WC_Unit_Test_Case` と `WC_Helper_*` を使っていたが、どちらも WooCommerce 本体のテスト用で、WordPress.org の ZIP には無く、Composer の `woocommerce/woocommerce` は 5.9.1 で止まっているので、写すとクラスが見つからずに止まった。`WP_UnitTestCase` と WooCommerce の CRUD のクラスだけを使う例にし、商品・注文・顧客を作る小さなヘルパーの例を足した。Subscriptions の例も、ZIP に無い `WCS_Helper_Subscription` をやめて `wcs_create_subscription()` にした。注文のメタを `get_post_meta()` で読む例と、「商品は自動でロールバックされない」という誤りも直し、テストは HPOS が無効で流れることと、有効にして流す方法を足した。
+  `references/setup.md`: WooCommerce 用のブートストラップは、`WC_DIR` が無ければプラグインの隣の `woocommerce` を読む（以前は `vendor/woocommerce/woocommerce`）。wp-env では `WC_DIR` の指定が要らなくなった。`tests/legacy/bootstrap.php` があれば読む処理は外した。
+  HPOS: 「注文が既にあるときは無効のまま」（2 つのスキルの `setup.md` と、下の issue #109 のエントリー）は広すぎた。無効のままになるのは、サイトが初期化された後、管理画面を開く前に注文を作ったときだけ。前からの HPOS の注文だけなら、HPOS は有効に戻り、その注文も一覧に戻る。
+  `WP_MEMORY_LIMIT`: `.wp-env.json` にあると、テストのメモリの上限が、無制限からその値になることを足した。WooCommerce 11.4.2 を読むテストには効かない（導入のときに画像を作る処理が、上限を外す）。
+  `"testsEnvironment": false` の構成では `tests-cli` が無く、`cli` で流すことを足した。`wp-e2e-playwright` のディレクトリ構成の図に `bin/wp-env-prepare-e2e.sh` を足した。
+  できないこと: 例を流して確かめたのは wp-env 12.4.1・WooCommerce 11.4.2・Subscriptions 9.5.1 の組み合わせだけ。`wc-action-scheduler` の例が使う `WC_Helper_Queue` も同じ理由で ZIP に無いが、直していない。WooCommerce が有効な環境の `.wp-env.json` に後から `WP_MEMORY_LIMIT` を足すと、`wp-env start` がそれを書き込む前に 128M で止まることがあるが、その説明は足していない。
 - `review-loop`: `mutate-check.sh`・`mutate-batch.py`・`mutate-commit-check.sh` の、レビューで残っていた 10 件を直した（issue #76・#98）。
   誤った判定: macOS の UTF-8 のロケールで、一致する箇所より前に UTF-8 でないバイトがある行を見落としていた。変異がコードを壊した実行が BROKEN でなく CAUGHT（exit 0）になり、名指したテストが落ちていても NOT CAUGHT BY THE NAMED TEST になっていた。照合の前に、そのバイトを U+FFFD に置き換える。`mutate-commit-check.sh` の `--expect` も同じで、語句の途中に色のエスケープが挟まっていても当たるようにした。
   `mutate-check.sh`: 判定を出した後にファイル（中身と、`--allow-dirty` でなければ mode・index も）が変わっていたら、RESTORE FAILED の行に加えて exit 2 で終わる（以前は判定の終了コードのまま。`mutate-batch.py` ではその件が ERROR になる）。ファイルを戻す `cp` がシグナルで死んでも、もう一度戻す（以前は変異が残った）。テストが通ったときは、出力を読めなくても NOT CAUGHT を出す。

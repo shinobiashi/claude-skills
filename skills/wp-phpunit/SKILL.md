@@ -1,7 +1,7 @@
 ---
 name: wp-phpunit
 version: "1.0.0"
-description: "Use when setting up, writing, or fixing PHPUnit tests for WordPress plugins: phpunit.xml configuration, bootstrap setup, WP_UnitTestCase patterns, WooCommerce test framework (WC_Unit_Test_Case), factory classes, mock HTTP requests, and test database isolation."
+description: "Use when setting up, writing, or fixing PHPUnit tests for WordPress plugins: phpunit.xml configuration, bootstrap setup, WP_UnitTestCase patterns, tests for WooCommerce extensions (orders, products, payment gateways), factory classes, mock HTTP requests, and test database isolation."
 compatibility: "Targets PHPUnit 9.x (the version the WordPress core test suite requires) for WP/WooCommerce integration tests; WordPress 6.7+, WooCommerce 9.0+ (current stable: WP 7.1, WC 11.1.0; verified 2026-09-09). PHPUnit 10+ only works for pure unit tests that do not load the WP suite. Requires wp-env or a local WordPress install for integration tests."
 ---
 
@@ -19,7 +19,7 @@ Use this skill when working on PHPUnit in a WordPress plugin codebase, for examp
 
 ## Inputs required
 
-- Whether the plugin requires WooCommerce (affects bootstrap file and base test class)
+- Whether the plugin requires WooCommerce (affects the bootstrap file)
 - PHP version and PHPUnit version constraint
 - Test directory structure preference (`tests/` vs `test/` vs `tests/php/`)
 - Whether wp-env is used as the local environment
@@ -60,8 +60,11 @@ composer require --dev phpunit/phpunit:"^9.6" yoast/phpunit-polyfills:"^4.0" yoa
 For **WooCommerce extensions**:
 
 ```bash
-composer require --dev phpunit/phpunit:"^9.6" yoast/phpunit-polyfills:"^4.0" woocommerce/woocommerce:"*"
+composer require --dev phpunit/phpunit:"^9.6" yoast/phpunit-polyfills:"^4.0"
 ```
+
+WooCommerce itself does not come from Composer (the package `woocommerce/woocommerce` stopped at 5.9.1). The bootstrap
+loads the plugin: from `.wp-env.json`, or the ZIP from WordPress.org (`references/setup.md`, "WooCommerce extension").
 
 > Note: The WordPress core test suite still targets **PHPUnit 9.x** (currently 9.6), so integration
 > tests that boot WordPress must run on 9.x — do NOT use PHPUnit 10/11/12/13 for them. Upstream
@@ -102,12 +105,14 @@ them apart:
 </php>
 ```
 
-Then run it from the plugin's directory (WooCommerce extensions also need `WC_DIR`: `references/setup.md`,
-"wp-env integration"):
+Then run it from the plugin's directory:
 
 ```bash
 npx wp-env run tests-cli --env-cwd='wp-content/plugins/my-plugin' vendor/bin/phpunit
 ```
+
+If `.wp-env.json` has `"testsEnvironment": false`, there is no `tests-cli`: write `cli` instead, in the other wp-env commands
+too. That environment has one site only, so without the prefix a run wipes the site you develop on.
 
 See `references/setup.md` ("wp-env integration") for how to check that the site survived, what the two still
 share, and what to do about a site that is already wiped.
@@ -180,7 +185,7 @@ require $wp_tests_dir . '/includes/bootstrap.php';
 
 **For WooCommerce extensions:**
 
-See `references/setup.md` for the WooCommerce bootstrap and `WC_Unit_Test_Case` setup.
+See `references/setup.md` for the WooCommerce bootstrap. The tests extend `WP_UnitTestCase` here too.
 
 ### 5) Write tests
 
@@ -219,6 +224,7 @@ vendor/bin/phpunit
 
 - **"Cannot redeclare wp_..."** — multiple bootstrap loads; ensure `bootstrap.php` is only required once and that the install script is not re-run mid-test.
 - **"Class WC_... not found"** — WooCommerce is not loaded in bootstrap; check load order in `tests/bootstrap.php` and that WooCommerce is activated before the plugin.
+- **"Class "WC_Unit_Test_Case" not found"**, or `WC_Helper_Order` and the like — they are in WooCommerce core's own test suite, not in the plugin ZIP. Use `WP_UnitTestCase` and the CRUD classes (`references/wc-testing.md`).
 - **The wp-env site is blank, or E2E fails, after a PHPUnit run** — PHPUnit reinstalled WordPress over the site. Set `WORDPRESS_TABLE_PREFIX` (step 2, Option C), then restore the site once with the script in the `wp-e2e-playwright` skill, `references/setup.md`, "Restoring the tests site before E2E" (for the development site, pass it `cli`).
 - **Tests affecting each other** — use `setUp()/tearDown()` with `$this->factory` for isolated data; avoid `static` state or global option mutations without cleanup.
 - **Slow integration tests** — separate unit tests (no WP loaded, use Brain\Monkey or plain PHPUnit mocks) and integration tests (full WP + WooCommerce).
@@ -228,5 +234,5 @@ vendor/bin/phpunit
 ## Escalation
 
 - If the test environment requires a specific database or WP install not present in the repo, ask the user for `WP_TESTS_DIR` and database credentials before proceeding.
-- If adding Composer dependencies (e.g., `woocommerce/woocommerce` in `require-dev`) significantly increases install time, confirm with the user first.
+- If adding Composer dependencies significantly increases install time, confirm with the user first.
 - If WooCommerce Subscriptions or other premium plugins are required for tests, ask whether stubs or a local copy are available.

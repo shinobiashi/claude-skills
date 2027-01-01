@@ -9,6 +9,8 @@ my-plugin/
 ├── package.json
 ├── auth/
 │   └── admin.json          # Generated — add to .gitignore
+├── bin/
+│   └── wp-env-prepare-e2e.sh   # Restores the tests site before E2E (see below)
 └── tests/e2e/
     ├── auth.setup.ts       # Login once, save storage state
     ├── specs/
@@ -230,8 +232,9 @@ Run it from npm, so that nobody has to remember it:
 - It does not bring back posts, users, options or the site title. Create what the specs need in the specs, or at the end
   of the script.
 - After a wipe, HPOS is off. WooCommerce turns it on at the next wp-admin page load (the login in `auth.setup.ts`
-  below), but not if an active WooCommerce extension does not declare HPOS compatibility, or if the site already has
-  orders. If the specs must run on HPOS, check that the option `woocommerce_custom_orders_table_enabled` is `yes`.
+  below), but not if an order was created after the wipe and before that page load (by the script above, for example), or
+  if an active WooCommerce extension does not declare HPOS compatibility. If the specs must run on HPOS, check that the
+  option `woocommerce_custom_orders_table_enabled` is `yes`.
   Don't put `wc hpos enable` in the script: it also fails when HPOS is already on, once orders are pending sync.
 
 ---
