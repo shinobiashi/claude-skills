@@ -669,8 +669,9 @@ cmd_detect() {
 	fi
 	classify_lines "$version" "$PLUGIN"
 	while IFS= read -r pot; do
-		[ -n "$pot" ] && [ -f "$pot" ] || continue
-		project="$(pot_project_id "$pot" 2>/dev/null)" || project="-${TAB}(cannot be read)"
+		if [ -z "$pot" ] || { [ ! -f "$pot" ] && [ ! -L "$pot" ]; }; then continue; fi
+		project="-${TAB}(cannot be read)"
+		if [ -f "$pot" ]; then project="$(pot_project_id "$pot" 2>/dev/null)" || project="-${TAB}(cannot be read)"; fi
 		printf 'POT\t%s\t%s\n' "$pot" "${project:--${TAB}(no Project-Id-Version)}"
 	done <<<"$(tracked_pots)"
 }
@@ -896,8 +897,10 @@ rewrite_pot_version() { # $1 = .pot, $2 = line number, $3 = old, $4 = new
 bump_pots() { # $1 = list of .pot files, $2 = old, $3 = new
 	local pot spot line project old
 	while IFS= read -r pot; do
-		[ -n "$pot" ] && [ -f "$pot" ] || continue
+		[ -n "$pot" ] || continue
+		# before -f, which is false for a link that points nowhere or to a directory
 		if [ -L "$pot" ]; then echo "NOTE $pot is a symbolic link; its Project-Id-Version is left alone"; continue; fi
+		[ -f "$pot" ] || continue
 		spot="$(pot_project_id "$pot")"
 		if [ -z "$spot" ]; then echo "NOTE $pot has no Project-Id-Version; none is written"; continue; fi
 		line="${spot%%"$TAB"*}"; project="${spot#*"$TAB"}"

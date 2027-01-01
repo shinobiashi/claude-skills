@@ -1566,6 +1566,9 @@ chmod u+rw "$HP"
 hdr_repo
 hdr_pot '"Project-Id-Version: Hdr 1.0.0\\n"\n' > "$HP"; cp "$HP" languages/gone.pot; cp "$HP" 'languages/a "b".pot'; commit "feat: POT"
 rm languages/gone.pot
+run detect
+gone_unlisted() { [ "$RC" -eq 0 ] && has "^POT${TAB}$HP${TAB}" && ! has 'gone'; }
+expect "pot header: detect skips a deleted .pot" gone_unlisted
 run bump 1.1.0 --allow-dirty
 gone_skipped() { [ "$RC" -eq 0 ] && has '^DONE' && ! has 'gone' && [ ! -e languages/gone.pot ] && LC_ALL=C grep -qF 'Hdr 1.1.0' 'languages/a "b".pot' && LC_ALL=C grep -qF 'Hdr 1.1.0' "$HP"; }
 expect "pot header: a deleted .pot is skipped, one with a quote in its name is not" gone_skipped
@@ -1613,6 +1616,16 @@ chmod a-w "$W/want/outside.pot"
 git checkout -q -- . && run bump 1.1.0
 chmod u+w "$W/want/outside.pot"
 expect "pot header: a link whose target cannot be written does not stop the bump" link_kept
+
+# a link that points nowhere, and one to a directory: shown and noted too
+hdr_repo
+mkdir -p d; : > d/x; ln -s "$W/no-such.pot" "$HP"; ln -s ../d languages/dir.pot; commit "feat: links"
+run detect
+links_shown() { [ "$RC" -eq 0 ] && has "^POT${TAB}$HP${TAB}-${TAB}\(cannot be read\)\$" && has "^POT${TAB}languages/dir\.pot${TAB}-${TAB}\(cannot be read\)\$"; }
+expect "pot header: detect shows a link that leads to no file" links_shown
+run bump 1.1.0
+links_noted() { [ "$RC" -eq 0 ] && has '^DONE' && ! lacks "NOTE $HP is a symbolic link; its Project-Id-Version is left alone" && ! lacks "NOTE languages/dir.pot is a symbolic link; its Project-Id-Version is left alone"; }
+expect "pot header: a link that leads to no file gets the NOTE of a link" links_noted
 
 # a plugin directory: its own .pot only
 git init -q "$W/hdrmono" && cd "$W/hdrmono" || exit 1
