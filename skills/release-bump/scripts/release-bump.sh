@@ -599,7 +599,7 @@ readme_section_words() {
 
 # The .pot files of this plugin that git tracks, one per line (-z: without it
 # git puts a name with a quote, a backslash or a tab in quotes).
-tracked_pots() { git ls-files -z -- "${POT_PATHS[@]}" | tr '\0' '\n'; }
+tracked_pots() { git ls-files -z -- "${POT_PATHS[@]}" | LC_ALL=C tr '\0' '\n'; }
 
 # The Project-Id-Version of a .pot in the working tree, as <line> TAB <value>:
 # the line is the one its text ends on. Prints nothing when it has none. A long

@@ -1695,6 +1695,11 @@ expect "notice bump: a line that is bold in part, or in another section, is no h
 printf '\357\273\277New.\n' > "$W/hdr-notice.txt"
 notice_bump '\n== Upgrade Notice ==\n\n= 1.0.0 =\nOld.\n' '\n== Upgrade Notice ==\n\n= 1.1.0 =\nNew.\n\n= 1.0.0 =\nOld.\n'
 expect "notice bump: a byte order mark of the text is dropped" readme_is "$ADDED"
+# characters whose bytes are close to those of the line breaks below
+NEAR=$'Fix \342\200\223 please update\342\200\246 \342\200\234now\342\200\235 \345\205\250 \360\237\221\205 \303\205.'
+printf '%s\n' "$NEAR" > "$W/hdr-notice.txt"
+notice_bump '\n== Upgrade Notice ==\n\n= 1.0.0 =\nOld.\n' "\n== Upgrade Notice ==\n\n= 1.1.0 =\n$NEAR\n\n= 1.0.0 =\nOld.\n"
+expect "notice bump: dashes, quotes, Japanese and emoji are no line breaks" readme_is "$ADDED"
 
 # refused before anything is written
 refuse_scene() { # $1 = the text of the notice (printf format), $2 = what follows the changelog
@@ -1752,6 +1757,12 @@ hdr_readme 1.0.0 0 "$OLD_NOTICE" > readme.txt; commit "docs: readme"
 printf 'New caf%s.\n= 1.1.0 =\n' "$B" > "$W/hdr-notice.txt"
 run8 bump 1.1.0 --upgrade-notice "$W/hdr-notice.txt"
 expect "bytes: a heading after the byte in the text of the notice is refused" refused "$READ_AS"
+# a file name with the byte, in the index only (APFS has no such names), before the other .pot
+hdr_repo
+hdr_pot '"Project-Id-Version: Hdr 1.0.0\\n"\n' > "$HP"; commit "feat: POT"
+printf '100644 %s 0\tlanguages/a%s.pot\n' "$(git rev-parse "HEAD:$HP")" "$B" | git update-index --index-info
+run8 detect
+expect "bytes: a .pot name with the byte does not hide the ones after it" has "^POT${TAB}$HP${TAB}4${TAB}Hdr 1\.0\.0\$"
 unset FAKE_PRS
 
 echo ""
