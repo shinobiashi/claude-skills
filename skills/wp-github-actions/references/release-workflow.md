@@ -199,6 +199,11 @@ What the action does automatically:
 
 The action **does not** bump the `Stable tag` for you — update `readme.txt` before pushing the git tag.
 
+A pull request's CI does not run this job. After changing it, trial it from the branch before merging, with a version
+that is already published, so that nothing is deployed: see "Trial-run a changed deploy workflow" in the
+`wp-org-release` skill. That needs a `workflow_dispatch` trigger with a version input, passed to the action as
+`VERSION`; the tag-triggered template does not have one.
+
 Required secrets (add in repo Settings → Secrets and variables → Actions):
 
 | Secret name           | Description                             |

@@ -1,7 +1,7 @@
 ---
 name: wp-org-release
-version: "1.2.0"
-description: "Use when publishing or releasing a WordPress plugin to the WordPress.org plugin directory: initial submission, responding to a plugin review and uploading a corrected version (including the undocumented \"Additional Information\" field on the submission form), SVN workflow (trunk/tags/assets), readme.txt management, banner/icon/screenshot assets, Stable tag updates, and running Plugin Check on the distribution ZIP (scripts/plugin-check-zip.sh)."
+version: "1.3.0"
+description: "Use when publishing or releasing a WordPress plugin to the WordPress.org plugin directory: initial submission, responding to a plugin review and uploading a corrected version (including the undocumented \"Additional Information\" field on the submission form), SVN workflow (trunk/tags/assets), readme.txt management, banner/icon/screenshot assets, Stable tag updates, running Plugin Check on the distribution ZIP (scripts/plugin-check-zip.sh), and trial-running a changed GitHub Actions deploy workflow without publishing anything (scripts/deploy-trial.sh)."
 compatibility: "Targets WordPress.org SVN-based plugin repository. Requires SVN client. Tested with WP-CLI 2.x and @wordpress/scripts for ZIP generation."
 ---
 
@@ -17,6 +17,7 @@ Use this skill when:
 - Updating readme.txt content (description, changelog, FAQ)
 - Managing plugin directory assets (banners, icons, screenshots)
 - Troubleshooting SVN commit or tagging issues
+- Changing a GitHub Actions workflow that deploys to WordPress.org (step 8)
 
 ## Inputs required
 
@@ -265,6 +266,93 @@ After SVN commit:
 wp plugin install my-plugin --force
 wp plugin update my-plugin
 ```
+
+### 8) Trial-run a changed deploy workflow
+
+A pull request's CI does not run the workflow that deploys to WordPress.org, so a mistake in it shows up at
+the next release. Run it from the branch before merging, with a version that is already published:
+`10up/action-wordpress-plugin-deploy` (read at 2.3.0) checks out SVN, finds `tags/<version>/`, prints
+`Version <version> of plugin <slug> was already published` and ends before `svn commit`. With a version that
+is **not** in `tags/`, the same run publishes it.
+
+Before the first trial, read the workflow:
+
+- It has a `workflow_dispatch` trigger with an input for the version, and the file is on the default branch too
+  (GitHub dispatches no other)
+- The action is pinned to a full commit SHA whose `deploy.sh` stops for a published version, before anything is
+  committed. 2.3.0 is `54bd289b8525fd23a5c365ec369185f2966529c2`. A tag or a branch (`@stable`) can move between
+  your reading and the run, and `pre` does not look at the action: pin it on the branch before the trial. For
+  another revision, read what it does first. Look for the test of the directory, the message and an `exit`, in
+  this order, and for no `svn commit` above them:
+
+  ```bash
+  gh api 'repos/10up/action-wordpress-plugin-deploy/contents/deploy.sh?ref=<commit SHA>' \
+    -H 'Accept: application/vnd.github.raw' | grep -n -E 'tags/\$VERSION|already published|exit|svn commit'
+  ```
+
+- The input reaches the action as `VERSION` in `env:`, as it is (no `v` in front), and `SLUG` is set there to the
+  slug that `pre` gets. Without `VERSION`, the action takes the name of the ref that was dispatched as the
+  version; without `SLUG`, the name of the repository. What `pre` checked then says nothing about the run
+- Only the action's `deploy.sh` stops early. Every other step really runs: one that creates a GitHub Release,
+  sends a notification or calls `svn` itself is not safe to trial this way
+
+Then, in this order, in the repository of the workflow. Keep the single quotes when you fill in `<…>`, and write
+a `'` inside a value as `'\''`:
+
+1. Take the latest published version, and check it right before the run:
+
+   ```bash
+   bash '<Base directory for this skill>/scripts/deploy-trial.sh' pre '<slug>' '<version>'
+   ```
+
+   Exit 1 means that the version would be published: do not start the run. Exit 2 means that it could not be
+   told: do not start it either. Note the number on the last line, `REV=`
+2. **Ask the user before every run.** It hands the SVN credentials to a workflow that nobody has merged yet.
+   Name the branch, the version and what `pre` printed
+3. Push the branch, start the run, and wait for it (`version` is the name of the workflow's input):
+
+   ```bash
+   gh workflow run '<deploy workflow>.yml' --ref '<branch>' -f 'version=<version>'
+   gh run list --workflow '<deploy workflow>.yml' --event workflow_dispatch --limit 3
+   gh run watch '<run id>'
+   ```
+
+4. Check the run:
+
+   ```bash
+   bash '<Base directory for this skill>/scripts/deploy-trial.sh' check '<run id>' --rev '<REV>' \
+     --slug '<slug>' --version '<version>' --ref '<branch>'
+   ```
+
+`check` prints one line per item, `OK`, `FAIL` or `UNKNOWN` (could not be judged), and ends with `DONE` (exit 0),
+`FAIL` (1) or `UNKNOWN` (2). It looks at the conclusions of the run and of each job that was not skipped,
+the event, the branch's tip, the "already published" line (exactly one), "Committed revision" (none), annotations of the level warning or failure (none) and the last
+changed revision of the plugin's SVN directory (still `REV`), and prints each job's `GITHUB_TOKEN` permissions for
+you to read. Add what the change is about; each option can be given more than once:
+
+| Option | Holds when |
+|---|---|
+| `--secrets-only-in 'SVN Deploy'` | `SVN_USERNAME` and `SVN_PASSWORD` are both in the `env:` of that job, and neither is in that of another |
+| `--forbid 'SVN Deploy=npm ci\|setup-node'` | no line of that job's log matches, the source of its `run:` steps included |
+| `--expect 'Build ZIP=package-manager-cache: false'` | a line of that job's log matches; the source of `run:` steps does not count |
+| `--same 'SHA-256: ([0-9a-f]{64})'` | the group has one value on all lines that match, in two jobs or more |
+
+(In the table, `\|` is a plain `|`.) A job is named as in the run, a matrix job with its values. The names of steps
+are not in the log, only their headings: `##[group]Run <action, or first line of the script>`. A heading counts
+for `--expect` too, so a script of one line, `run: test -f x && echo ready`, always has a line for `ready`: put `^` in
+front of what the command prints. Jobs of the same name are read as one, and a run that deploys two plugins always
+fails, with two `already published` lines. Write the
+project's set of options in its CLAUDE.md: what the log should show is easy to miss when it is only read (a first
+trial of a split workflow had `package-manager-cache: true`, and no list said to look for it).
+
+If the workflow changes after the trial, trial it again: `--ref` fails when the branch has moved on.
+
+What a trial does not show:
+
+- The copy to `trunk/`, the assets and `svn commit`. Look for `Copying files` and `Committed revision` in the log
+  of the next real deploy
+- Credentials passed under names other than `SVN_USERNAME` / `SVN_PASSWORD`, or as an input (`with:`)
+- Earlier attempts of a run that was re-run: `check` reads the last one (and says so)
 
 ---
 
