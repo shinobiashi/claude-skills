@@ -40,7 +40,7 @@ argument-hint: "start <x.y.z> [YYYY-MM-DD] | add [<PR#>...] | check | sync | tag
 グローバル CLAUDE.md の「明示的な指示があるまで commit / push しない」に対し、**このスキルの起動をもって次の操作の
 指示とみなす**（`start-task` と同じ扱い）:
 
-- `start`: リリースブランチの作成、bump コミット、本流への push、bump PR の作成 — ただし **changelog の文は
+- `start`: リリースブランチの作成、bump コミット、本流への push、bump PR の作成 — ただし **changelog と Upgrade Notice の文は
   AskUserQuestion で承認を得てから** commit する
 - `add`: changelog 追記のコミットと release ブランチへの push — 追記する文を AskUserQuestion で承認を得てから
 - `sync`: main を release ブランチへ merge して push — コンフリクトがあれば止まって相談
@@ -52,7 +52,8 @@ argument-hint: "start <x.y.z> [YYYY-MM-DD] | add [<PR#>...] | check | sync | tag
 - PR のマージ（bump PR も人間がマージする）、`main` への直接 push、force push、push 済みブランチの rebase、
   リモートタグの削除（デプロイが失敗した時だけ、理由を示して確認のうえ行う）
 - readme.txt 以外の配布物（`*.pot`、翻訳、ビルド済み JS）の変更。POT 再生成が必要と分かったら、別コミットにするか
-  bump PR に含めるかを確認する
+  bump PR に含めるかを確認する。**例外は 1 つだけ**: `bump` が書き換える、`.pot` のヘッダーの `Project-Id-Version` の末尾の版数
+  （bump コミットに含める。`.pot` のほかの行、`.po`・`.mo` は含まない）
 
 レビュー・説明・報告は日本語、コード・コミットメッセージ・changelog（既存が英語なら）は英語。
 
@@ -62,9 +63,11 @@ argument-hint: "start <x.y.z> [YYYY-MM-DD] | add [<PR#>...] | check | sync | tag
 R=<Base directory for this skill>/scripts/release-bump.sh
 
 "$R" detect [--version <new>]        # 版数の所在。CARRIER=書き換える行 / MENTION=触らない行
+                                     # POT=.pot のヘッダーの今の値（bump が末尾の版数を書き換える）
 "$R" prs [--since <tag>] [--skip 1,2] [--changelog-ref <ref>]
                                      # 前タグ以降に main へマージされた PR。kind(code|docs|ci|outside) と changelog 参照の有無
 "$R" bump <ver> [--date YYYY-MM-DD] [--entries <file>]   # 版数の書き換え + changelog 見出し + エントリ
+                                     # .pot のヘッダーの版数も書く。--upgrade-notice '<file>' を足すと Upgrade Notice も
 "$R" add-entries <file> [--version <ver>]                # 既存の見出しの下に行を追記（重複は飛ばす）
 "$R" check [--since <tag>] [--skip 1,2]                  # マージ前チェック。要対応なら exit 1
 "$R" tag <ver> [--dry-run]                               # <接頭辞><ver> のタグを本流へ push（前提をすべて検査）
@@ -105,13 +108,26 @@ R=<Base directory for this skill>/scripts/release-bump.sh
   `= x.y.z - YYYY-MM-DD =` か、日付無し `= x.y.z =`。日付無しの readme では `--date` を書かず NOTE を出す）
 - `bump` はプラグインヘッダーの `Version:` 行が CARRIER に無ければ何も書かずに止まる（`git grep` は追跡しているファイル
   しか読まないので、まだコミットしていないプラグインでは版数を 1 つも書き換えずに changelog だけ足すことになる）
+- `bump` は `.pot` のヘッダーの `Project-Id-Version` も書き換える。変えるのは**値の末尾の版数だけ**で、POT を作り直したことにはならない
+  （`check` も、この変更を作り直しと数えない）。対象は `check` が見る `.pot` と同じ（git が追跡するもの。プラグインのディレクトリの直下の
+  `vendor/`・`node_modules/`・`dist/` と、下にある別のプラグインの分は除く）で、`detect` の `POT` 行に今の値が出る。CARRIER ではない
+  （古い版数のままの `.pot` もあるため）。次のときは NOTE を出すので、**報告に写す**:
+  - 末尾の版数が今の版でなかった（`Project-Id-Version was '…', not at a.b.c`）: 書き換えたうえで、元の値を出す。元の値の名前が
+    プラグインのものでなければ（同梱したライブラリやテスト用の POT）、その行を元に戻す。プラグインの POT なら、中身も古いことがあるので、
+    作り直しが要るかもしれないことを報告に書く（ヘッダーからはもう分からない）
+  - 値が版数で終わらない、行が無い、版数が 2 行に分かれている、`.pot` がシンボリックリンク: 何も書かない（推測で足さない）
+- `bump --upgrade-notice <file>` は、`== Upgrade Notice ==` の最初の見出しの上に `= x.y.z =` と `<file>` の文を足す。付けなければ
+  Upgrade Notice には触れない。セクションの無い readme と、太字の行（`**x.y.z**`）だけを見出しにした Upgrade Notice では、足さずに NOTE を出す
+  （パーサーは `=` の見出しが 1 つでもあると太字を見出しと読まないので、足すと前の版の文が消える）。新しい版の見出しが既にある、`<file>` が空、
+  `=` か `#` で始まる行がある（パーサーが見出しと読む）、LF・CRLF でない改行があるときは、何も書き換えずに止まる
+- `.pot` が読めない・書けないときも、`bump` は何も書き換えずに止まる
 - `tag` は「版数に `v` が付いていない」「作業ツリーがクリーン」「default ブランチ上で HEAD = 本流の先端」「プラグインヘッダー・
   `Stable tag` が <ver>」「changelog 見出しがある」「タグ（`<接頭辞><ver>`）が未存在」をすべて検査し、
   **本流リモート以外への push を拒む**（フォークには SVN の secrets が無く、失敗 run が残るだけ）
 - `check` は readme.txt の各セクションの語数を、WordPress.org の readme パーサー（`plugin-directory/readme/class-parser.php`）と同じ数え方で数える。
   上限は changelog と FAQ が 5,000 語、それ以外のセクションが 2,500 語（Upgrade Notice は無制限。知らない見出しのセクションは Description に足される）。
   上限の 90%（changelog なら 4,500 語）を超えると WARN を出す。WARN なので `check` の exit は変わらない
-- bash 3.2 / BSD awk で動く（Ubuntu の bash 5・mawk でも確認）。`bash scripts/test-release-bump.sh` でシナリオテスト（278 件）
+- bash 3.2 / BSD awk で動く（Ubuntu の bash 5・mawk でも確認）。`bash scripts/test-release-bump.sh` でシナリオテスト（349 件）
 
 ## モード
 
@@ -134,21 +150,21 @@ default ブランチ上で bump PR がマージ済みなら `tag`、それ以外
    言語・文体・末尾の `(#n)`）で 1 行ずつ書く。利用者から見た変化を書く（内部名・ファイル名ではなく、何がどう
    直ったか）。`Tested up to` / `WC tested up to` のヘッダーが上がるなら `**Changed** - Tested up to ...` を足す
    （ヘッダー自体を上げるかはユーザー判断。上げるならその行も bump コミットに含める）。日付は引数、無ければ今日
-   （公開予定日が決まっていればそれを使う）
-4. **承認（停止）**: 版数・日付・エントリ全文・載せない PR とその理由を提示し、AskUserQuestion で
+   （公開予定日が決まっていればそれを使う）。readme.txt の `== Upgrade Notice ==` に前の版の見出しがあれば、新しい版の文も、既存の文体で
+   1 文書く（更新する理由。wordpress.org の readme の決まりでは 300 文字まで。要らない版と考えるなら、その理由を添える）
+4. **承認（停止）**: 版数・日付・エントリ全文・Upgrade Notice の文（書くとき）・載せない PR とその理由を提示し、AskUserQuestion で
    「この内容で bump PR を作る」「文を直す（指示をもらって 3 へ）」「中断」
-5. **ブランチと書き換え**: `git switch -c release/<x.y.z>` → エントリを scratchpad のファイルに書き →
-   `bump <x.y.z> --date <date> --entries <file>` → `git diff` を見て、**版数の行と changelog 以外が変わっていない**
-   ことを確認（`@since` が変わっていたら即座に直してスクリプトのバグとして報告）。Upgrade Notice・POT の
-   `Project-Id-Version` など、スクリプトが書かないものをリポジトリの規約が求めるなら、ここで手で足す
-   （`check` は、`Project-Id-Version` が古ければ WARN を出す。Upgrade Notice は、前の版にあるときだけ。`Project-Id-Version` だけを直しても、
-   POT を作り直したことにはならない）
+5. **ブランチと書き換え**: `git switch -c release/<x.y.z>` → エントリを scratchpad のファイルに書き（Upgrade Notice の文は別のファイルに）→
+   `bump <x.y.z> --date <date> --entries <file>`（Upgrade Notice を書くなら `--upgrade-notice <file>` も）→ `git diff` を見て、
+   **版数の行、changelog、`.pot` の `Project-Id-Version` の 1 行、渡した Upgrade Notice のほかが変わっていない**
+   ことを確認（`@since` が変わっていたら即座に直してスクリプトのバグとして報告）。`.po` の `Project-Id-Version` など、スクリプトが
+   書かないものをリポジトリの規約が求めるなら、ここで手で足す。`bump` が NOTE を出したら、上の「スクリプト」の説明のとおりに扱い、7 の報告に入れる
 6. **commit / push / PR**: `git add` は変わったファイルを明示（`-A` は使わない）。
    `chore: bump version to <x.y.z> and add changelog`。本流へ push し、
    `gh pr create --repo <owner/repo> --base <default> --head <release-branch>`（フォーク運用で本流へ push しているので
    `owner:` 接頭辞は不要）。本文は「プロジェクト設定の読み取り」の項目。末尾にシステムプロンプト指定の署名
 7. **報告**: PR の URL、載せた PR と載せなかった PR、`check` の結果（`BEHIND 0` のはず）、「マージ後は `/post-merge` →
-   `/release-bump tag <x.y.z>`」。POT 再生成が要りそうなら（`check` の WARN）その旨
+   `/release-bump tag <x.y.z>`」。POT 再生成が要りそうなら（`check` の WARN、`bump` の NOTE）その旨
 
 ### `add [<PR#>...]` — 後から入った PR の changelog 行を足す
 
@@ -182,8 +198,8 @@ release ブランチの worktree（または release ブランチ上）で `chec
 | `MISSING code PRs without a changelog reference` | 載っていない PR | 読んで、本当に無ければ `add`、番号無しで載っていれば `--skip` |
 | `BEHIND n` | main が先に進んでいる | `sync` |
 | `WARN translation calls` | 前タグ以降に翻訳呼び出しが増えたのに、HEAD の `.pot` が変わっていない、または作り直した後に翻訳呼び出しを変えたコミットがある（sha を列挙） | POT 再生成（別コミット）。作り直し済みで全コミットがその前なら `OK` になり、作り直したコミットを挙げる。判定は HEAD（release ブランチ）で行うので、main にまだ無い再生成コミットも数える。`.pot` のヘッダーだけを変えたコミット（bump で `Project-Id-Version` を直したものなど）は作り直しと数えず、それしか無いとき（作り直しを戻して、中身が前タグと同じときも）は `no .pot change outside the header of …` と出す。2 つの作り直しを合わせた merge も作り直しと数えず、両側の作り直しを挙げる（どちらの側でも作り直していない文字列は、merge の後も POT に無い）。作り直してもヘッダーの外が変わらなければ（呼び出しの行は変わったが、文字列も行番号も同じ）、または merge の途中で作り直したときは、この WARN が残りうるので、作り直した結果を見て、足りない文字列が無いことを確かめる。逆に、merge の衝突を解くときに落とした `.pot` の項目は見つけない（`OK` になりうる）。POT の衝突は、片方を選ばずに作り直して解く |
-| `WARN <pot>: Project-Id-Version '…' does not end in x.y.z`（または `has no Project-Id-Version`） | git が追跡する `.pot` のヘッダーの版数が、プラグインの版数と違うか、書かれていない（プラグインのディレクトリの直下の `vendor/`・`node_modules/`・`dist/` と、下にある別のプラグインの分は見ない）。`bump` はここを書かないので、直すまで毎回出る。`.po` は見ない | POT を作り直すか、その 1 行を直す。どちらも配布物の変更なので、リポジトリの規約に無ければ、bump PR に含めるかを確認する。exit は変わらない |
-| `WARN readme.txt Upgrade Notice has '= a.b.c =' (the previous release) and no '= x.y.z ='` | 前の版（`--since`、既定は前タグの時点のプラグインの `Version:`）には Upgrade Notice があるのに、新しい版には無い。見出しは版数だけのもの（`= x.y.z =`）に限る（wordpress.org のパーサーは見出し全体を版数として読む）。前の版にも無ければ、何も出さない | 要る版なら 1 文を起草し、承認を得て足す。要らない版ならそのままでよい。exit は変わらない |
+| `WARN <pot>: Project-Id-Version '…' does not end in x.y.z`（または `has no Project-Id-Version`） | git が追跡する `.pot` のヘッダーの版数が、プラグインの版数と違うか、書かれていない（プラグインのディレクトリの直下の `vendor/`・`node_modules/`・`dist/` と、下にある別のプラグインの分は見ない）。`bump` が書き換えるので、残るのは、`bump` が NOTE を出して書かなかったもの（版数で終わらない値、行の無い `.pot` など。直すまで毎回出る）と、別のライブラリのものなので元に戻した `.pot`（毎回出るが、そのままでよい）と、`bump` の後で変わったもの（手での bump、merge で main 側を採ったとき）。`.po` は見ない | POT を作り直すか、その 1 行を直す。`bump` の外での配布物の変更なので、リポジトリの規約に無ければ、bump PR に含めるかを確認する。exit は変わらない |
+| `WARN readme.txt Upgrade Notice has '= a.b.c =' (the previous release) and no '= x.y.z ='` | 前の版（`--since`、既定は前タグの時点のプラグインの `Version:`）には Upgrade Notice があるのに、新しい版には無い。見出しは版数だけのもの（`= x.y.z =`）に限る（wordpress.org のパーサーは見出し全体を版数として読む）。前の版にも無ければ、何も出さない | 要る版なら 1 文を起草し、承認を得て、見出し `= x.y.z =` と一緒に手で足す（`--upgrade-notice` は `bump` のときだけ）。要らない版ならそのままでよい。exit は変わらない |
 | `WARN heading` | 見出しが `= x.y.z - YYYY-MM-DD =` でも `= x.y.z =` でもない | デプロイ workflow の抽出に合わせて直す |
 | `WARN readme.txt <section>: n words, near / past the WordPress.org limit` | セクションの語数が上限の 90% を超えた（near）、または上限を超えた（past）。上限を超えると wordpress.org がそのセクションを途中で切って表示し、コミッターだけに見える取り込み警告を出す | changelog なら古いバージョンのブロックを readme から外し、移した先（プラグインのサイトの変更履歴ページ、`changelog.txt` など）を `= Earlier versions =` からリンクする。外す前に、移した先にそのブロックがあることを確かめる。readme の変更は配布物の変更なので PR で行う。ほかのセクションは文を短くする |
 
