@@ -30,9 +30,13 @@
 #     The "##[group]Run ..." headings do.
 #   --same ERE: ERE has one group, and its value is the same on every line that matches (printed source
 #     left out), in two jobs or more.
-#   The patterns are matched line by line by bash's [[ =~ ]], without the time stamp and the colours. One
-#   that matches an empty line is refused (--expect would always hold). Jobs are told apart by name.
-#   Of a run that was re-run, only the last attempt is read.
+#   The patterns are matched line by line by bash's [[ =~ ]], without the time stamp and the colours; a
+#   carriage return ends a line too (progress output). One that matches an empty line is refused (--expect
+#   would always hold). The names of steps are not in the log, only their headings. Jobs of the same name
+#   are read as one. Of a run that was re-run, only the last attempt is read.
+#   The log comes from the API, job by job. `gh run view --log` does not do: gh 2.102 prints the escape
+#   sequences that mark the source of a step as other characters, and drops the rest of a job's log after a
+#   line of more than 64 KB, with exit status 0.
 #
 # Each item is OK, FAIL or UNKNOWN (it could not be judged: no log, no such job or branch, GitHub or SVN
 # did not answer), and the last line is DONE, FAIL or UNKNOWN.
@@ -49,7 +53,9 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 2' INT TERM HUP PIPE
-trap 'echo "${SELF_NAME}: unexpected failure (line ${LINENO})" >&2; exit 2' ERR
+# In a $(...) the trap only ends the subshell: the command it is part of decides (bash 3.2 runs the trap
+# there even when that command handles the failure).
+trap '[ "$BASH_SUBSHELL" -ne 0 ] || echo "${SELF_NAME}: unexpected failure (line ${LINENO})" >&2; exit 2' ERR
 
 usage() {
 	cat >&2 <<'USAGE'
@@ -162,16 +168,16 @@ cmd_pre() {
 }
 
 # ---- check ---------------------------------------------------------------------------------------
-# Reads run.json, and the log when there is one. Writes to WORK:
+# Reads run.json, and with "log" each job's raw.<job id>. Writes to WORK:
 #   run        one "name<TAB>value" line per field
-#   jobs       "index<TAB>job id<TAB>conclusion<TAB>name"; jobs of the same name share the first's log
+#   jobs       "index<TAB>job id<TAB>conclusion<TAB>name"; jobs of the same name share the first's index
 #   log.<i>    the job's log without time stamps and colours, "S" (source of a run: step) or "O" first
 #   facts      what the fixed items look for
-# The bytes are made valid UTF-8, so that bash matches the patterns by character. A BOM starts the log of
-# each step, in front of the time stamp.
+# The bytes are made valid UTF-8, so that bash matches the patterns by character. A BOM starts the log, in
+# front of the first time stamp.
 # shellcheck disable=SC2016  # Python, not shell
 READ_RUN='
-import json, re, sys
+import json, os, re, sys
 
 work, with_log = sys.argv[1], sys.argv[2] == "log"
 with open(work + "/run.json", encoding="utf-8") as fh:
@@ -200,48 +206,46 @@ STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?")
 CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 PUBLISHED = re.compile("\u2139\ufe0e Version (.+) of plugin (.+) was already published")
 VALUE = re.compile("\u2139\ufe0e (SLUG|VERSION) is (.+)")
+COMMITTED = re.compile(r"Committed revision \d")
 SECRET = re.compile(r"\s+SVN_(?:USERNAME|PASSWORD):")
 
-with open(work + "/log", "rb") as fh:
-    raw = fh.read().decode("utf-8", "replace")
 logs = {i: [] for i in index.values()}
 facts = []
-stray = 0
 permissions = {}
-for line in raw.split("\n"):
-    if not line:
+for job in jobs:
+    i = index[job["name"]]
+    raw = "%s/raw.%d" % (work, job["databaseId"])
+    if not os.path.exists(raw):
         continue
-    fields = line.split("\t", 2)
-    if len(fields) < 3 or fields[0] not in index:
-        stray += 1
-        continue
-    i = index[fields[0]]
-    text = fields[2].lstrip("\ufeff").rstrip("\r")
-    text = STAMP.sub("", text, count=1) if STAMP.match(text) else text
-    source = text.startswith("\x1b[36;1m")
-    text = CSI.sub("", text)
-    logs[i].append(("S" if source else "O") + text)
-    if source:
-        continue
-    if text == "##[group]GITHUB_TOKEN Permissions":
-        permissions[i] = []
-        reading = i
-    elif text.startswith("##["):
-        reading = None
-    elif i in permissions and reading == i:
-        permissions[i].append(text.strip())
-    found = PUBLISHED.fullmatch(text)
-    if found:
-        facts.append(("published", clean(found.group(1)), clean(found.group(2))))
-    found = VALUE.fullmatch(text)
-    if found:
-        facts.append((found.group(1), clean(found.group(2)), "-"))
-    if "Committed revision" in text:
-        facts.append(("committed", str(i), clean(text)))
-    if SECRET.match(text):
-        facts.append(("secret", str(i), "-"))
-if stray:
-    facts.append(("stray", str(stray), "-"))
+    with open(raw, "rb") as fh:
+        text = fh.read().decode("utf-8", "replace").lstrip("\ufeff")
+    reading = False
+    for line in text.split("\n"):
+        line = STAMP.sub("", line, count=1) if STAMP.match(line) else line
+        source = line.startswith("\x1b[36;1m")
+        for part in CSI.sub("", line).split("\r"):
+            if not part:
+                continue
+            logs[i].append(("S" if source else "O") + part)
+            if source:
+                continue
+            if part == "##[group]GITHUB_TOKEN Permissions":
+                permissions[i] = []
+                reading = True
+            elif part.startswith("##["):
+                reading = False
+            elif reading:
+                permissions[i].append(part.strip())
+            found = PUBLISHED.fullmatch(part)
+            if found:
+                facts.append(("published", clean(found.group(1)), clean(found.group(2))))
+            found = VALUE.fullmatch(part)
+            if found:
+                facts.append((found.group(1), clean(found.group(2)), "-"))
+            if COMMITTED.search(part):
+                facts.append(("committed", str(i), clean(part)))
+            if SECRET.match(part):
+                facts.append(("secret", str(i), "-"))
 for i, lines in logs.items():
     with open("%s/log.%d" % (work, i), "w", encoding="utf-8") as fh:
         fh.write("".join(entry + "\n" for entry in lines))
@@ -304,7 +308,8 @@ split_spec() {
 	done
 	need_ere "$1" "$ERE"
 }
-matches_empty() { [[ "" =~ $1 ]]; }
+# bash 5 prints an error of its own for a broken pattern.
+matches_empty() { [[ "" =~ $1 ]]; } 2>/dev/null
 need_ere() {
 	local rc=0
 	[ -n "$2" ] || die "$1: the pattern is empty"
@@ -373,64 +378,65 @@ check_run() {
 }
 
 check_annotations() {
-	local id i conclusion name rows pages level message bad=0 unread=0 size=0 seen=0 n
+	local id i conclusion name rows pages level message bad=0 unread=0
 	while IFS=$'\t' read -r i id conclusion name; do
-		# "page <n>" tells a job without annotations from an answer that did not come.
+		# A "page" line tells a job without annotations from an answer that did not come.
 		if ! rows=$(gh api --paginate "repos/{owner}/{repo}/check-runs/${id}/annotations" \
-			--jq '"page\t\(length)", (.[] | [.annotation_level, .message] | @tsv)' 2>"$WORK/err" </dev/null); then
+			--jq '"page", (.[] | [.annotation_level, .message] | @tsv)' 2>"$WORK/err" </dev/null); then
 			unknown "the annotations of '${name}' could not be read: $(first_line "$WORK/err")"
 			unread=1
 			continue
 		fi
 		pages=0
-		size=0
-		seen=0
 		while IFS=$'\t' read -r level message; do
 			case "$level" in
-				page)
-					pages=$((pages + 1))
-					if [[ $message =~ ^[0-9]+$ ]]; then size=$((size + message)); fi
-					continue
-					;;
-				'') continue ;;
+				page) pages=$((pages + 1)) ;;
+				'') ;;
 				warning | failure)
 					fail "annotation (${level}) in '${name}': ${message}"
 					bad=1
 					;;
 				*) say NOTE "annotation (${level}) in '${name}': ${message}" ;;
 			esac
-			seen=$((seen + 1))
 		done <<<"$rows"
-		n=$((size - seen))
-		if [ "$pages" -eq 0 ] || [ "$n" -ne 0 ]; then
-			unknown "the annotations of '${name}' could not be read: the answer is not complete"
+		if [ "$pages" -eq 0 ]; then
+			unknown "the annotations of '${name}' could not be read: no answer"
 			unread=1
 		fi
 	done <"$WORK/jobs"
 	[ "$bad" = 1 ] || [ "$unread" = 1 ] || ok "no annotation (warning, failure) in any job"
 }
 
-# Fetches and reads the log. Fails when there is none to read.
+# The log of the job $1. gh 2.99 and later refuse a log with escape sequences without the option; older ones
+# do not know it.
+job_log() {
+	local path="repos/{owner}/{repo}/actions/jobs/$1/logs"
+	gh api --allow-escape-sequences "$path" >"$WORK/raw.$1" 2>"$WORK/err" </dev/null && return 0
+	LC_ALL=C grep -q '^unknown flag: --allow-escape-sequences' "$WORK/err" || return 1
+	gh api "$path" >"$WORK/raw.$1" 2>"$WORK/err" </dev/null
+}
+# Fetches and reads the logs. Fails when they cannot be read at all.
 load_log() {
-	local n missing=
-	if ! gh run view "$RUN_ID" --log >"$WORK/log" 2>"$WORK/err" </dev/null; then
-		unknown "the log could not be read: $(first_line "$WORK/err")"
-		return 1
-	fi
+	local i id conclusion name
+	LOG_COMPLETE=1
+	while IFS=$'\t' read -r i id conclusion name; do
+		case "$conclusion" in
+			skipped) continue ;; # it has no log
+			success) ;;
+			*) say NOTE "'${name}' ended with: ${conclusion}" ;;
+		esac
+		if ! job_log "$id"; then
+			unknown "the log of '${name}' could not be read: $(first_line "$WORK/err")"
+			rm -f "$WORK/raw.$id" # part of it, or the error itself
+			LOG_COMPLETE=0
+		elif [ ! -s "$WORK/raw.$id" ]; then
+			unknown "the log of '${name}' is empty"
+			LOG_COMPLETE=0
+		fi
+	done <"$WORK/jobs"
 	if ! read_run log; then
 		unknown "the log could not be read: $(LC_ALL=C sed -n '$p' "$WORK/err")"
 		return 1
-	fi
-	for n in "${!JOB_NAME[@]}"; do
-		[ -s "$WORK/log.${JOB_INDEX[$n]}" ] || [ "${JOB_SKIPPED[$n]}" = 1 ] ||
-			missing="${missing:+${missing}, }'${JOB_NAME[$n]}'"
-	done
-	if [ -n "$missing" ]; then
-		unknown "the log of ${missing} is missing"
-	elif [ -n "$(facts_of stray)" ]; then
-		unknown "$(facts_of stray) line(s) of the log are of no job of the run"
-	else
-		LOG_COMPLETE=1
 	fi
 }
 

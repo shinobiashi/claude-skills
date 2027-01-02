@@ -279,8 +279,9 @@ Before the first trial, read the workflow:
 
 - It has a `workflow_dispatch` trigger with an input for the version, and the file is on the default branch too
   (GitHub dispatches no other)
-- The input reaches the action as `VERSION` in `env:`. Without it, the action takes the name of the ref that
-  was dispatched as the version, and what `pre` checked says nothing about the run
+- The input reaches the action as `VERSION` in `env:`, as it is (no `v` in front), and `SLUG` is set there to the
+  slug that `pre` gets. Without `VERSION`, the action takes the name of the ref that was dispatched as the
+  version; without `SLUG`, the name of the repository. What `pre` checked then says nothing about the run
 - Only the action's `deploy.sh` stops early. Every other step really runs: one that creates a GitHub Release,
   sends a notification or calls `svn` itself is not safe to trial this way
 
@@ -325,7 +326,10 @@ you to read. Add what the change is about; each option can be given more than on
 | `--expect 'Build ZIP=package-manager-cache: false'` | a line of that job's log matches; the source of `run:` steps does not count |
 | `--same 'SHA-256: ([0-9a-f]{64})'` | the group has one value on all lines that match, in two jobs or more |
 
-(In the table, `\|` is a plain `|`.) A job is named as in the run, a matrix job with its values. Write the
+(In the table, `\|` is a plain `|`.) A job is named as in the run, a matrix job with its values. The names of steps
+are not in the log, only their headings: `##[group]Run <action, or first line of the script>`. A heading counts
+for `--expect` too, so a script of one line, `run: test -f x && echo ready`, always has a line for `ready`: put `^` in
+front of what the command prints. Write the
 project's set of options in its CLAUDE.md: what the log should show is easy to miss when it is only read (a first
 trial of a split workflow had `package-manager-cache: true`, and no list said to look for it).
 
