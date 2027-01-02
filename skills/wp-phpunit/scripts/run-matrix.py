@@ -431,7 +431,13 @@ def tests_config(core, database, args, php):
     ]
     lines = ["define( '%s', %s );" % (name, "true" if value is True else php_string(value))
              for name, value in constants]
-    return "<?php\n" + "\n".join(lines) + "\n$table_prefix = 'wptests_';\n"
+    # A plugin's bootstrap may define these itself. The library reads this file right
+    # before it connects, in every process, also in the one of an isolated test.
+    checks = ["if ( defined( '%s' ) && %s !== %s ) {\n\techo '%s is defined already: the tests would use another "
+              "database or WordPress.' . PHP_EOL;\n\texit( 1 );\n}" % (name, name, php_string(value), name)
+              for name, value in constants
+              if name in ("ABSPATH", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST")]
+    return "<?php\n" + "\n".join(checks + lines) + "\n$table_prefix = 'wptests_';\n"
 
 
 def copy_tree(source, target):

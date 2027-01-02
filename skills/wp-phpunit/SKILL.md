@@ -265,6 +265,7 @@ It takes some seconds until the server accepts connections; until then the scrip
   tests in both shards.
 - **Not isolated**: the plugin's own files. Tests that write into the plugin's directory can disturb each other.
 - `WP_TESTS_CONFIG_FILE_PATH`, `ABSPATH` and `DB_*` in `<const>` elements of the configuration are left out, with a note. A
+  bootstrap that defines `ABSPATH`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` or `DB_HOST` itself is stopped before the library connects. A
   configuration with its own `printerClass` may end in `no result line`, because the script reads the result that PHPUnit prints.
 - It does not work inside the wp-env containers. Logs and coverage reports of the configuration are not written.
 

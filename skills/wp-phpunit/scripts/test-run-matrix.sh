@@ -388,8 +388,14 @@ E
 	cat >"$PLUGIN/tests/bootstrap.php" <<'E'
 <?php
 $lib = getenv( 'OTHER_LIB' ) ?: getenv( 'WP_TESTS_DIR' );
-if ( getenv( 'OTHER_CORE' ) ) { define( 'ABSPATH', getenv( 'OTHER_CORE' ) . '/' ); }
-if ( getenv( 'OTHER_DB' ) ) { define( 'DB_NAME', getenv( 'OTHER_DB' ) ); }
+if ( getenv( 'BOOTSTRAP_DEFINES' ) ) { define( getenv( 'BOOTSTRAP_DEFINES' ), 'wordpress_test' ); }
+// WordPress without the test library, and so without its config.
+if ( getenv( 'OTHER_CORE' ) ) {
+	define( 'ABSPATH', getenv( 'OTHER_CORE' ) . '/' );
+	define( 'DB_NAME', 'wordpress_test' );
+	require ABSPATH . 'wp-settings.php';
+	return;
+}
 require_once $lib . '/includes/functions.php';
 tests_add_filter( 'muplugins_loaded', function () {
 	$wc = getenv( 'OTHER_WC' ) ?: getenv( 'WC_DIR' );
@@ -854,8 +860,22 @@ OTHER_CORE="$W/usual/old" run --wp 7.2 --shards 1
 expect "another WordPress" out_has "loaded WordPress 7.1.5 from $W/usual/old, not 7.2 from $CACHE/runs/"
 OTHER_CORE="$W/usual/core" run --wp 7.2 --shards 1
 expect "the same WordPress from elsewhere" out_has "loaded WordPress 7.2 from $W/usual/core, not 7.2 from $CACHE/runs/"
-OTHER_DB=wordpress_test run --wp 7.2 --shards 1
-expect "a bootstrap that names another database" out_has "used the database wordpress_test, not wpmatrix_"
+expect "...and another database" out_has "used the database wordpress_test, not wpmatrix_"
+for constant in ABSPATH DB_NAME DB_USER DB_PASSWORD DB_HOST; do
+	BOOTSTRAP_DEFINES=$constant run --wp 7.2 --shards 1
+	expect "a bootstrap that defines $constant is stopped" out_line "$constant is defined already: the tests would use another database or WordPress."
+	expect "...before a test runs, with exit 1" out_like '^Total: 0 tests'
+done
+expect "...and it fails" status 1
+# PHPUnit gives the constants of the main process to the one of an isolated test.
+run --wp 7.2 --shards 1 --keep
+KEPT="$(sed -n 's/^Kept: //p' "$W/out")"
+same_constants() {
+	"$REAL_PHP" -d display_errors=0 -r 'foreach ( array( "ABSPATH" => $argv[2] . "/core1/", "DB_NAME" => $argv[3] ) as $name => $value ) { define( $name, $value ); } include $argv[1]; echo "went on";' \
+		"$KEPT/lib1/wp-tests-config.php" "$KEPT" "wpmatrix_$(basename "$KEPT")_1" | grep -q 'went on'
+}
+expect "the config goes on when the constants are its own" same_constants
+run --clean "$(basename "$KEPT")"
 NO_WP=1 run --wp 7.2 --shards 1
 expect "WordPress is not loaded" out_has "=== shard 1: loaded no WordPress, not 7.2 from "
 mkdir "$W/usual/lib"
