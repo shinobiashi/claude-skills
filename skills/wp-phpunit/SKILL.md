@@ -243,7 +243,8 @@ docker run -d --name '<plugin>-phpunit-db' -e MYSQL_ROOT_PASSWORD=root -p '127.0
 It takes some seconds until the server accepts connections; until then the script stops with `could not connect to MySQL`.
 
 - **Result**: exit 0 only when every shard passed and its process had loaded the versions asked for, from its own copy. Exit 1: a
-  test failed, a process ended without a result, no test ran, or something else was loaded. Exit 2: nothing was run (a WordPress or
+  test failed, a process ended without a result, no test ran, a test was not run because it depends on one in another shard, or
+  something else was loaded. Exit 2: nothing was run (a WordPress or
   PHP older than WooCommerce requires, a version that does not exist, no database), or the run broke off. All options:
   `run-matrix.py --help`.
 - **"loaded WooCommerce X from …, not Y"**: the plugin's `tests/bootstrap.php` looks somewhere else. The script puts WooCommerce in
@@ -257,8 +258,9 @@ It takes some seconds until the server accepts connections; until then the scrip
   the copies, and prints how to run one shard again and how to remove everything (`--clean`). After `kill -9`, `--clean` with the
   name of the directory under `runs/` removes what was left. While tests of that run still go on, it refuses and names the command
   that lists them; end them first.
-- **Files that stay together**: a file with `@depends Other_Test::test_a` goes into the shard of `Other_Test`. If PHPUnit still misses a
-  dependency, it only warns and skips the test; the script fails the run then and asks for `--shards 1`.
+- **Files that stay together**: a file with `@depends Other_Test::test_a` goes into the shard of `Other_Test`. The script does not see
+  such a line in a trait or a parent class beforehand. PHPUnit then leaves the test out and still ends with 0; the script fails the
+  run and asks for `--shards 1`.
 - **The totals differ from a plain run**: a test file that loads another test file with `require` makes PHPUnit run the other one's
   tests in both shards.
 - **Not isolated**: the plugin's own files. Tests that write into the plugin's directory can disturb each other.

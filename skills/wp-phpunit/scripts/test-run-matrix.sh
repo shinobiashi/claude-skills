@@ -216,6 +216,15 @@ woocommerce 11.5.0-beta.1 7.1 7.4
 mkdir -p "$PLUGIN/vendor/bin" "$PLUGIN/tests/Unit/deep" "$PLUGIN/tests/Other"
 cat >"$PLUGIN/vendor/autoload.php" <<'E'
 <?php
+namespace PHPUnit\Framework { class TestCase {} }
+namespace PHPUnit\Util {
+	class Test {
+		static function getDependencies( $class, $method ) {
+			preg_match_all( '/@depends (\S+)/', ( new \ReflectionMethod( $class, $method ) )->getDocComment(), $found );
+			return $found[1];
+		}
+	}
+}
 namespace PHPUnit\Runner { class Version { static function id() { return getenv( 'FAKE_PHPUNIT' ) ?: '9.6.31'; } } }
 namespace SebastianBergmann\FileIterator {
 	class Facade {
@@ -309,13 +318,17 @@ $text = '';
 foreach ( $config->testsuites->testsuite->file as $file ) {
 	$text = file_get_contents( (string) $file );
 	if ( '' !== $filter && false === strpos( $text, $filter ) ) { continue; }
+	if ( false !== strpos( $text, 'LOADED' ) ) {
+		require_once getcwd() . '/vendor/autoload.php';
+		require_once (string) $file;
+	}
 	$tests += substr_count( $text, 'function test' );
 	$skipped += substr_count( $text, 'SKIP' );
 	$failed += substr_count( $text, 'FAILS' );
 	if ( false !== strpos( $text, 'EXIT0' ) ) { exit( 0 ); }
 	if ( false !== strpos( $text, 'DIES' ) ) { posix_kill( getmypid(), 9 ); }
 	if ( false !== strpos( $text, 'DEPENDS' ) ) {
-		echo "Time: 00:00.006, Memory: 6.00 MB\n\nThere was 1 warning:\n\n1) Example::test_b\nThis test depends on \"Base_Test::test_a\" which does not exist.\n\nWARNINGS!\nTests: 1, Assertions: 0, Warnings: 1.\n";
+		echo "Time: 00:00.006, Memory: 6.00 MB\n\nThere was 1 warning:\n\n1) Cart_Test::test_2\nThis test depends on \"Base_Test::test_a\" which does not exist.\n\nWARNINGS!\nTests: 1, Assertions: 0, Warnings: 1.\n";
 		exit( 0 );
 	}
 	if ( false !== strpos( $text, 'JAPANESE' ) ) { echo "失敗しました\n"; exit( 1 ); }
@@ -362,7 +375,7 @@ plugin() {
   <coverage><include><directory>includes</directory></include></coverage>
   <extensions><extension class="E" file="tests/bootstrap.php"/><extension class="F" file="lib/on-include-path.php"/><extension class="G"><arguments><directory>tests/data</directory></arguments></extension></extensions>
   <listeners><listener class="L" file="tests/bootstrap.php"><arguments><file>tests/data/x</file></arguments></listener></listeners>
-  <php><includePath>tests/lib</includePath><env name="KEEP_ME" value="1"/><const name="KEEP_THIS" value="1"/><const name="DB_NAME" value="wordpress_test"/><const name="WP_TESTS_CONFIG_FILE_PATH" value="/usual/wp-tests-config.php"/></php>
+  <php><includePath>tests/lib</includePath><env name="KEEP_ME" value="1"/><const name="KEEP_THIS" value="1"/><const name="DB_NAME" value="wordpress_test"/><const name="DB_CHARSET" value="utf8"/><const name="WP_TESTS_CONFIG_FILE_PATH" value="/usual/wp-tests-config.php"/></php>
 </phpunit>
 E
 	cat >"$PLUGIN/tests/bootstrap.php" <<'E'
@@ -478,7 +491,7 @@ expect "adds up the shards" out_like '^Total: 15 tests, 30 assertions, 0 skipped
 expect "the files of the shards add up" out_has "5 test files in 3 shards ("
 expect "notes the reports that are not written" out_has "NOTE: the log and coverage reports of phpunit.xml.dist are not written"
 expect "the test library is the one of the WordPress version" fetched "https://develop.svn.wordpress.org/tags/7.2/tests/phpunit/includes/"
-expect "...and the constants that each shard has of its own" out_line "NOTE: not taken from phpunit.xml.dist, because each shard has its own: DB_NAME, WP_TESTS_CONFIG_FILE_PATH"
+expect "...and the constants that each shard has of its own" out_line "NOTE: not taken from phpunit.xml.dist, because each shard has its own: DB_NAME, DB_CHARSET, WP_TESTS_CONFIG_FILE_PATH"
 expect "three databases are created" [ "$(grep -c '^db-create wpmatrix_' "$STUB/dbcalls")" -eq 3 ]
 expect "with the given host, user and password" grep -qF "|127.0.0.1:10104|tester|pa\"ss'\\word" "$STUB/dbcalls"
 expect "nothing is left behind" no_leftovers
@@ -643,7 +656,7 @@ E
 }
 for annotation in '@depends A_Test::test_1' '@depends clone \Name\Space\A_Test::test_1' '@depends !shallowClone a_test::class'; do
 	tests 5 "$PLUGIN/tests/Unit/test-a.php" "
-final class A_Test extends Base {"
+namespace N; /** A. */ final class A_Test extends Base {"
 	tests 4 "$PLUGIN/tests/Unit/test-b.php" "$annotation"
 	run --wp 7.2 --shards 5 --dry-run
 	expect "files stay together: $annotation" together
@@ -655,15 +668,40 @@ tests 6 "$PLUGIN/tests/Other/EOtherTest.php"
 run --wp 7.2 --shards 2 --dry-run
 expect "the heaviest file is placed first" out_line "shard 1: 1 files, 6"
 plugin
-tests 4 "$PLUGIN/tests/Unit/test-b.php" DEPENDS
+# The annotation is in a trait, and nothing loads the other class: PHPUnit warns.
+echo '<?php trait Needs_Base { /** @depends Base_Test::class */ public function test_2() {} }' >"$PLUGIN/tests/Unit/trait.php"
+tests 4 "$PLUGIN/tests/Unit/test-b.php" "LOADED DEPENDS
+require_once __DIR__ . '/trait.php';
+class Cart_Test extends PHPUnit\\Framework\\TestCase { use Needs_Base; }"
 run --wp 7.2 --shards 2
-expect "a test that misses its dependency fails the run" out_has "a test was not run because it depends on Base_Test::test_a, which may be in another shard: use --shards 1 ==="
+expect "a test that misses its dependency fails the run" out_has "a test was not run because it depends on Base_Test, which is not in this shard: use --shards 1 ==="
 expect "...with exit 1" status 1
 run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
 expect "--clean removes the log of a failed shard too" no_leftovers
 run --wp 7.2 --shards 1
 expect "...but in one shard it is the plugin's own matter" status 0
 expect "...and the warnings are counted" out_like '^Total: 1 tests, 0 assertions, 0 skipped, 1 warnings in 1 shards, '
+plugin
+# The annotation is in a trait, and the other class can be loaded: PHPUnit only skips the test.
+tests 5 "$PLUGIN/tests/Unit/test-a.php" "
+class Login_Test extends PHPUnit\\Framework\\TestCase {}"
+echo '<?php trait Needs_Login { /** @depends Login_Test::test_1 */ public function test_2() {} }' >"$PLUGIN/tests/Unit/trait.php"
+needs_login() {
+	tests 4 "$PLUGIN/tests/Unit/test-b.php" "LOADED $1
+require_once __DIR__ . '/trait.php';
+require_once __DIR__ . '/test-a.php';
+class Cart_Test extends PHPUnit\\Framework\\TestCase { use Needs_Login; }"
+}
+needs_login SKIP
+run --wp 7.2 --shards 2
+expect "a test that is skipped for its dependency fails the run" out_has "a test was not run because it depends on Login_Test, which is not in this shard: use --shards 1 ==="
+expect "...with exit 1" status 1
+run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
+run --wp 7.2 --shards 1
+expect "...but not in one shard" status 0
+needs_login ""
+run --wp 7.2 --shards 2
+expect "...nor when nothing was skipped" status 0
 plugin
 run --wp 7.2 --testsuite unit,nope
 expect "--testsuite: an unknown name" refused 'could not divide the tests: there is no test suite "nope" (there is: unit, other)'
@@ -862,6 +900,8 @@ import os, signal, subprocess, sys, time
 name, wait_for, twice, script = sys.argv[1:5]
 number = getattr(signal, name)
 def default():
+    if twice == "closed":
+        os.closerange(0, 3)
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
         signal.signal(s, signal.SIG_DFL)
 p = subprocess.Popen([sys.executable, "-B", script] + sys.argv[5:], preexec_fn=default)
@@ -925,6 +965,17 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 	sleep 0.3
 done
 expect "...and removes all of it after they ended" no_leftovers
+# The lock must not get the number of a closed stream: a child's own stream would replace it.
+signalled SIGKILL "$STUB/grandchild" closed --wp 7.2 --shards 1
+run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
+expect "kill -9 of a run without standard streams: --clean refuses too" refused "the run "
+kill "$(cat "$STUB/grandchild")"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
+	[ "$RC" -eq 0 ] && break
+	sleep 0.3
+done
+expect "...and removes all of it afterwards" no_leftovers
 tests 2 "$PLUGIN/tests/Unit/test-d.php" DEAF
 signalled SIGTERM "$STUB/grandchild" once --wp 7.2 --shards 1
 expect "a process that ignores SIGTERM is killed" gone

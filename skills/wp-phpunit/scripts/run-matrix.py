@@ -50,7 +50,8 @@ After the run each process reports which WordPress and WooCommerce it loaded,
 and from where. Anything else than what was asked for fails the run.
 
 Exit status: 0 every shard passed; 1 a test failed, a shard gave no result, no
-test ran, or something else was loaded; 2 nothing was run (a refused combination,
+test ran, a test was not run because it depends on one in another shard, or
+something else was loaded; 2 nothing was run (a refused combination,
 a failed download, no database) or the run broke off; 128+n stopped by signal n.
 """
 import argparse
@@ -498,8 +499,9 @@ class Database:
 
     def create(self, name):
         before = self.names()
-        with open(self.server, "w", encoding="utf-8") as file:
-            json.dump({"host": self.host, "user": self.user}, file)
+        if not before:
+            with open(self.server, "w", encoding="utf-8") as file:
+                json.dump({"host": self.host, "user": self.user}, file)
         self.write(before + [name])
         code, err = self.call("db-create", name)
         if code == 3:
@@ -530,6 +532,7 @@ class Shard:
         self.config = os.path.join(directory, "shard-%d.xml" % number)
         self.log = os.path.join(directory, "shard-%d.log" % number)
         self.report = os.path.join(directory, "shard-%d.json" % number)
+        self.plan = os.path.join(directory, "shard-%d.plan.json" % number)
         self.woocommerce = None
         self.database = None
         self.environment = {}
@@ -540,8 +543,11 @@ class Shard:
         self.tests = self.assertions = self.skipped = self.warnings = 0
         self.summary = ""
 
-    def prepare(self, wordpress, woocommerce, library, database, bootstrap, args, php):
+    def prepare(self, wordpress, woocommerce, library, database, data, args, php):
         self.database = database
+        mine = data["planned"][self.number - 1]
+        with open(self.plan, "w", encoding="utf-8") as file:
+            json.dump({"here": mine, "elsewhere": sorted(set(data["files"]) - set(mine))}, file)
         copy_tree(wordpress, self.core)
         copy_tree(library, self.lib)
         if woocommerce:
@@ -553,7 +559,7 @@ class Shard:
             file.write(tests_config(self.core, database, args, php))
 
         self.environment = {"WP_CORE_DIR": self.core, "WP_TESTS_DIR": self.lib, "TMPDIR": self.tmp,
-                            "RUN_MATRIX_CONFIG": config, "RUN_MATRIX_BOOTSTRAP": bootstrap}
+                            "RUN_MATRIX_CONFIG": config, "RUN_MATRIX_BOOTSTRAP": data["bootstrap"]}
         if self.woocommerce:
             self.environment["WC_DIR"] = self.woocommerce
         for item in args.env:
@@ -569,16 +575,15 @@ class Shard:
         with open(self.log, "wb") as log:
             self.process = start(self.command(php, phpunit, options), cwd=root, stdout=log,
                                  stderr=subprocess.STDOUT,
-                                 env=dict(os.environ, RUN_MATRIX_REPORT=self.report, **self.environment))
+                                 env=dict(os.environ, RUN_MATRIX_REPORT=self.report, RUN_MATRIX_PLAN=self.plan,
+                                          **self.environment))
         self.started = time.monotonic()
 
-    def finish(self, versions, alone):
+    def finish(self, versions):
         self.seconds = time.monotonic() - self.started
         # What a test left running in the background would use a dropped database.
         kill_group(self.process)
         self.judge_result(self.process.returncode)
-        if not alone:
-            self.judge_dependencies()
         self.judge_loaded(versions)
 
     def judge_result(self, code):
@@ -602,15 +607,6 @@ class Shard:
         else:
             self.problems.append("no result line")
 
-    def judge_dependencies(self):
-        """run-matrix.php keeps the files together that it sees depend on each
-        other. PHPUnit does not run a test whose dependency is missing, and only
-        warns: exit 0."""
-        missing = re.search(r'This test depends on "([^"]+)" which does not exist', read_text(self.log))
-        if missing:
-            self.problems.append("a test was not run because it depends on %s, which may be in another shard: "
-                                 "use --shards 1" % missing.group(1))
-
     def judge_loaded(self, versions):
         try:
             loaded = json.loads(read_text(self.report))
@@ -626,6 +622,12 @@ class Shard:
             self.problems.append("loaded %s, not %s" % (
                 "%s %s from %s" % (label, got, where) if got else "no " + label,
                 "%s from %s" % (want, place) if want else "none (--wc was not given)"))
+        # run-matrix.php keeps the files together that it sees depend on each other.
+        # PHPUnit only warns about a test whose dependency is missing, or skips it, and
+        # ends with 0. Without either, the tests in question were filtered out.
+        if loaded["depends"] and (self.skipped or self.warnings):
+            self.problems.append("a test was not run because it depends on %s, which is not in this shard: "
+                                 "use --shards 1" % ", ".join(loaded["depends"]))
         if loaded["wp_version"] and loaded["library"] != real(self.lib):
             self.problems.append("loaded the test library from %s, not from %s" % (loaded["library"], self.lib))
         if loaded["wp_version"] and loaded["db_name"] != self.database:
@@ -891,7 +893,7 @@ def run_tests(this, args, php, autoload, versions):
     for i in range(len(sizes)):
         shard = Shard(i + 1, this.directory)
         name = "wpmatrix_%s_%d" % (this.id, i + 1)
-        shard.prepare(wordpress, woocommerce, library, name, data["bootstrap"], args, php)
+        shard.prepare(wordpress, woocommerce, library, name, data, args, php)
         check_stop()
         this.database.create(name)
         this.shards.append(shard)
@@ -911,7 +913,7 @@ def wait_for(shards, versions):
         for shard in list(waiting):
             if shard.process.poll() is not None:
                 waiting.remove(shard)
-                shard.finish(versions, len(shards) == 1)
+                shard.finish(versions)
                 say("shard %d: %s  %s  (%ds)" % (shard.number, "FAILED" if shard.problems else "ok",
                                                  shard.summary or "-", shard.seconds))
         time.sleep(0.05)
@@ -967,10 +969,11 @@ def open_standard_streams():
 
 if __name__ == "__main__":
     open_standard_streams()
-    for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"):
+    handled = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+    for which in handled:
         # nohup ignores SIGHUP on purpose.
-        if signal.getsignal(getattr(signal, name)) != signal.SIG_IGN:
-            signal.signal(getattr(signal, name), on_signal)
+        if signal.getsignal(which) != signal.SIG_IGN:
+            signal.signal(which, on_signal)
     try:
         status = main(sys.argv[1:])
     except Refused as error:
@@ -986,6 +989,10 @@ if __name__ == "__main__":
         # Python would end with 1, which means that a test failed.
         traceback.print_exc()
         status = 2
+    # Everything is done. Python takes its handlers away before it ends, and a
+    # second Ctrl-C would replace the status then.
+    for which in handled:
+        signal.signal(which, signal.SIG_IGN)
     try:
         sys.stdout.flush()
     except OSError:

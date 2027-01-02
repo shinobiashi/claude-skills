@@ -76,14 +76,16 @@ function find_test_files( $configuration, array $wanted ) {
 
 /**
  * Files that must stay together: PHPUnit does not run a test that depends on a
- * test in a file that it has not loaded ("@depends Other_Test::test_a").
+ * test in a file that it has not loaded ("@depends Other_Test::test_a"). An
+ * annotation in a trait or a parent class is not seen here; run-matrix-bootstrap.php
+ * finds it when the tests have ended.
  * Returns the number of its group for each file.
  */
 function group_files( array $texts ) {
 	$groups = array_keys( $texts );
 	$owners = array();
 	foreach ( $texts as $i => $text ) {
-		preg_match_all( '/^[ \t]*(?:(?:abstract|final|readonly)\s+)*class\s+([^\s{]+)/mi', $text, $found );
+		preg_match_all( '/\bclass\s+([^\s{]+)/i', $text, $found );
 		foreach ( $found[1] as $class ) {
 			$owners[ strtolower( $class ) ][] = $i;
 		}
@@ -179,7 +181,7 @@ function write_configurations( $source, array $lists, $dir ) {
 	// PHPUnit defines these before the bootstrap: the tests would use that database.
 	$constants = array();
 	foreach ( iterator_to_array( $xpath->query( '/phpunit/php/const' ) ) as $node ) {
-		if ( in_array( $node->getAttribute( 'name' ), array( 'WP_TESTS_CONFIG_FILE_PATH', 'ABSPATH', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST' ), true ) ) {
+		if ( in_array( $node->getAttribute( 'name' ), array( 'WP_TESTS_CONFIG_FILE_PATH', 'ABSPATH', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST', 'DB_CHARSET', 'DB_COLLATE' ), true ) ) {
 			$constants[] = $node->getAttribute( 'name' );
 			$node->parentNode->removeChild( $node );
 		}
