@@ -838,10 +838,11 @@ expect "kill -9 while a database is created" databases 1
 run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
 expect "...--clean finds it" no_leftovers
 HELPER="$(dirname "$SCRIPT")/run-matrix.php"
+# This is the real PHP. Should the check be missing, the name is nobody's and no server is there.
 for command in db-create db-drop; do
-	OUT="$("$REAL_PHP" "$HELPER" $command wordpress_test 2>&1)"
+	OUT="$(RUN_MATRIX_DB_HOST=127.0.0.1:1 RUN_MATRIX_DB_USER=nobody RUN_MATRIX_DB_PASS='' "$REAL_PHP" "$HELPER" $command run_matrix_test_bad_name 2>&1)"
 	RC=$?
-	expect "$command: another name is refused before a connection" [ "$RC$OUT" = "1wordpress_test is not the name of a database of run-matrix.py" ]
+	expect "$command: another name is refused before a connection" [ "$RC$OUT" = "1run_matrix_test_bad_name is not the name of a database of run-matrix.py" ]
 done
 DB_FAIL=db-drop run --wp 7.2 --shards 2
 expect "a failed drop does not change the result" status 0
