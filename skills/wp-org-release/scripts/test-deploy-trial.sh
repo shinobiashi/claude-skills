@@ -39,6 +39,7 @@ expect() {
 	if "$@"; then ok "$name"; else bad "$name"; fi
 }
 has() { LC_ALL=C grep -qF -- "$1" <<<"$OUT"; }
+lacks() { ! has "$1"; }
 has_line() { LC_ALL=C grep -qxF -- "$1" <<<"$OUT"; }
 # The exit code, and the last line.
 ends() { [ "$RC" -eq "$1" ] && [ "$(LC_ALL=C sed -n '$p' <<<"$OUT")" = "$2" ]; }
@@ -46,6 +47,8 @@ ends() { [ "$RC" -eq "$1" ] && [ "$(LC_ALL=C sed -n '$p' <<<"$OUT")" = "$2" ]; }
 says() { [ "$RC" -eq "$1" ] && LC_ALL=C grep -F -- "$3" <<<"$OUT" | LC_ALL=C grep -q -- "^$2" && ! has_line DONE; }
 # The exit code and the script's own message; nothing was judged.
 refuses() { [ "$RC" -eq 2 ] && has "deploy-trial: $1" && ! LC_ALL=C grep -q '^OK' <<<"$OUT"; }
+# Stopped in the middle, by a failure of its own tools.
+refuses_late() { [ "$RC" -eq 2 ] && has 'deploy-trial: unexpected failure' && ! has_line DONE; }
 refuses_usage() { [ "$RC" -eq 2 ] && has 'usage: deploy-trial.sh pre' && [ ! -s "$FAKE/calls" ]; }
 # "1 failed, 0 unknown": the item named before is the only one.
 only_fail() { ends 1 'FAIL (1 failed, 0 unknown)'; }
@@ -397,6 +400,7 @@ for how in fail partial empty; do
 	expect "... and that is the only item" only_unknown
 	scene; FAKE_TROUBLE="annotations $how" check
 	expect "the annotations, ${how}: UNKNOWN" says 2 UNKNOWN "the annotations of 'SVN Deploy' could not be read"
+	expect "... and it is no unexpected failure" lacks 'unexpected failure'
 	expect "... for both jobs, and nothing else" ends 2 'UNKNOWN (2 could not be judged)'
 	scene; FAKE_TROUBLE="svn $how" check
 	expect "svn info, ${how}: UNKNOWN" says 2 UNKNOWN 'the last changed revision of my-plugin could not be read'
@@ -416,11 +420,11 @@ scene; build_log >"$FAKE/log"; check --slug my-plugin --secrets-only-in 'SVN Dep
 for text in 'no "already published" line, but' "the SVN credentials are not in the env of 'SVN Deploy', but"; do
 	expect "the deploy job without a log: UNKNOWN: ${text}" says 2 UNKNOWN "$text the log is not complete"
 done
-scene; deploy_log >"$FAKE/log"; check --secrets-only-in 'SVN Deploy' --forbid 'Build ZIP=nothing' --expect 'Build ZIP=x' --same 'SHA-256: ([0-9a-f]{64})'
+scene; deploy_log >"$FAKE/log"; check --secrets-only-in 'SVN Deploy' --forbid 'Build ZIP=nothing' --expect 'Build ZIP=x' --expect 'Build ZIP=Not Found' --same 'SHA-256: ([0-9a-f]{64})'
 expect "a job without a log: UNKNOWN" says 2 UNKNOWN "the log of 'Build ZIP' could not be read: gh: Not Found (HTTP 404)"
 for text in 'already published: version 1.0.5 of my-plugin, once, but' 'no "Committed revision" line, but' \
 	"the SVN credentials are only in the env of 'SVN Deploy', but" "'Build ZIP' has no line for nothing, but" \
-	"'Build ZIP' has no line for x, but" '1 job(s) have a line for SHA-256: ([0-9a-f]{64}), but'; do
+	"'Build ZIP' has no line for x, but" "'Build ZIP' has no line for Not Found, but" '1 job(s) have a line for SHA-256: ([0-9a-f]{64}), but'; do
 	expect "a gap in the log: UNKNOWN: ${text}" says 2 UNKNOWN "$text the log is not complete"
 done
 TWICE='.jobs += [{"databaseId":73,"name":"Build ZIP","conclusion":"success"}]'
@@ -534,6 +538,20 @@ fi
 scene; line 'Build ZIP' $'caf\xe9 ready' >>"$FAKE/log"; LC_ALL=C check "${ALL[@]}"
 expect "in the C locale: DONE" ends 0 DONE
 
+# ---- a tool that fails -----------------------------------------------------------------------------
+echo "awk fails:"
+mkdir "$W/awk"
+cat >"$W/awk/awk" <<EOS
+#!/usr/bin/env bash
+case " \$* " in *" \$FAKE_AWK "*) exit 1 ;; esac
+exec "$(command -v awk)" "\$@"
+EOS
+chmod +x "$W/awk/awk"
+for fact in kind=permissions key=url kind=published kind=committed; do
+	scene; FAKE_AWK=$fact PATH="$W/awk:$PATH" check
+	expect "${fact}: exit 2, not a run without it" refuses_late
+done
+
 # ---- a closed output --------------------------------------------------------------------------------
 echo "the output is closed:"
 scene; split_log; RC=0; OUT=$(PATH="$W/bin:$PATH" "$BASH" "$SCRIPT" check 4242 --rev 3904928 2>&1 >&- </dev/null) || RC=$?
@@ -568,6 +586,7 @@ for option in --forbid --expect; do
 	done
 	scene; check "$option" 'Build ZIP=a('
 	expect "${option}: a broken pattern stops before any item" refuses "$option: not a valid extended regular expression: a("
+	expect "... and bash adds no line of its own" test "$(wc -l <<<"$OUT")" -eq 1
 	scene; check "$option" 'Build ZIP=x*'
 	expect "${option}: a pattern for an empty line is refused" refuses "$option: the pattern matches an empty line"
 done

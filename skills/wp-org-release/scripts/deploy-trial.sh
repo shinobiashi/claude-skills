@@ -347,8 +347,9 @@ ok_in_log() {
 }
 
 check_run() {
-	local event conclusion sha branch attempt tip
-	say INFO "$(run_field url)"
+	local url event conclusion sha branch attempt tip
+	url=$(run_field url)
+	say INFO "$url"
 	conclusion=$(run_field conclusion)
 	if [ "$conclusion" = success ]; then ok "conclusion: success"; else fail "conclusion: ${conclusion}"; fi
 	event=$(run_field event)
@@ -407,7 +408,7 @@ check_annotations() {
 	[ "$bad" = 1 ] || [ "$unread" = 1 ] || ok "no annotation (warning, failure) in any job"
 }
 
-# The log of the job $1. gh 2.99 and later refuse a log with escape sequences without the option; older ones
+# The log of the job $1. gh 2.97 and later refuse a log with escape sequences without the option; older ones
 # do not know it.
 job_log() {
 	local path="repos/{owner}/{repo}/actions/jobs/$1/logs"
@@ -441,12 +442,13 @@ load_log() {
 }
 
 check_log() {
-	local i text lines n slug version committed
+	local i text lines n slug version committed permissions
+	permissions=$(facts_of permissions) # not in the <<<, where a failure would go unseen
 	while IFS= read -r i; do
 		[ -n "$i" ] || continue
 		text=$(LC_ALL=C awk -F '\t' -v i="$i" '$1 == "permissions" && $2 == i { print $3 }' "$WORK/facts")
 		say INFO "GITHUB_TOKEN permissions of '$(name_of "$i")': ${text}"
-	done <<<"$(facts_of permissions)"
+	done <<<"$permissions"
 
 	lines=$(facts_of published)
 	n=$(count_lines "$lines")

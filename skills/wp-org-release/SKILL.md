@@ -329,7 +329,8 @@ you to read. Add what the change is about; each option can be given more than on
 (In the table, `\|` is a plain `|`.) A job is named as in the run, a matrix job with its values. The names of steps
 are not in the log, only their headings: `##[group]Run <action, or first line of the script>`. A heading counts
 for `--expect` too, so a script of one line, `run: test -f x && echo ready`, always has a line for `ready`: put `^` in
-front of what the command prints. Write the
+front of what the command prints. Jobs of the same name are read as one, and a run that deploys two plugins always
+fails, with two `already published` lines. Write the
 project's set of options in its CLAUDE.md: what the log should show is easy to miss when it is only read (a first
 trial of a split workflow had `package-manager-cache: true`, and no list said to look for it).
 
