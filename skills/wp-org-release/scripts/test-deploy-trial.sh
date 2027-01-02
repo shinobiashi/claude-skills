@@ -417,7 +417,7 @@ done
 scene; echo 3904929 >"$FAKE/revision"; FAKE_TROUBLE="log fail" check --slug my-plugin
 expect "no log, and the revision changed: FAIL goes before UNKNOWN" ends 1 'FAIL (1 failed, 4 unknown)'
 scene; build_log >"$FAKE/log"; check --slug my-plugin --secrets-only-in 'SVN Deploy'
-for text in 'no "already published" line, but' "the SVN credentials are not in the env of 'SVN Deploy', but"; do
+for text in 'no "already published" line, but' "the SVN credentials are not all in the env of these jobs (what is missing): 'SVN Deploy' (SVN_USERNAME, SVN_PASSWORD), but"; do
 	expect "the deploy job without a log: UNKNOWN: ${text}" says 2 UNKNOWN "$text the log is not complete"
 done
 scene; deploy_log >"$FAKE/log"; check --secrets-only-in 'SVN Deploy' --forbid 'Build ZIP=nothing' --expect 'Build ZIP=x' --expect 'Build ZIP=Not Found' --same 'SHA-256: ([0-9a-f]{64})'
@@ -444,17 +444,22 @@ for name in SVN_USERNAME SVN_PASSWORD; do
 	expect "${name} in another job" says 1 FAIL "the SVN credentials are also in the env of 'Build ZIP'"
 	expect "... and that is the only item" only_fail
 done
-scene; line 'Build ZIP' '  SVN_PASSWORD: ***' >>"$FAKE/log"; check --secrets-only-in 'SVN Deploy' --secrets-only-in 'Build ZIP'
+scene; { line 'Build ZIP' '  SVN_USERNAME: ***'; line 'Build ZIP' '  SVN_PASSWORD: ***'; } >>"$FAKE/log"; check --secrets-only-in 'SVN Deploy' --secrets-only-in 'Build ZIP'
 expect "both jobs are named" has_line "OK      the SVN credentials are only in the env of 'SVN Deploy', 'Build ZIP'"
 scene; drop 'SVN_USERNAME: '; drop 'SVN_PASSWORD: '; check --secrets-only-in 'SVN Deploy'
-expect "no job has them: nothing was compared" says 1 FAIL "the SVN credentials are not in the env of 'SVN Deploy'"
+expect "no job has them" says 1 FAIL "the SVN credentials are not all in the env of these jobs (what is missing): 'SVN Deploy' (SVN_USERNAME, SVN_PASSWORD)"
+for name in SVN_USERNAME SVN_PASSWORD; do
+	scene; drop "${name}: "; check --secrets-only-in 'SVN Deploy'
+	expect "${name} is missing, the other is there" says 1 FAIL "(what is missing): 'SVN Deploy' (${name})"
+	expect "... and that is the only item" only_fail
+done
 scene; line 'Build ZIP' 'the log says SVN_PASSWORD: ***' >>"$FAKE/log"; check --secrets-only-in 'SVN Deploy'
 expect "the name in other text is no env line" ends 0 DONE
 # Twelve jobs, so that the number of one is in the number of another (1 and 11).
 TWELVE='.jobs += [range(73; 83) | {databaseId: ., name: "job \(.)", conclusion: "success"}]'
 scene; run_json "$TWELVE"
 for id in 73 74 75 76 77 78 79 80 81 82; do line "job $id" hello >>"$FAKE/log"; echo '[]' >"$FAKE/annotations.$id"; done
-line 'job 82' '  SVN_PASSWORD: ***' >>"$FAKE/log"; drop 'SVN Deploy'$'\t2026-12-21T21:13:20.1165289Z   SVN_'; check --secrets-only-in 'job 82'
+{ line 'job 82' '  SVN_USERNAME: ***'; line 'job 82' '  SVN_PASSWORD: ***'; } >>"$FAKE/log"; drop 'SVN Deploy'$'\t2026-12-21T21:13:20.1165289Z   SVN_'; check --secrets-only-in 'job 82'
 expect "the twelfth job has them, and the second does not" ends 0 DONE
 scene; check --secrets-only-in 'svn deploy'
 expect "no such job: UNKNOWN" says 2 UNKNOWN "--secrets-only-in: the run has no job 'svn deploy' (its jobs: 'Build ZIP', 'SVN Deploy')"

@@ -321,7 +321,7 @@ you to read. Add what the change is about; each option can be given more than on
 
 | Option | Holds when |
 |---|---|
-| `--secrets-only-in 'SVN Deploy'` | `SVN_USERNAME` / `SVN_PASSWORD` are in the `env:` of that job and of no other |
+| `--secrets-only-in 'SVN Deploy'` | `SVN_USERNAME` and `SVN_PASSWORD` are both in the `env:` of that job, and neither is in that of another |
 | `--forbid 'SVN Deploy=npm ci\|setup-node'` | no line of that job's log matches, the source of its `run:` steps included |
 | `--expect 'Build ZIP=package-manager-cache: false'` | a line of that job's log matches; the source of `run:` steps does not count |
 | `--same 'SHA-256: ([0-9a-f]{64})'` | the group has one value on all lines that match, in two jobs or more |

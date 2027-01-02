@@ -22,8 +22,8 @@
 #     and no "Committed revision" line is
 #   - no job has an annotation of the level warning or failure
 #   - the last changed revision is still --rev (the slug comes from --slug, or from deploy.sh's "SLUG is")
-#   --secrets-only-in JOB: the env lines of SVN_USERNAME / SVN_PASSWORD are in the log of JOB and of no
-#     other job (give it once per job that may have them). Credentials under other names are not seen.
+#   --secrets-only-in JOB: the env lines of SVN_USERNAME and SVN_PASSWORD are both in the log of JOB, and
+#     neither is in that of another job (give it once per job that has them). Credentials under other names are not seen.
 #   --forbid 'JOB=ERE': no line of JOB's log matches. The source of `run:` steps, which the runner prints
 #     before running it, counts here: a command on a later line of a script is seen nowhere else.
 #   --expect 'JOB=ERE': a line of JOB's log matches. The printed source does not count: it is not output.
@@ -207,7 +207,7 @@ CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 PUBLISHED = re.compile("\u2139\ufe0e Version (.+) of plugin (.+) was already published")
 VALUE = re.compile("\u2139\ufe0e (SLUG|VERSION) is (.+)")
 COMMITTED = re.compile(r"Committed revision \d")
-SECRET = re.compile(r"\s+SVN_(?:USERNAME|PASSWORD):")
+SECRET = re.compile(r"\s+(SVN_(?:USERNAME|PASSWORD)):")
 
 logs = {i: [] for i in index.values()}
 facts = []
@@ -244,8 +244,9 @@ for job in jobs:
                 facts.append((found.group(1), clean(found.group(2)), "-"))
             if COMMITTED.search(part):
                 facts.append(("committed", str(i), clean(part)))
-            if SECRET.match(part):
-                facts.append(("secret", str(i), "-"))
+            found = SECRET.match(part)
+            if found:
+                facts.append((found.group(1), str(i), "-"))
 for i, lines in logs.items():
     with open("%s/log.%d" % (work, i), "w", encoding="utf-8") as fh:
         fh.write("".join(entry + "\n" for entry in lines))
@@ -494,7 +495,9 @@ check_revision() {
 }
 
 check_secrets() {
-	local spec n job with='' without='' named='' allowed
+	local spec n job with='' without='' named='' allowed users passwords missing
+	users=$(facts_of SVN_USERNAME)
+	passwords=$(facts_of SVN_PASSWORD)
 	[ "${#SECRETS[@]}" -gt 0 ] || return 0
 	for spec in "${SECRETS[@]}"; do
 		allowed=0
@@ -513,17 +516,20 @@ check_secrets() {
 		for spec in "${SECRETS[@]}"; do
 			[ "$spec" != "$job" ] || allowed=1
 		done
-		if grep -qxF -- "${JOB_INDEX[$n]}" <<<"$(facts_of secret)"; then
-			[ "$allowed" = 1 ] || with="${with:+${with}, }'${job}'"
-		else
-			[ "$allowed" = 0 ] || without="${without:+${without}, }'${job}'"
+		missing=
+		grep -qxF -- "${JOB_INDEX[$n]}" <<<"$users" || missing=SVN_USERNAME
+		grep -qxF -- "${JOB_INDEX[$n]}" <<<"$passwords" || missing="${missing:+${missing}, }SVN_PASSWORD"
+		if [ "$allowed" = 1 ]; then
+			[ -z "$missing" ] || without="${without:+${without}, }'${job}' (${missing})"
+		elif [ "$missing" != 'SVN_USERNAME, SVN_PASSWORD' ]; then
+			with="${with:+${with}, }'${job}'"
 		fi
 	done
 	[ -z "$with" ] || fail "the SVN credentials are also in the env of ${with}"
 	if [ -n "$without" ] && [ "$LOG_COMPLETE" = 0 ]; then
-		unknown "the SVN credentials are not in the env of ${without}, but the log is not complete"
+		unknown "the SVN credentials are not all in the env of these jobs (what is missing): ${without}, but the log is not complete"
 	elif [ -n "$without" ]; then
-		fail "the SVN credentials are not in the env of ${without}: nothing was compared"
+		fail "the SVN credentials are not all in the env of these jobs (what is missing): ${without}"
 	fi
 	[ -n "$with$without" ] || ok_in_log "the SVN credentials are only in the env of ${named}"
 }
