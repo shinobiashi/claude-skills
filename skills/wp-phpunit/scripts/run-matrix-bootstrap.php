@@ -47,18 +47,19 @@
 		$missing   = array();
 		foreach ( $elsewhere ? get_declared_classes() : array() as $name ) {
 			$class = new ReflectionClass( $name );
-			if ( $class->isAbstract() || ! isset( $here[ $class->getFileName() ] ) || ! $class->isSubclassOf( 'PHPUnit\Framework\TestCase' ) ) {
+			// A test file may load a test class from a file that is in no test suite: its tests run here.
+			if ( $class->isAbstract() || isset( $elsewhere[ $class->getFileName() ] ) || ! is_subclass_of( $name, 'PHPUnit\Framework\TestCase' ) ) {
 				continue;
 			}
 			foreach ( $class->getMethods( ReflectionMethod::IS_PUBLIC ) as $method ) {
-				if ( false === strpos( $class->getDocComment() . $method->getDocComment(), '@depends' ) ) {
-					continue;
-				}
 				foreach ( PHPUnit\Util\Test::getDependencies( $name, $method->getName() ) as $dependency ) {
 					// "Other_Test::test_a", or "Other_Test::class".
-					$target = ltrim( strstr( (string) $dependency, '::', true ), '\\' );
+					$target = ltrim( (string) strstr( (string) $dependency, '::', true ), '\\' );
+					if ( '' === $target || 0 === strcasecmp( $target, $name ) ) {
+						continue;
+					}
 					// PHPUnit does not even load the class for "::class".
-					if ( ! class_exists( $target, false ) || isset( $elsewhere[ ( new ReflectionClass( $target ) )->getFileName() ] ) ) {
+					if ( ! class_exists( $target, false ) || ! isset( $here[ ( new ReflectionClass( $target ) )->getFileName() ] ) ) {
 						$missing[ $target ] = true;
 					}
 				}

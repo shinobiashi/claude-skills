@@ -220,7 +220,10 @@ namespace PHPUnit\Framework { class TestCase {} }
 namespace PHPUnit\Util {
 	class Test {
 		static function getDependencies( $class, $method ) {
-			preg_match_all( '/@depends (\S+)/', ( new \ReflectionMethod( $class, $method ) )->getDocComment(), $found );
+			// As PHPUnit does, with the comments of the traits.
+			$comments = ( new \ReflectionMethod( $class, $method ) )->getDocComment();
+			foreach ( ( new \ReflectionClass( $class ) )->getTraits() as $trait ) { $comments .= $trait->getDocComment(); }
+			preg_match_all( '/@depends[ \t]*([^\s*]*)/', $comments, $found );
 			return $found[1];
 		}
 	}
@@ -702,6 +705,25 @@ expect "...but not in one shard" status 0
 needs_login ""
 run --wp 7.2 --shards 2
 expect "...nor when nothing was skipped" status 0
+# trait COMMENT CODE: the trait of Cart_Test, whose tests report one skipped test
+trait() { echo "<?php $1 trait Needs_Login { $2 }" >"$PLUGIN/tests/Unit/trait.php"; }
+needs_login SKIP
+trait '/** @depends Login_Test::test_1 */' 'public function test_2() {}'
+run --wp 7.2 --shards 2
+expect "the annotation of a trait itself" out_has "it depends on Login_Test, which is not in this shard"
+run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
+trait '' '/** @depends */ public function test_2() {} /** @depends Cart_Test::test_2 */ public function test_3() {}'
+run --wp 7.2 --shards 2
+expect "a dependency on nothing or on the class itself, and a test skipped for another reason" status 0
+# The classes of both tests are in files of no test suite.
+trait '' '/** @depends Login_Test::test_1 */ public function test_2() {}'
+echo '<?php class Cart_Test extends PHPUnit\Framework\TestCase { use Needs_Login; }' >"$PLUGIN/tests/Unit/cart.php"
+echo '<?php class Login_Test extends PHPUnit\Framework\TestCase {}' >"$PLUGIN/tests/Unit/login.php"
+tests 4 "$PLUGIN/tests/Unit/test-b.php" "LOADED SKIP
+foreach ( array( 'trait', 'login', 'cart' ) as \$file ) { require_once __DIR__ . \"/\$file.php\"; }"
+run --wp 7.2 --shards 2
+expect "classes in files that are in no test suite" out_has "it depends on Login_Test, which is not in this shard"
+run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
 plugin
 run --wp 7.2 --testsuite unit,nope
 expect "--testsuite: an unknown name" refused 'could not divide the tests: there is no test suite "nope" (there is: unit, other)'

@@ -260,7 +260,7 @@ It takes some seconds until the server accepts connections; until then the scrip
   that lists them; end them first.
 - **Files that stay together**: a file with `@depends Other_Test::test_a` goes into the shard of `Other_Test`. The script does not see
   such a line in a trait or a parent class beforehand. PHPUnit then leaves the test out and still ends with 0; the script fails the
-  run and asks for `--shards 1`.
+  run and asks for `--shards 1`. It also does so when such a line is there and a test of that shard was skipped for another reason.
 - **The totals differ from a plain run**: a test file that loads another test file with `require` makes PHPUnit run the other one's
   tests in both shards.
 - **Not isolated**: the plugin's own files. Tests that write into the plugin's directory can disturb each other.
