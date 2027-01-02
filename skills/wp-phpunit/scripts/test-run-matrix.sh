@@ -705,7 +705,7 @@ run --wp 7.2 --shards 1
 expect "...but not in one shard" status 0
 needs '
 # SKIP Cart_Test::test_2, This test depends on "" to pass.
-# SKIP Cart_Test::test_3, another reason: Login_Test::test_1'
+# SKIP Cart_Test::test_3, The shop needs "Login_Test::test_1" to pass.'
 run --wp 7.2 --shards 2
 expect "a test skipped for another reason" status 0
 # The class of the dependency ran here: it was skipped or failed, or is in a file that no test suite lists.
