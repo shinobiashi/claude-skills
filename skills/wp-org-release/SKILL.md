@@ -279,6 +279,17 @@ Before the first trial, read the workflow:
 
 - It has a `workflow_dispatch` trigger with an input for the version, and the file is on the default branch too
   (GitHub dispatches no other)
+- The action is pinned to a full commit SHA whose `deploy.sh` stops for a published version, before anything is
+  committed. 2.3.0 is `54bd289b8525fd23a5c365ec369185f2966529c2`. A tag or a branch (`@stable`) can move between
+  your reading and the run, and `pre` does not look at the action: pin it on the branch before the trial. For
+  another revision, read what it does first. Look for the test of the directory, the message and an `exit`, in
+  this order, and for no `svn commit` above them:
+
+  ```bash
+  gh api 'repos/10up/action-wordpress-plugin-deploy/contents/deploy.sh?ref=<commit SHA>' \
+    -H 'Accept: application/vnd.github.raw' | grep -n -E 'tags/\$VERSION|already published|exit|svn commit'
+  ```
+
 - The input reaches the action as `VERSION` in `env:`, as it is (no `v` in front), and `SLUG` is set there to the
   slug that `pre` gets. Without `VERSION`, the action takes the name of the ref that was dispatched as the
   version; without `SLUG`, the name of the repository. What `pre` checked then says nothing about the run
