@@ -75,28 +75,62 @@ function find_test_files( $configuration, array $wanted ) {
 }
 
 /**
- * Divide the files: the heaviest first, each to the lightest shard so far.
+ * Files that must stay together: PHPUnit does not run a test that depends on a
+ * test in a file that it has not loaded ("@depends Other_Test::test_a").
+ * Returns the number of its group for each file.
+ */
+function group_files( array $texts ) {
+	$groups = array_keys( $texts );
+	$owners = array();
+	foreach ( $texts as $i => $text ) {
+		preg_match_all( '/^[ \t]*(?:(?:abstract|final|readonly)\s+)*class\s+([^\s{]+)/mi', $text, $found );
+		foreach ( $found[1] as $class ) {
+			$owners[ strtolower( $class ) ][] = $i;
+		}
+	}
+	foreach ( $texts as $i => $text ) {
+		preg_match_all( '/@depends\s+(?:!?(?:clone|shallowClone)\s+)?([^\s:]+)::/', $text, $found );
+		foreach ( $found[1] as $class ) {
+			// The name alone, without a namespace: two files too many together do no harm.
+			$class = strtolower( substr( strrchr( '\\' . $class, '\\' ), 1 ) );
+			foreach ( $owners[ $class ] ?? array() as $owner ) {
+				foreach ( array_keys( $groups, $groups[ $owner ], true ) as $member ) {
+					$groups[ $member ] = $groups[ $i ];
+				}
+			}
+		}
+	}
+	return $groups;
+}
+
+/**
+ * Divide the files: the heaviest group first, each to the lightest shard so far.
  * Within a shard the files keep the order of the whole run.
  */
 function divide( array $files, $shards ) {
+	$texts   = array_map( 'file_get_contents', $files );
+	$members = array();
 	$weights = array();
-	foreach ( $files as $i => $file ) {
-		$weights[ $i ] = max( 1, preg_match_all( '/\bfunction\s+test|@test\b/i', file_get_contents( $file ) ) );
+	foreach ( group_files( $texts ) as $i => $group ) {
+		$members[ $group ][] = $i;
+		$weights[ $group ]   = ( $weights[ $group ] ?? 0 ) + max( 1, preg_match_all( '/\bfunction\s+test|@test\b/i', $texts[ $i ] ) );
 	}
-	$order = array_keys( $files );
+	$order = array_keys( $members );
 	usort(
 		$order,
 		static function ( $a, $b ) use ( $weights ) {
 			return $weights[ $b ] - $weights[ $a ] ?: $a - $b;
 		}
 	);
-	$shards = min( $shards, count( $files ) );
+	$shards = min( $shards, count( $members ) );
 	$load   = array_fill( 0, $shards, 0 );
 	$lists  = array_fill( 0, $shards, array() );
-	foreach ( $order as $i ) {
-		$shard                 = array_search( min( $load ), $load, true );
-		$load[ $shard ]       += $weights[ $i ];
-		$lists[ $shard ][ $i ] = $files[ $i ];
+	foreach ( $order as $group ) {
+		$shard           = array_search( min( $load ), $load, true );
+		$load[ $shard ] += $weights[ $group ];
+		foreach ( $members[ $group ] as $i ) {
+			$lists[ $shard ][ $i ] = $files[ $i ];
+		}
 	}
 	foreach ( $lists as &$list ) {
 		ksort( $list );
@@ -113,6 +147,8 @@ function divide( array $files, $shards ) {
 function write_configurations( $source, array $lists, $dir ) {
 	$document = new DOMDocument();
 	$document->load( $source );
+	// As PHPUnit does.
+	$document->xinclude();
 	$xpath    = new DOMXPath( $document );
 	$root     = $document->documentElement;
 	$notes    = array();
@@ -138,6 +174,18 @@ function write_configurations( $source, array $lists, $dir ) {
 		$path              = $absolute( $node->textContent );
 		$node->textContent = '';
 		$node->appendChild( $document->createTextNode( $path ) );
+	}
+
+	// PHPUnit defines these before the bootstrap: the tests would use that database.
+	$constants = array();
+	foreach ( iterator_to_array( $xpath->query( '/phpunit/php/const' ) ) as $node ) {
+		if ( in_array( $node->getAttribute( 'name' ), array( 'WP_TESTS_CONFIG_FILE_PATH', 'ABSPATH', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST' ), true ) ) {
+			$constants[] = $node->getAttribute( 'name' );
+			$node->parentNode->removeChild( $node );
+		}
+	}
+	if ( $constants ) {
+		$notes[] = 'not taken from ' . basename( $source ) . ', because each shard has its own: ' . implode( ', ', $constants );
 	}
 
 	// The shards would write over each other's reports.

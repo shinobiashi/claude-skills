@@ -4,7 +4,7 @@ WordPress and WooCommerce, in several processes at once.
 
 Usage:
   run-matrix.py [--wp <version>] [--wc <version>] [options] [-- <phpunit options>]
-  run-matrix.py --clean <run> [--db-host <host>] [--db-user <user>]
+  run-matrix.py --clean <run> [--cache <dir>]
 
 Versions ("latest" is turned into a number first):
   --wp <version>      WordPress release (default: latest). No beta or RC: the
@@ -25,7 +25,8 @@ What to run:
   --shards <n>        processes, 1 to 16 (default: up to 4, fewer on a small
                       machine). 1 runs the files in the order of a plain run.
   -- <options>        for phpunit: --filter, --group, --exclude-group,
-                      --stop-on-*, --testdox and the like
+                      --stop-on-*, --testdox and the like. As in a plain run, a
+                      run that --stop-on-skipped or the like ended early passes.
 
 Database (a running MySQL or MariaDB; the user must be allowed to create
 databases):
@@ -38,9 +39,10 @@ Other:
                       downloads only small files.
   --keep              after the tests, leave the databases and the copies for a
                       closer look, and print how to run a shard again
-  --clean <run>       remove what --keep, or a killed run, left behind
-  --cache <dir>       default: ~/.cache/wp-phpunit-matrix. Every version is
-                      downloaded once.
+  --clean <run>       remove what --keep, or a killed run, left behind, on the
+                      database server of that run (password as above)
+  --cache <dir>       default: wp-phpunit-matrix in $XDG_CACHE_HOME or ~/.cache.
+                      Every version is downloaded once.
 
 Each shard has its own copy of WordPress, WooCommerce and the test library, and
 its own database. The plugin itself is not copied: the shards share its files.
@@ -102,6 +104,9 @@ class Stopped(Exception):
 
 
 stop_signal = None
+# Every process that this script starts inherits the lock of the run, so --clean
+# refuses a run whose tests go on after a kill -9 of this script.
+inherited = []
 
 
 def on_signal(number, _frame):
@@ -146,7 +151,7 @@ def kill_group(process):
 def start(command, **options):
     """Start a command in a session of its own. Ctrl-C reaches only this script,
     and the command can be stopped together with its children."""
-    return subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True, **options)
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=inherited, **options)
 
 
 def run(command, **options):
@@ -373,6 +378,7 @@ class Versions:
         name = "wordpress-tests-lib-" + self.wp
         path = os.path.join(self.cache.path, name)
         if os.path.isdir(path):
+            self.check_library(path)
             return path
         say("Downloading the test library of WordPress %s..." % self.wp)
         work = tempfile.mkdtemp(dir=self.work)
@@ -382,10 +388,14 @@ class Versions:
                                    url, os.path.join(work, part)])
             if code != 0:
                 raise Refused("could not export %s: %s" % (url, err or "svn exit %d" % code))
-        for file in ("includes/bootstrap.php", "includes/functions.php", "includes/install.php"):
-            if not os.path.isfile(os.path.join(work, file)):
-                raise Refused("the test library of WordPress %s has no %s" % (self.wp, file))
+        self.check_library(work)
         return self.cache.place(work, name)
+
+    @staticmethod
+    def check_library(path):
+        for file in ("includes/bootstrap.php", "includes/functions.php", "includes/install.php"):
+            if not os.path.isfile(os.path.join(path, file)):
+                raise Refused("the test library %s has no %s. Delete it and run this again" % (path, file))
 
 
 # --- one run -------------------------------------------------------------------
@@ -436,21 +446,40 @@ def copy_tree(source, target):
 
 
 class Database:
-    """The databases of one run. Their names are written to a file before they are
-    created, so that --clean finds them even after kill -9."""
+    """The databases of one run. Their names and their server are written to files
+    before they are created, so that --clean finds them even after kill -9."""
 
-    def __init__(self, directory, args, php):
+    def __init__(self, directory, php, host=None, user=None):
+        """Without host: the server that the run itself wrote down."""
         self.list = os.path.join(directory, "databases")
+        self.server = os.path.join(directory, "server.json")
         self.php = php
-        self.env = dict(os.environ, RUN_MATRIX_DB_HOST=args.db_host, RUN_MATRIX_DB_USER=args.db_user,
+        if host is None:
+            host, user = self.recorded(os.path.basename(directory))
+        self.host, self.user = host, user
+        self.env = dict(os.environ, RUN_MATRIX_DB_HOST=host, RUN_MATRIX_DB_USER=user,
                         RUN_MATRIX_DB_PASS=os.environ.get("RUN_MATRIX_DB_PASS", ""))
+
+    def recorded(self, run_id):
+        names = self.names()
+        for name in names:
+            if not re.fullmatch("wpmatrix_%s_[0-9]+" % run_id, name):
+                raise Refused("%s names %s, which is not a database of this run" % (self.list, name))
+        try:
+            data = json.loads(read_text(self.server))
+            return str(data["host"]), str(data["user"])
+        except (OSError, ValueError, KeyError, TypeError):
+            if names:
+                raise Refused("%s does not say on which server the databases %s are"
+                              % (self.server, " ".join(names)))
+            return "", ""
 
     def call(self, *arguments):
         # Not stopped by a signal: whether the database exists must be known.
         try:
             done = subprocess.run([self.php, HELPER] + list(arguments), env=self.env, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-                                  timeout=120)
+                                  pass_fds=inherited, timeout=120)
         except subprocess.TimeoutExpired:
             return 1, "MySQL gave no answer for 120 seconds"
         return done.returncode, done.stderr.decode("utf-8", "replace").strip()
@@ -469,6 +498,8 @@ class Database:
 
     def create(self, name):
         before = self.names()
+        with open(self.server, "w", encoding="utf-8") as file:
+            json.dump({"host": self.host, "user": self.user}, file)
         self.write(before + [name])
         code, err = self.call("db-create", name)
         if code == 3:
@@ -506,7 +537,7 @@ class Shard:
         self.started = None
         self.seconds = None
         self.problems = []
-        self.tests = self.assertions = self.skipped = 0
+        self.tests = self.assertions = self.skipped = self.warnings = 0
         self.summary = ""
 
     def prepare(self, wordpress, woocommerce, library, database, bootstrap, args, php):
@@ -541,9 +572,13 @@ class Shard:
                                  env=dict(os.environ, RUN_MATRIX_REPORT=self.report, **self.environment))
         self.started = time.monotonic()
 
-    def finish(self, versions):
+    def finish(self, versions, alone):
         self.seconds = time.monotonic() - self.started
+        # What a test left running in the background would use a dropped database.
+        kill_group(self.process)
         self.judge_result(self.process.returncode)
+        if not alone:
+            self.judge_dependencies()
         self.judge_loaded(versions)
 
     def judge_result(self, code):
@@ -557,13 +592,24 @@ class Shard:
             match = results[-1]
             self.tests = int(match.group(1) or match.group(3))
             self.assertions = int(match.group(2) or match.group(4))
-            skipped = re.search(r", Skipped: (\d+)", match.group(5) or "")
-            self.skipped = int(skipped.group(1)) if skipped else 0
+            self.skipped, self.warnings = (
+                int(found.group(1)) if found else 0
+                for found in (re.search(r", %s: (\d+)" % what, match.group(5) or "")
+                              for what in ("Skipped", "Warnings")))
             self.summary = match.group(0)
         elif "No tests executed!" in lines:
             self.summary = "No tests executed!"
         else:
             self.problems.append("no result line")
+
+    def judge_dependencies(self):
+        """run-matrix.php keeps the files together that it sees depend on each
+        other. PHPUnit does not run a test whose dependency is missing, and only
+        warns: exit 0."""
+        missing = re.search(r'This test depends on "([^"]+)" which does not exist', read_text(self.log))
+        if missing:
+            self.problems.append("a test was not run because it depends on %s, which may be in another shard: "
+                                 "use --shards 1" % missing.group(1))
 
     def judge_loaded(self, versions):
         try:
@@ -599,8 +645,13 @@ class Run:
         self.directory = os.path.join(runs, self.id)
         os.mkdir(self.directory, 0o700)
         self.lock = lock_run(self.directory)
-        self.database = Database(self.directory, args, php)
+        inherited.append(self.lock)
+        # For downloads. In the same file system as the cache, so a rename places them.
+        self.work = os.path.join(self.directory, "work")
+        os.mkdir(self.work)
+        self.database = Database(self.directory, php, args.db_host, args.db_user)
         self.shards = []
+        self.finished = False
 
     def stop(self):
         for shard in self.shards:
@@ -610,19 +661,36 @@ class Run:
     def remove(self, logs):
         """Drop the databases and delete the copies. The logs in the list stay."""
         if not self.database.drop():
-            logs = logs + [self.database.list]
+            logs = logs + [self.database.list, self.database.server]
         remove_directory(self.directory, logs)
-        self.lock.close()
+        os.close(self.lock)
+
+    def end(self, args, php):
+        self.stop()
+        shutil.rmtree(self.work, ignore_errors=True)
+        if args.keep and self.finished:
+            explain_keep(self, args, php)
+            os.close(self.lock)
+            return
+        failed = [shard for shard in self.shards if shard.problems] if self.finished else []
+        self.remove([shard.log for shard in failed])
+        if failed:
+            say("Full logs: " + " ".join(shlex.quote(shard.log) for shard in failed))
 
 
 def lock_run(directory):
     """Held while the run lasts, so that --clean does not take it for a left one."""
-    lock = open(os.path.join(directory, "lock"), "w")
+    path = os.path.join(directory, "lock")
+    try:
+        lock = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as error:
+        raise Refused("could not open %s: %s" % (path, error.strerror))
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        lock.close()
-        raise Refused("the run %s is still going on" % os.path.basename(directory))
+        os.close(lock)
+        raise Refused("the run %s is still going on, or something that it started is. To see what: lsof %s"
+                      % (os.path.basename(directory), shlex.quote(path)))
     return lock
 
 
@@ -699,8 +767,8 @@ def parse(argv):
     parser.add_argument("--php", default="php")
     parser.add_argument("--env", action="append", default=[])
     parser.add_argument("--shards", type=int)
-    parser.add_argument("--db-host", default="localhost")
-    parser.add_argument("--db-user", default="root")
+    parser.add_argument("--db-host")
+    parser.add_argument("--db-user")
     parser.add_argument("--cache")
     parser.add_argument("--clean")
     parser.add_argument("--dry-run", action="store_true")
@@ -720,8 +788,14 @@ def parse(argv):
     for item in args.env:
         if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", item):
             raise Refused("--env needs NAME=VALUE, got %s" % item)
+        if item.startswith("RUN_MATRIX_"):
+            raise Refused("--env cannot set %s: run-matrix.py uses it itself" % item.split("=", 1)[0])
         if "{wc}" in item and args.wc is None:
             raise Refused("--env %s uses {wc}, but --wc was not given" % item)
+    if args.clean is not None and (args.db_host is not None or args.db_user is not None):
+        raise Refused("--clean uses the server and the user of the run itself. Leave out --db-host and --db-user")
+    args.db_host = "localhost" if args.db_host is None else args.db_host
+    args.db_user = "root" if args.db_user is None else args.db_user
     args.cache = os.path.abspath(args.cache or os.path.join(
         os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "wp-phpunit-matrix"))
     return args
@@ -761,16 +835,16 @@ def clean(args):
     if not RUN_ID.fullmatch(args.clean):
         raise Refused("--clean needs the 12 characters of a run, got %s" % args.clean)
     directory = os.path.join(args.cache, "runs", args.clean)
-    if not os.path.isdir(directory):
+    if os.path.islink(directory) or not os.path.isdir(directory):
         raise Refused("there is no run %s in %s" % (args.clean, os.path.dirname(directory)))
     php, _version = find_php(args)
     lock = lock_run(directory)
-    database = Database(directory, args, php)
+    database = Database(directory, php)
     names = database.names()
     if not database.drop():
         raise Refused("the run %s was left as it is" % args.clean)
     remove_directory(directory, [])
-    lock.close()
+    os.close(lock)
     say("Removed the run %s (databases: %s)." % (args.clean, " ".join(names) or "none"))
     return 0
 
@@ -782,17 +856,17 @@ def main(argv):
     autoload = find_plugin(args)
     php, php_version = find_php(args)
     cache = Cache(args.cache)
-    work = tempfile.mkdtemp(prefix="download-", dir=cache.path)
+    this = Run(cache, args, php)
     try:
-        versions = Versions(args, cache, work, php_version)
+        versions = Versions(args, cache, this.work, php_version)
         say("WordPress %s%s, %s, PHP %s" % (
             versions.wp, versions.wp_note,
             "WooCommerce %s%s" % (versions.wc, versions.wc_note) if versions.wc else "no WooCommerce", php_version))
         if args.dry_run:
-            return show_shards(split(args, php, autoload, work), args)
-        return run_tests(args, php, autoload, versions, cache, work)
+            return show_shards(split(args, php, autoload, this.work), args)
+        return run_tests(this, args, php, autoload, versions)
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        this.end(args, php)
 
 
 def show_shards(data, args):
@@ -805,42 +879,29 @@ def show_shards(data, args):
     return 0
 
 
-def run_tests(args, php, autoload, versions, cache, work):
-    this = Run(cache, args, php)
-    finished = False
-    try:
-        this.database.check()
-        data = split(args, php, autoload, work, this.directory)
-        for note in data["notes"]:
-            say("NOTE: " + note)
-        wordpress, woocommerce, library = versions.download()
-        sizes = [len(files) for files in data["planned"]]
-        say("%d test files in %d shards (%s). Preparing run %s..."
-            % (len(data["files"]), len(sizes), " + ".join(map(str, sizes)), this.id))
-        for i in range(len(sizes)):
-            shard = Shard(i + 1, this.directory)
-            name = "wpmatrix_%s_%d" % (this.id, i + 1)
-            shard.prepare(wordpress, woocommerce, library, name, data["bootstrap"], args, php)
-            check_stop()
-            this.database.create(name)
-            this.shards.append(shard)
-        begun = time.monotonic()
-        for shard in this.shards:
-            check_stop()
-            shard.start(php, args.phpunit, args.options, args.root)
-        wait_for(this.shards, versions)
-        finished = True
-        return conclude(this, versions, time.monotonic() - begun)
-    finally:
-        this.stop()
-        failed = [shard for shard in this.shards if shard.problems] if finished else []
-        if args.keep and finished:
-            explain_keep(this, args, php)
-            this.lock.close()
-        else:
-            this.remove([shard.log for shard in failed])
-            if failed:
-                say("Full logs: " + " ".join(shlex.quote(shard.log) for shard in failed))
+def run_tests(this, args, php, autoload, versions):
+    this.database.check()
+    data = split(args, php, autoload, this.work, this.directory)
+    for note in data["notes"]:
+        say("NOTE: " + note)
+    wordpress, woocommerce, library = versions.download()
+    sizes = [len(files) for files in data["planned"]]
+    say("%d test files in %d shards (%s). Preparing run %s..."
+        % (len(data["files"]), len(sizes), " + ".join(map(str, sizes)), this.id))
+    for i in range(len(sizes)):
+        shard = Shard(i + 1, this.directory)
+        name = "wpmatrix_%s_%d" % (this.id, i + 1)
+        shard.prepare(wordpress, woocommerce, library, name, data["bootstrap"], args, php)
+        check_stop()
+        this.database.create(name)
+        this.shards.append(shard)
+    begun = time.monotonic()
+    for shard in this.shards:
+        check_stop()
+        shard.start(php, args.phpunit, args.options, args.root)
+    wait_for(this.shards, versions)
+    this.finished = True
+    return conclude(this, versions, time.monotonic() - begun)
 
 
 def wait_for(shards, versions):
@@ -850,7 +911,7 @@ def wait_for(shards, versions):
         for shard in list(waiting):
             if shard.process.poll() is not None:
                 waiting.remove(shard)
-                shard.finish(versions)
+                shard.finish(versions, len(shards) == 1)
                 say("shard %d: %s  %s  (%ds)" % (shard.number, "FAILED" if shard.problems else "ok",
                                                  shard.summary or "-", shard.seconds))
         time.sleep(0.05)
@@ -862,9 +923,10 @@ def conclude(this, versions, seconds):
         say("\n=== shard %d: %s ===" % (shard.number, "; ".join(shard.problems)))
         say(shard.tail())
     tests = sum(shard.tests for shard in this.shards)
-    say("\nTotal: %d tests, %d assertions, %d skipped in %d shards, %ds"
+    warnings = sum(shard.warnings for shard in this.shards)
+    say("\nTotal: %d tests, %d assertions, %d skipped%s in %d shards, %ds"
         % (tests, sum(shard.assertions for shard in this.shards), sum(shard.skipped for shard in this.shards),
-           len(this.shards), seconds))
+           ", %d warnings" % warnings if warnings else "", len(this.shards), seconds))
     if failed:
         say("FAILED: %d of %d shards (%s)" % (len(failed), len(this.shards),
                                               ", ".join(str(shard.number) for shard in failed)))
@@ -883,12 +945,28 @@ def explain_keep(this, args, php):
         words = ["%s=%s" % (name, shlex.quote(value)) for name, value in shard.environment.items()]
         command = " ".join(map(shlex.quote, shard.command(php, args.phpunit, args.options)))
         say("Shard %d again:\n  cd %s && env %s %s" % (shard.number, shlex.quote(args.root), " ".join(words), command))
-    say("Remove it (with the password in RUN_MATRIX_DB_PASS):\n  python3 %s --clean %s --cache %s --db-host %s --db-user %s" % (
-        shlex.quote(os.path.join(HERE, "run-matrix.py")), this.id, shlex.quote(args.cache),
-        shlex.quote(args.db_host), shlex.quote(args.db_user)))
+    say("Remove it (with the password in RUN_MATRIX_DB_PASS):\n  python3 %s --clean %s --cache %s" % (
+        shlex.quote(os.path.join(HERE, "run-matrix.py")), this.id, shlex.quote(args.cache)))
+
+
+def open_standard_streams():
+    """A closed stdin, stdout or stderr would give its number to the next file that
+    is opened, and Python has no object for it. And a character that the encoding
+    of the output does not have must not end the run."""
+    while True:
+        number = os.open(os.devnull, os.O_RDWR)
+        if number > 2:
+            os.close(number)
+            break
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+        else:
+            getattr(sys, name).reconfigure(errors="backslashreplace")
 
 
 if __name__ == "__main__":
+    open_standard_streams()
     for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"):
         # nohup ignores SIGHUP on purpose.
         if signal.getsignal(getattr(signal, name)) != signal.SIG_IGN:

@@ -244,7 +244,8 @@ It takes some seconds until the server accepts connections; until then the scrip
 
 - **Result**: exit 0 only when every shard passed and its process had loaded the versions asked for, from its own copy. Exit 1: a
   test failed, a process ended without a result, no test ran, or something else was loaded. Exit 2: nothing was run (a WordPress or
-  PHP older than WooCommerce requires, a version that does not exist, no database). All options: `run-matrix.py --help`.
+  PHP older than WooCommerce requires, a version that does not exist, no database), or the run broke off. All options:
+  `run-matrix.py --help`.
 - **"loaded WooCommerce X from …, not Y"**: the plugin's `tests/bootstrap.php` looks somewhere else. The script puts WooCommerce in
   `wp-content/plugins/woocommerce` of each copy and sets `WP_CORE_DIR`, `WP_TESTS_DIR` and `WC_DIR`. For a bootstrap that reads
   another variable, add for example `--env WC_PLUGIN_DIR='{wc}/woocommerce.php'`.
@@ -254,8 +255,15 @@ It takes some seconds until the server accepts connections; until then the scrip
   that passes divided and fails in one process. CI, which runs the suite in one process, has the last word.
 - **Looking closer**: a failed shard's full log stays under `~/.cache/wp-phpunit-matrix/runs/`. `--keep` also leaves the databases and
   the copies, and prints how to run one shard again and how to remove everything (`--clean`). After `kill -9`, `--clean` with the
-  name of the directory under `runs/` removes what was left.
+  name of the directory under `runs/` removes what was left. While tests of that run still go on, it refuses and names the command
+  that lists them; end them first.
+- **Files that stay together**: a file with `@depends Other_Test::test_a` goes into the shard of `Other_Test`. If PHPUnit still misses a
+  dependency, it only warns and skips the test; the script fails the run then and asks for `--shards 1`.
+- **The totals differ from a plain run**: a test file that loads another test file with `require` makes PHPUnit run the other one's
+  tests in both shards.
 - **Not isolated**: the plugin's own files. Tests that write into the plugin's directory can disturb each other.
+- `WP_TESTS_CONFIG_FILE_PATH`, `ABSPATH` and `DB_*` in `<const>` elements of the configuration are left out, with a note. A
+  configuration with its own `printerClass` may end in `no result line`, because the script reads the result that PHPUnit prints.
 - It does not work inside the wp-env containers. Logs and coverage reports of the configuration are not written.
 
 ## Verification

@@ -60,7 +60,7 @@ downloads() { LC_ALL=C grep -cE '\.zip$|/tests/phpunit/' "$STUB/urls"; }
 no_downloads() { [ "$(downloads)" -eq 0 ]; }
 databases() { [ "$(find "$STUB/db" -type f | wc -l)" -eq "$1" ]; }
 runs_left() { [ "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)" -eq "$1" ]; }
-no_leftovers() { databases 0 && runs_left 0 && [ -z "$(find "$CACHE" -maxdepth 1 -name 'download-*' 2>/dev/null)" ]; }
+no_leftovers() { databases 0 && runs_left 0; }
 # run ARGS...: in the plugin's directory. stdout in $OUT, stderr in $ERR, the status in $RC.
 run() {
 	: >"$STUB/urls"; : >"$STUB/started"; : >"$STUB/dbcalls"
@@ -88,7 +88,12 @@ if [ -n "${CURL_FAIL:-}" ] && [[ "$url" == *"$CURL_FAIL"* ]]; then
 	exit 18
 fi
 if [ -n "${CURL_500:-}" ] && [[ "$url" == *"$CURL_500"* ]]; then printf 500; exit 0; fi
-if [ -n "${CURL_HANG:-}" ] && [[ "$url" == *"$CURL_HANG"* ]]; then : >"$STUB/hanging"; sleep 60; fi
+if [ -n "${CURL_HANG:-}" ] && [[ "$url" == *"$CURL_HANG"* ]]; then
+	echo $$ >"$STUB/grandchild"
+	exec sleep 60
+fi
+# Another run is faster: it has the same version in place before this download ends.
+if [ -n "${CURL_RACE:-}" ] && [[ "$url" == *.zip ]]; then cp -R "$CURL_RACE" "${CURL_RACE%.other}"; fi
 file="$STUB/www/$(printf '%s' "$url" | tr -c 'A-Za-z0-9.\n-' '_')"
 if [ -f "$file" ]; then cp "$file" "$out"; printf 200; else echo "404 Not Found" >"$out"; printf 404; fi
 E
@@ -107,6 +112,16 @@ case "$url" in
 	*/data/) mkdir "$target" ;;
 esac
 E
+cat >"$W/bin/cp" <<'E'
+#!/usr/bin/env bash
+# A file system that cannot clone.
+if [ -n "${CP_NO_CLONE:-}" ]; then
+	case "$1 $2" in
+		*-cR* | *--reflink*) mkdir -p "${@: -1}/half"; echo "cp: clonefile failed: Not supported" >&2; exit 1 ;;
+	esac
+fi
+exec /bin/cp "$@"
+E
 cat >"$W/bin/php" <<'E'
 #!/usr/bin/env bash
 case "${2:-}" in
@@ -120,7 +135,11 @@ case "${2:-}" in
 			exit "${DB_FAIL_CODE:-1}"
 		fi
 		case "$command" in
-			db-create) : >"$STUB/db/$1" ;;
+			db-create)
+				: >"$STUB/db/$1"
+				if [ -n "${DB_LOST:-}" ]; then echo "MySQL server has gone away" >&2; exit 1; fi
+				if [ -n "${DB_KILL:-}" ]; then kill -9 "$PPID"; fi
+				;;
 			db-drop) for name in "$@"; do rm -f "$STUB/db/$name"; done ;;
 		esac
 		exit 0 ;;
@@ -157,7 +176,7 @@ cat >"$STUB/wp-settings.php" <<'E'
 <?php foreach ( $GLOBALS['fake_hooks'] ?? array() as $callback ) { $callback(); }
 E
 cat >"$STUB/class-woocommerce.php" <<'E'
-<?php class WooCommerce {} define( 'WC_VERSION', '%s' );
+<?php class WooCommerce {} define( 'WC_VERSION', strtok( '%s', '-' ) );
 E
 # site URL: the file that the stand-in for curl serves for URL
 site() { printf '%s' "$STUB/www/$(printf '%s' "$1" | tr -c 'A-Za-z0-9.\n-' '_')"; }
@@ -227,6 +246,7 @@ namespace PHPUnit\TextUI\XmlConfiguration {
 		function load( $file ) {
 			$document = new \DOMDocument();
 			$document->load( $file );
+			$document->xinclude();
 			$xpath    = new \DOMXPath( $document );
 			$absolute = function ( $path ) use ( $file ) { return '/' === $path[0] ? $path : dirname( $file ) . '/' . $path; };
 			$items    = function ( $query, $node ) use ( $xpath, $absolute ) {
@@ -271,7 +291,11 @@ cat >"$PLUGIN/vendor/bin/phpunit" <<'E'
 file_put_contents( getenv( 'STUB' ) . '/started', json_encode( array( 'argv' => $argv, 'cwd' => getcwd(), 'env' => getenv() ) ) . "\n", FILE_APPEND | LOCK_EX );
 $config   = simplexml_load_file( $argv[ array_search( '-c', $argv, true ) + 1 ] );
 $document = file_get_contents( $argv[ array_search( '-c', $argv, true ) + 1 ] );
+if ( getenv( 'OTHER_CONFIG' ) ) { define( 'WP_TESTS_CONFIG_FILE_PATH', getenv( 'OTHER_CONFIG' ) ); }
+if ( getenv( 'OTHER_CONSTANT' ) ) { define( getenv( 'OTHER_CONSTANT' ), 'wordpress_test' ); }
 include_once (string) $config['bootstrap'];
+if ( false !== getenv( 'RUN_MATRIX_REPORT' ) ) { echo "a child process would report\n"; }
+if ( isset( $config['defaultTestSuite'] ) ) { echo "No tests executed!\n"; exit( 0 ); }
 echo "PHPUnit 9.6.31 by Sebastian Bergmann and contributors.\n\n";
 $filter = '';
 foreach ( $argv as $i => $word ) {
@@ -290,6 +314,13 @@ foreach ( $config->testsuites->testsuite->file as $file ) {
 	$failed += substr_count( $text, 'FAILS' );
 	if ( false !== strpos( $text, 'EXIT0' ) ) { exit( 0 ); }
 	if ( false !== strpos( $text, 'DIES' ) ) { posix_kill( getmypid(), 9 ); }
+	if ( false !== strpos( $text, 'DEPENDS' ) ) {
+		echo "Time: 00:00.006, Memory: 6.00 MB\n\nThere was 1 warning:\n\n1) Example::test_b\nThis test depends on \"Base_Test::test_a\" which does not exist.\n\nWARNINGS!\nTests: 1, Assertions: 0, Warnings: 1.\n";
+		exit( 0 );
+	}
+	if ( false !== strpos( $text, 'JAPANESE' ) ) { echo "失敗しました\n"; exit( 1 ); }
+	if ( false !== strpos( $text, 'BACKGROUND' ) ) { exec( 'sh -c \'echo $$ > "$STUB/grandchild"; exec sleep 60\' > /dev/null 2>&1 &' ); }
+	if ( false !== strpos( $text, 'DEAF' ) ) { system( 'trap "" TERM; echo $$ > "$STUB/grandchild"; exec sleep 60' ); }
 	if ( false !== strpos( $text, 'HANGS' ) ) {
 		// A child of its own, as the test library starts install.php.
 		system( 'echo $$ > "$STUB/grandchild"; exec sleep 60' );
@@ -306,7 +337,8 @@ E
 # plugin: the plugin as it is at the start of a scenario. 5 files, 15 tests.
 plugin() {
 	rm -rf "$PLUGIN/tests" "$PLUGIN/phpunit.xml" "$PLUGIN/phpunit.xml.dist"
-	mkdir -p "$PLUGIN/tests/Unit/deep" "$PLUGIN/tests/Other"
+	mkdir -p "$PLUGIN/tests/Unit/deep" "$PLUGIN/tests/Other" "$PLUGIN/tests/Never"
+	tests 9 "$PLUGIN/tests/Never/test-future.php"
 	tests 5 "$PLUGIN/tests/Unit/test-a.php"
 	tests 4 "$PLUGIN/tests/Unit/test-b.php"
 	tests 3 "$PLUGIN/tests/Unit/deep/test-c.php"
@@ -316,23 +348,28 @@ plugin() {
 	tests 9 "$PLUGIN/tests/Unit/test-excluded.php"
 	cat >"$PLUGIN/phpunit.xml.dist" <<'E'
 <?xml version="1.0"?>
-<phpunit bootstrap="tests/bootstrap.php" colors="true" convertDeprecationsToExceptions="true" cacheResultFile=".cache/r" printerFile="tests/printer.php" failOnEmptyTestSuite="true">
+<phpunit bootstrap="tests/bootstrap.php" colors="true" convertDeprecationsToExceptions="true" cacheResultFile=".cache/r" printerFile="tests/printer.php" testSuiteLoaderFile="tests/loader.php" extensionsDirectory="tests/ext" failOnEmptyTestSuite="true">
   <testsuites>
     <testsuite name="unit">
       <directory prefix="test-" suffix=".php">./tests/Unit/</directory>
+      <directory prefix="test-" suffix=".php" phpVersion="99.0">tests/Never</directory>
+      <file phpVersion="99.0">tests/Never/test-future.php</file>
       <exclude>./tests/Unit/test-excluded.php</exclude>
     </testsuite>
     <testsuite name="other"><directory>tests/Other</directory></testsuite>
   </testsuites>
   <logging><junit outputFile="junit.xml"/></logging>
   <coverage><include><directory>includes</directory></include></coverage>
-  <extensions><extension class="E" file="tests/bootstrap.php"/><extension class="F" file="lib/on-include-path.php"/></extensions>
-  <php><includePath>tests/lib</includePath><env name="KEEP_ME" value="1"/></php>
+  <extensions><extension class="E" file="tests/bootstrap.php"/><extension class="F" file="lib/on-include-path.php"/><extension class="G"><arguments><directory>tests/data</directory></arguments></extension></extensions>
+  <listeners><listener class="L" file="tests/bootstrap.php"><arguments><file>tests/data/x</file></arguments></listener></listeners>
+  <php><includePath>tests/lib</includePath><env name="KEEP_ME" value="1"/><const name="KEEP_THIS" value="1"/><const name="DB_NAME" value="wordpress_test"/><const name="WP_TESTS_CONFIG_FILE_PATH" value="/usual/wp-tests-config.php"/></php>
 </phpunit>
 E
 	cat >"$PLUGIN/tests/bootstrap.php" <<'E'
 <?php
 $lib = getenv( 'OTHER_LIB' ) ?: getenv( 'WP_TESTS_DIR' );
+if ( getenv( 'OTHER_CORE' ) ) { define( 'ABSPATH', getenv( 'OTHER_CORE' ) . '/' ); }
+if ( getenv( 'OTHER_DB' ) ) { define( 'DB_NAME', getenv( 'OTHER_DB' ) ); }
 require_once $lib . '/includes/functions.php';
 tests_add_filter( 'muplugins_loaded', function () {
 	$wc = getenv( 'OTHER_WC' ) ?: getenv( 'WC_DIR' );
@@ -384,6 +421,9 @@ expect "a PHP older than WordPress requires" refused "WordPress 7.2 requires PHP
 woocommerce 11.6.0 7.1 8.9
 FAKE_PHP_VERSION=8.5.1 run --wp 7.2 --wc 11.6.0
 expect "a PHP older than WooCommerce requires" refused "WooCommerce 11.6.0 requires PHP 8.9 or later, and this is 8.5.1"
+woocommerce 11.5.9 7.2.0 7.4
+run --wp 7.2 --wc 11.5.9 --dry-run
+expect "7.2 is enough when 7.2.0 is required" status 0
 woocommerce 11.6.1 "" 7.4
 run --wp 7.2 --wc 11.6.1
 expect "a requirement that cannot be read is not taken for none" refused "could not read which WordPress WooCommerce 11.6.1 requires"
@@ -414,10 +454,19 @@ run --wp 7.1.5
 expect "a damaged archive" refused "the downloaded archive is damaged"
 wordpress 7.1.5 7.1.4
 run --wp 7.1.5
-expect "an archive with another version in it" refused "$(printf '%s' "$CACHE/download-")"
+expect "an archive with another version in it" refused "$CACHE/runs/"
 expect "...names both versions" err_has "says it is version 7.1.4, not 7.1.5"
 expect "...and is not kept" [ ! -e "$CACHE/wordpress-7.1.5" ]
 cp "$W/good.zip" "$(site https://wordpress.org/wordpress-7.1.5.zip)"
+mkdir -p "$CACHE/wordpress-tests-lib-7.1.5/includes"
+run --wp 7.1.5
+expect "a cached test library that is not complete" refused "the test library $CACHE/wordpress-tests-lib-7.1.5 has no includes/bootstrap.php. Delete it"
+rmdir "$CACHE/wordpress-tests-lib-7.1.5/includes" "$CACHE/wordpress-tests-lib-7.1.5"
+mv "$CACHE/wordpress-7.1.5" "$W/race.other"
+mv "$W/race.other" "$CACHE/wordpress-7.1.5.other"
+CURL_RACE="$CACHE/wordpress-7.1.5.other" run --wp 7.1.5 --shards 1
+expect "another run that downloads the same version first" status 0
+mv "$CACHE/wordpress-7.1.5.other" "$W/race.other"
 
 # --- a run that passes -----------------------------------------------------------------
 
@@ -429,6 +478,7 @@ expect "adds up the shards" out_like '^Total: 15 tests, 30 assertions, 0 skipped
 expect "the files of the shards add up" out_has "5 test files in 3 shards ("
 expect "notes the reports that are not written" out_has "NOTE: the log and coverage reports of phpunit.xml.dist are not written"
 expect "the test library is the one of the WordPress version" fetched "https://develop.svn.wordpress.org/tags/7.2/tests/phpunit/includes/"
+expect "...and the constants that each shard has of its own" out_line "NOTE: not taken from phpunit.xml.dist, because each shard has its own: DB_NAME, WP_TESTS_CONFIG_FILE_PATH"
 expect "three databases are created" [ "$(grep -c '^db-create wpmatrix_' "$STUB/dbcalls")" -eq 3 ]
 expect "with the given host, user and password" grep -qF "|127.0.0.1:10104|tester|pa\"ss'\\word" "$STUB/dbcalls"
 expect "nothing is left behind" no_leftovers
@@ -485,14 +535,20 @@ for n in (1, 2):
     assert root.get("convertDeprecationsToExceptions") == "true"
     assert root.get("cacheResultFile") == "%s/shard-%d.result.cache" % (kept, n)
     assert root.get("printerFile") == plugin + "/tests/printer.php", root.get("printerFile")
+    assert root.get("testSuiteLoaderFile") == plugin + "/tests/loader.php"
+    assert root.get("extensionsDirectory") == plugin + "/tests/ext"
+    assert root.find("listeners/listener").get("file") == plugin + "/tests/bootstrap.php"
+    assert root.find("listeners/listener/arguments/file").text == plugin + "/tests/data/x"
+    assert root.find("extensions/extension/arguments/directory").text == plugin + "/tests/data"
+    assert [e.get("name") for e in root.iter("const")] == ["KEEP_THIS"]
     assert root.get("bootstrap").endswith("/run-matrix-bootstrap.php")
     assert root.get("failOnEmptyTestSuite") is None
     assert root.find("logging") is None and root.find("coverage") is None
-    assert [e.get("file") for e in root.iter("extension")] == [plugin + "/tests/bootstrap.php", "lib/on-include-path.php"]
+    assert [e.get("file") for e in root.iter("extension")] == [plugin + "/tests/bootstrap.php", "lib/on-include-path.php", None]
     assert root.find("php/includePath").text == plugin + "/tests/lib"
     assert root.find("php/env").get("name") == "KEEP_ME"
     assert len(root.findall("testsuites")) == 1
-    files += [e.text for e in root.iter("file")]
+    files += [e.text for e in root.findall("testsuites/testsuite/file")]
 names = sorted(os.path.relpath(f, plugin) for f in files)
 assert names == ["tests/Other/EOtherTest.php", "tests/Unit/deep/test-c.php", "tests/Unit/test-a.php",
                  "tests/Unit/test-b.php", "tests/Unit/test-d.php"], names
@@ -506,17 +562,41 @@ constants() {
 		"$KEPT/lib2/wp-tests-config.php" "wpmatrix_${ID}_2" "$KEPT/core2/"
 }
 expect "the config of a shard names its own database and WordPress" constants
+php_binary() { [ "$("$REAL_PHP" -r 'include $argv[1]; echo shell_exec( WP_PHP_BINARY . " -r \"echo 42;\"" );' "$KEPT/lib2/wp-tests-config.php")" = 42 ]; }
+expect "...and a PHP that the test library can start from a shell" php_binary
+expect "...and the work directory is gone" [ ! -e "$KEPT/work" ]
+expect "only the main process reports" not grep -q 'would report' "$KEPT/shard-1.log"
 AGAIN="$(grep -A1 '^Shard 2 again:' "$W/out" | tail -n 1)"
 OUT="$(bash -c "$AGAIN" 2>&1)"
 RC=$?
 expect "the printed command runs the shard again" out_like '^OK \([78] tests'
 CLEAN="$(grep -A1 '^Remove it' "$W/out" | tail -n 1)"
-exec 9>"$KEPT/lock"
-"$PYTHON" -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' 9>&9
+echo precious >"$W/precious"
+mv "$KEPT/lock" "$W/saved"
+ln -s "$W/precious" "$KEPT/lock"
 run --clean "$ID"
-expect "--clean refuses a run that is going on" refused "the run $ID is still going on"
-expect "...and removes nothing" databases 2
-exec 9>&-
+expect "--clean: a lock that is a link" refused "could not open $KEPT/lock"
+expect "...does not empty what it points to" grep -qx precious "$W/precious"
+mv -f "$W/saved" "$KEPT/lock"
+mv "$KEPT/databases" "$W/saved"
+echo wpmatrix_0123456789ab_1 >"$KEPT/databases"
+run --clean "$ID"
+expect "--clean: the database of another run" refused "$KEPT/databases names wpmatrix_0123456789ab_1, which is not a database of this run"
+mv -f "$W/saved" "$KEPT/databases"
+mv "$KEPT/server.json" "$W/saved"
+run --clean "$ID"
+expect "--clean: a run that does not say where its databases are" refused "$KEPT/server.json does not say on which server"
+mv "$W/saved" "$KEPT/server.json"
+run --clean "$ID" --db-host elsewhere
+expect "--clean takes no other server" refused "--clean uses the server and the user of the run itself"
+expect "...and nothing was removed by any of these" databases 2
+mkdir "$W/linked"
+touch "$W/linked/precious"
+ln -s "$W/linked" "$CACHE/runs/0123456789ab"
+run --clean 0123456789ab
+expect "--clean: a link is not a run" refused "there is no run 0123456789ab"
+expect "...and what it points to stays" [ -e "$W/linked/precious" ]
+unlink "$CACHE/runs/0123456789ab"
 DB_FAIL=db-drop run --clean "$ID"
 expect "--clean: a failed drop" refused "the run $ID was left as it is"
 expect "...leaves the directory" [ -d "$KEPT/core2" ]
@@ -524,6 +604,15 @@ OUT="$(bash -c "$CLEAN" 2>&1)"
 RC=$?
 expect "the printed command removes the run" out_has "Removed the run $ID (databases: wpmatrix_${ID}_1 wpmatrix_${ID}_2)."
 expect "...all of it" no_leftovers
+PASSWORD="it's \\"
+RUN_MATRIX_DB_PASS="$PASSWORD" run --wp 7.2 --shards 1 --keep --db-host 127.0.0.1:10104 --db-user tester
+KEPT="$(sed -n 's/^Kept: //p' "$W/out")"
+ID="$(basename "$KEPT")"
+expect "the config holds the password as it is" "$REAL_PHP" -r 'include $argv[1]; exit( DB_PASSWORD === $argv[2] && DB_USER === "tester" ? 0 : 1 );' "$KEPT/lib1/wp-tests-config.php" "$PASSWORD"
+run --clean "$ID"
+expect "--clean connects to the server of the run" grep -qE "^db-drop wpmatrix_${ID}_1\|127.0.0.1:10104\|tester\|" "$STUB/dbcalls"
+CP_NO_CLONE=1 run --wp 7.2 --shards 1
+expect "a file system that cannot clone" status 0
 run --clean "$ID"
 expect "--clean: a run that is not there" refused "there is no run $ID"
 run --clean ..
@@ -534,6 +623,48 @@ ORDER="$(LC_ALL=C grep '^  tests/' <<<"$OUT" | tr -d '\n')"
 expect "one shard runs the files in PHPUnit's order" [ "$ORDER" = "  tests/Unit/deep/test-c.php  tests/Unit/test-a.php  tests/Unit/test-b.php  tests/Unit/test-d.php  tests/Other/EOtherTest.php" ]
 run --wp 7.2 --testsuite other --shards 2
 expect "--testsuite" out_has "1 test files in 1 shards (1)"
+cp "$PLUGIN/phpunit.xml.dist" "$W/dist"
+echo '<?xml version="1.0"?><testsuites><testsuite name="other"><directory>tests/Other</directory></testsuite></testsuites>' >"$PLUGIN/suites.xml"
+echo '<?xml version="1.0"?><phpunit bootstrap="tests/bootstrap.php" defaultTestSuite="other"><xi:include xmlns:xi="http://www.w3.org/2001/XInclude" href="suites.xml"/></phpunit>' >"$PLUGIN/phpunit.xml.dist"
+run --wp 7.2
+expect "a configuration that includes another file" out_like '^Total: 1 tests, '
+sed 's#<file phpVersion="99.0">tests/Never/test-future.php#<file>tests/Never/gone.php#' "$W/dist" >"$PLUGIN/phpunit.xml.dist"
+run --wp 7.2
+expect "a test file that is not there" refused "could not divide the tests: the test file $PLUGIN/tests/Never/gone.php does not exist"
+cp "$W/dist" "$PLUGIN/phpunit.xml.dist"
+# Without the annotation the two would be in different shards: they are the heaviest.
+together() {
+	"$PYTHON" - "$W/out" <<'E'
+import sys
+shards = open(sys.argv[1]).read().split("\nshard ")[1:]
+assert len(shards) == 4, len(shards)
+assert any("test-a.php" in s and "test-b.php" in s for s in shards), shards
+E
+}
+for annotation in '@depends A_Test::test_1' '@depends clone \Name\Space\A_Test::test_1' '@depends !shallowClone a_test::class'; do
+	tests 5 "$PLUGIN/tests/Unit/test-a.php" "
+final class A_Test extends Base {"
+	tests 4 "$PLUGIN/tests/Unit/test-b.php" "$annotation"
+	run --wp 7.2 --shards 5 --dry-run
+	expect "files stay together: $annotation" together
+done
+plugin
+# The last file is the heaviest: in the order of the files it would come on top of two others.
+for file in Unit/test-a Unit/test-b Unit/deep/test-c Unit/test-d; do tests 1 "$PLUGIN/tests/$file.php"; done
+tests 6 "$PLUGIN/tests/Other/EOtherTest.php"
+run --wp 7.2 --shards 2 --dry-run
+expect "the heaviest file is placed first" out_line "shard 1: 1 files, 6"
+plugin
+tests 4 "$PLUGIN/tests/Unit/test-b.php" DEPENDS
+run --wp 7.2 --shards 2
+expect "a test that misses its dependency fails the run" out_has "a test was not run because it depends on Base_Test::test_a, which may be in another shard: use --shards 1 ==="
+expect "...with exit 1" status 1
+run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
+expect "--clean removes the log of a failed shard too" no_leftovers
+run --wp 7.2 --shards 1
+expect "...but in one shard it is the plugin's own matter" status 0
+expect "...and the warnings are counted" out_like '^Total: 1 tests, 0 assertions, 0 skipped, 1 warnings in 1 shards, '
+plugin
 run --wp 7.2 --testsuite unit,nope
 expect "--testsuite: an unknown name" refused 'could not divide the tests: there is no test suite "nope" (there is: unit, other)'
 sed -i.bak 's/<phpunit /<phpunit defaultTestSuite="other" /' "$PLUGIN/phpunit.xml.dist"
@@ -599,6 +730,14 @@ tests 4 "$PLUGIN/tests/Unit/test-b.php"
 PHPUNIT_EXIT=3 run --wp 7.2 --shards 1
 expect "an OK with another exit status" out_line "=== shard 1: exit 3 ==="
 expect "...fails" status 1
+tests 4 "$PLUGIN/tests/Unit/test-b.php" JAPANESE
+PYTHONIOENCODING=ascii run --wp 7.2 --shards 2
+expect "a log that the output cannot show" status 1
+expect "...is shown escaped" out_has '\u5931\u6557'
+plugin
+(cd "$PLUGIN" && "$PYTHON" -B "$SCRIPT" --wp 7.2 --shards 2 0<&- >&- 2>&-)
+RC=$?
+expect "closed standard streams do not change the result" status 0
 tests 2 "$PLUGIN/tests/Unit/test-d.php" SKIP
 run --wp 7.2 --shards 2
 expect "skipped tests are counted, in colour too" out_like '^Total: 15 tests, 30 assertions, 1 skipped in 2 shards'
@@ -638,6 +777,14 @@ NO_WC=1 run --wp 7.2 --wc 11.4.2 --shards 1
 expect "WooCommerce is not loaded at all" out_has "=== shard 1: loaded no WooCommerce, not 11.4.2 from "
 OTHER_WC="$W/usual/woocommerce" run --wp 7.2 --shards 1
 expect "WooCommerce without --wc" out_has "loaded WooCommerce 11.4.2 from $W/usual/woocommerce, not none (--wc was not given)"
+cp -R "$CACHE/wordpress-7.1.5" "$W/usual/old"
+cp -R "$CACHE/wordpress-7.2" "$W/usual/core"
+OTHER_CORE="$W/usual/old" run --wp 7.2 --shards 1
+expect "another WordPress" out_has "loaded WordPress 7.1.5 from $W/usual/old, not 7.2 from $CACHE/runs/"
+OTHER_CORE="$W/usual/core" run --wp 7.2 --shards 1
+expect "the same WordPress from elsewhere" out_has "loaded WordPress 7.2 from $W/usual/core, not 7.2 from $CACHE/runs/"
+OTHER_DB=wordpress_test run --wp 7.2 --shards 1
+expect "a bootstrap that names another database" out_has "used the database wordpress_test, not wpmatrix_"
 NO_WP=1 run --wp 7.2 --shards 1
 expect "WordPress is not loaded" out_has "=== shard 1: loaded no WordPress, not 7.2 from "
 mkdir "$W/usual/lib"
@@ -649,6 +796,15 @@ expect "...but its config, and so its database, is never used" [ ! -e "$STUB/usu
 run --wp 7.2 --wc 11.4.2 --shards 1 --env OTHER_WC='{core}/wp-content/plugins/woocommerce' --env PLAIN='a=b {lib}'
 expect "--env" status 0
 expect "...takes a value with = in it" grep -qE '"PLAIN":"a=b [^"]*lib1"' "$STUB/started"
+run --wp 7.2 --env RUN_MATRIX_CONFIG=/usual/wp-tests-config.php
+expect "--env does not replace the config of the shard" refused "--env cannot set RUN_MATRIX_CONFIG"
+OTHER_CONFIG=/usual/wp-tests-config.php run --wp 7.2 --shards 1
+expect "another config that is named before the bootstrap stops it" out_line "WP_TESTS_CONFIG_FILE_PATH is /usual/wp-tests-config.php already: the tests would use another database."
+expect "...exit 1" status 1
+for constant in DB_NAME DB_HOST ABSPATH; do
+	OTHER_CONSTANT=$constant run --wp 7.2 --shards 1
+	expect "...and so does $constant" out_line "$constant is defined already: the tests would use another database or WordPress."
+done
 run --wp 7.2 --env NOVALUE
 expect "--env without =" refused "--env needs NAME=VALUE, got NOVALUE"
 run --wp 7.2 --env A='{wc}'
@@ -674,6 +830,19 @@ DB_FAIL=db-create DB_FAIL_NAME=_2 DB_FAIL_CODE=3 run --wp 7.2 --shards 3
 expect "a database that exists already" refused "MySQL says no"
 not_dropped() { grep -q '^db-drop .*_1|' "$STUB/dbcalls" && ! grep -qE '^db-drop .*_2[ |]' "$STUB/dbcalls"; }
 expect "...is not dropped" not_dropped
+DB_LOST=1 run --wp 7.2 --shards 2
+expect "a database whose creation was not confirmed" refused "MySQL server has gone away"
+expect "...is dropped too" no_leftovers
+DB_KILL=1 run --wp 7.2 --shards 2
+expect "kill -9 while a database is created" databases 1
+run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
+expect "...--clean finds it" no_leftovers
+HELPER="$(dirname "$SCRIPT")/run-matrix.php"
+for command in db-create db-drop; do
+	OUT="$("$REAL_PHP" "$HELPER" $command wordpress_test 2>&1)"
+	RC=$?
+	expect "$command: another name is refused before a connection" [ "$RC$OUT" = "1wordpress_test is not the name of a database of run-matrix.py" ]
+done
 DB_FAIL=db-drop run --wp 7.2 --shards 2
 expect "a failed drop does not change the result" status 0
 expect "...but is reported" err_has "may be left: MySQL says no"
@@ -696,7 +865,7 @@ def default():
         signal.signal(s, signal.SIG_DFL)
 p = subprocess.Popen([sys.executable, "-B", script] + sys.argv[5:], preexec_fn=default)
 limit = time.monotonic() + 30
-while not (os.path.exists(wait_for) and os.path.getsize(wait_for) >= (2 if "grandchild" in wait_for else 0)):
+while os.path.getsize(wait_for) < 2:
     if p.poll() is not None or time.monotonic() > limit:
         sys.exit("never got to " + wait_for)
     time.sleep(0.02)
@@ -716,7 +885,7 @@ sys.exit(p.returncode if p.returncode >= 0 else 250)
 E
 signalled() {
 	: >"$STUB/urls"; : >"$STUB/started"; : >"$STUB/dbcalls"
-	rm -f "$STUB/grandchild" "$STUB/hanging"
+	: >"$STUB/grandchild"
 	(cd "$PLUGIN" && exec "$PYTHON" -B "$W/signalled.py" "$1" "$2" "$3" "$SCRIPT" "${@:4}") >"$W/out" 2>"$W/err"
 	RC=$?
 	OUT="$(cat "$W/out")"
@@ -743,13 +912,37 @@ expect "a second Ctrl-C does not stop the clean-up" no_leftovers
 expect "...exit 130" status 130
 signalled SIGTERM "$STUB/grandchild" once --wp 7.2 --shards 3 --keep
 expect "--keep does not keep a stopped run" no_leftovers
-CURL_HANG=woocommerce.11.4.2.zip signalled SIGTERM "$STUB/hanging" once --wp 7.2 --wc 11.4.2
+signalled SIGKILL "$STUB/grandchild" once --wp 7.2 --shards 3
+ID="$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
+run --clean "$ID"
+expect "kill -9: --clean refuses while the tests go on" refused "the run $ID is still going on, or something that it started is. To see what: lsof "
+expect "...and leaves the databases" databases 3
+kill "$(cat "$STUB/grandchild")"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	run --clean "$ID"
+	[ "$RC" -eq 0 ] && break
+	sleep 0.3
+done
+expect "...and removes all of it after they ended" no_leftovers
+tests 2 "$PLUGIN/tests/Unit/test-d.php" DEAF
+signalled SIGTERM "$STUB/grandchild" once --wp 7.2 --shards 1
+expect "a process that ignores SIGTERM is killed" gone
+tests 2 "$PLUGIN/tests/Unit/test-d.php" BACKGROUND
+: >"$STUB/grandchild"
+run --wp 7.2 --shards 1
+expect "what a test leaves in the background" status 0
+expect "...is stopped" gone
+plugin
+CURL_HANG=woocommerce.11.4.2.zip signalled SIGTERM "$STUB/grandchild" once --wp 7.2 --wc 11.4.2
 expect "SIGTERM during a download: exit 143" status 143
+expect "...curl is stopped" gone
 expect "...nothing is left" no_leftovers
 expect "...and no half version" [ ! -e "$CACHE/woocommerce-11.4.2" ]
 plugin
-(cd "$PLUGIN" && "$PYTHON" -B "$SCRIPT" --wp 7.2 --shards 2 2>/dev/null | true)
-expect "a closed stdout leaves nothing behind" no_leftovers
+(cd "$PLUGIN" && { "$PYTHON" -B "$SCRIPT" --wp 7.2 --shards 2 2>/dev/null; echo $? >"$W/status"; } | true)
+RC="$(cat "$W/status")"
+expect "a reader that went away does not change the result" status 0
+expect "...and nothing is left behind" no_leftovers
 
 echo
 echo "passed: $PASS, failed: $FAIL"
