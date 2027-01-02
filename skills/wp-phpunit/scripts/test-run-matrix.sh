@@ -7,7 +7,8 @@
 # itself, and vendor/ holds stand-ins for PHPUnit's configuration loader and for
 # phpunit, whose output was copied from PHPUnit 9.6.31.
 # The helper functions are called through expect.
-# shellcheck disable=SC2329
+# Code for PHP, Python and sh stands in single quotes.
+# shellcheck disable=SC2329,SC2016
 set -uo pipefail
 
 SCRIPT="${1:-$(cd "$(dirname "$0")" && pwd)/run-matrix.py}"
@@ -152,9 +153,12 @@ require_once $config_file_path;
 require_once __DIR__ . '/functions.php';
 require_once ABSPATH . 'wp-settings.php';
 E
-WORDPRESS_SETTINGS='<?php foreach ( $GLOBALS["fake_hooks"] ?? array() as $callback ) { $callback(); }'
-WOOCOMMERCE_CLASS='<?php class WooCommerce {} define( "WC_VERSION", "%s" );'
-export WORDPRESS_SETTINGS WOOCOMMERCE_CLASS
+cat >"$STUB/wp-settings.php" <<'E'
+<?php foreach ( $GLOBALS['fake_hooks'] ?? array() as $callback ) { $callback(); }
+E
+cat >"$STUB/class-woocommerce.php" <<'E'
+<?php class WooCommerce {} define( 'WC_VERSION', '%s' );
+E
 # site URL: the file that the stand-in for curl serves for URL
 site() { printf '%s' "$STUB/www/$(printf '%s' "$1" | tr -c 'A-Za-z0-9.\n-' '_')"; }
 # wordpress VERSION [VERSION-IN-THE-ARCHIVE]
@@ -163,7 +167,7 @@ wordpress() {
 		>"$(site "https://develop.svn.wordpress.org/tags/$1/src/wp-includes/version.php")"
 	"$PYTHON" -c 'import os, sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
-    z.writestr("wordpress/wp-settings.php", os.environ["WORDPRESS_SETTINGS"])
+    z.writestr("wordpress/wp-settings.php", open(os.environ["STUB"] + "/wp-settings.php").read())
     z.writestr("wordpress/wp-includes/version.php", "<?php\n$wp_version = \x27%s\x27;\n$required_php_version = \x277.4\x27;\n" % sys.argv[2])
     z.writestr("wordpress/wp-content/plugins/index.php", "<?php\n")' \
 		"$(site "https://wordpress.org/wordpress-$1.zip")" "${2:-$1}"
@@ -176,7 +180,7 @@ woocommerce() {
 	"$PYTHON" -c 'import os, sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
     z.writestr("woocommerce/woocommerce.php", sys.argv[3])
-    z.writestr("woocommerce/includes/class-woocommerce.php", os.environ["WOOCOMMERCE_CLASS"] % sys.argv[2])' \
+    z.writestr("woocommerce/includes/class-woocommerce.php", open(os.environ["STUB"] + "/class-woocommerce.php").read() % sys.argv[2])' \
 		"$(site "https://downloads.wordpress.org/plugin/woocommerce.$1.zip")" "$1" "$head"
 }
 WP_API="$(site 'https://api.wordpress.org/core/version-check/1.7/')"
@@ -559,6 +563,11 @@ expect "no configuration" refused "there is no PHPUnit configuration at $PLUGIN/
 plugin
 run --wp 7.2 --phpunit "$W/nowhere/bin/phpunit"
 expect "no PHPUnit" refused "$W/nowhere/bin/phpunit is missing"
+run --wp 7.2 --cache "$W/bin/curl/cache"
+expect "a cache that cannot be made is not a failed test" refused "[Errno "
+SPLIT_EDIT='del d["files"]' run --wp 7.2
+expect "an unexpected error is not a failed test" status 2
+expect "...and leaves nothing behind" no_leftovers
 for n in 0 17; do
 	run --wp 7.2 --shards $n
 	expect "--shards $n" refused "--shards must be 1 to 16, got $n"
@@ -663,7 +672,7 @@ expect "the second database cannot be created" refused "MySQL says no"
 expect "...the first is dropped" no_leftovers
 DB_FAIL=db-create DB_FAIL_NAME=_2 DB_FAIL_CODE=3 run --wp 7.2 --shards 3
 expect "a database that exists already" refused "MySQL says no"
-not_dropped() { grep -q '^db-drop .*_1|' "$STUB/dbcalls" && ! grep -q '^db-drop .*_2' "$STUB/dbcalls"; }
+not_dropped() { grep -q '^db-drop .*_1|' "$STUB/dbcalls" && ! grep -qE '^db-drop .*_2[ |]' "$STUB/dbcalls"; }
 expect "...is not dropped" not_dropped
 DB_FAIL=db-drop run --wp 7.2 --shards 2
 expect "a failed drop does not change the result" status 0

@@ -49,7 +49,7 @@ and from where. Anything else than what was asked for fails the run.
 
 Exit status: 0 every shard passed; 1 a test failed, a shard gave no result, no
 test ran, or something else was loaded; 2 nothing was run (a refused combination,
-a failed download, no database); 128+n stopped by signal n.
+a failed download, no database) or the run broke off; 128+n stopped by signal n.
 """
 import argparse
 import fcntl
@@ -64,6 +64,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -900,6 +901,13 @@ if __name__ == "__main__":
     except Stopped:
         warn("stopped by %s" % signal.Signals(stop_signal).name)
         status = 128 + stop_signal
+    except OSError as error:
+        warn(str(error))
+        status = 2
+    except Exception:
+        # Python would end with 1, which means that a test failed.
+        traceback.print_exc()
+        status = 2
     try:
         sys.stdout.flush()
     except OSError:
