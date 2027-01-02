@@ -328,8 +328,11 @@ scene; check
 expect "no option but --rev: DONE (the slug comes from the log)" ends 0 DONE
 scene; run_json '.jobs += [{"databaseId":73,"name":"Notify","conclusion":"skipped"}]'; echo '[]' >"$FAKE/annotations.73"; check
 expect "a skipped job has no log, and that is no gap" ends 0 DONE
-scene; run_json '.jobs[0].conclusion = "failure"'; check
-expect "a job that failed in a run that succeeded (continue-on-error) is noted" has_line "NOTE    'Build ZIP' ended with: failure"
+for conclusion in failure cancelled timed_out; do
+	scene; run_json ".jobs[1].conclusion = \"$conclusion\""; check
+	expect "a job that ended with ${conclusion} in a run that succeeded (continue-on-error)" says 1 FAIL "'SVN Deploy' ended with: ${conclusion}"
+	expect "... and that is the only item" only_fail
+done
 
 # ---- check: the fixed items ----------------------------------------------------------------------
 echo "check, the fixed items:"

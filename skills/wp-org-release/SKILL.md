@@ -325,8 +325,8 @@ a `'` inside a value as `'\''`:
    ```
 
 `check` prints one line per item, `OK`, `FAIL` or `UNKNOWN` (could not be judged), and ends with `DONE` (exit 0),
-`FAIL` (1) or `UNKNOWN` (2). It looks at the run's conclusion and event, the branch's tip, the "already published"
-line (exactly one), "Committed revision" (none), annotations of the level warning or failure (none) and the last
+`FAIL` (1) or `UNKNOWN` (2). It looks at the conclusions of the run and of each job that was not skipped,
+the event, the branch's tip, the "already published" line (exactly one), "Committed revision" (none), annotations of the level warning or failure (none) and the last
 changed revision of the plugin's SVN directory (still `REV`), and prints each job's `GITHUB_TOKEN` permissions for
 you to read. Add what the change is about; each option can be given more than once:
 

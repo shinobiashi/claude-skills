@@ -7,7 +7,7 @@
 ### Added
 - `wp-org-release`: `scripts/deploy-trial.sh` を足した（issue #90）。WordPress.org へ配るワークフローを変えたとき、マージの前にブランチから、公開済みの版で試しに動かす。その前後の確認をする。読むだけで、ワークフローの実行はしない。
   `pre <slug> <版>` は、`tags/<版>/` が SVN にあるかを調べる。無ければ「本当に公開される」と出して exit 1。あれば、trunk の `Stable tag` と、SVN の最後の変更の番号（`REV=`）を出す。slug と版の形は、問い合わせる前に調べる（版が空だと `tags/` そのものを見て、いつも「ある」になる）。
-  `check <run-id> --rev <n>` は、run の結論と event、`already published` の行が 1 つあること、`Committed revision` の行が無いこと、warning・failure の annotation が無いこと、SVN の番号が変わっていないことを見て、ジョブごとの `GITHUB_TOKEN` の権限を出す。`--ref`（ブランチの先端で走ったか）・`--slug`・`--version` と、リポジトリごとの検査（`--secrets-only-in`・`--forbid`・`--expect`・`--same`）を足せる。項目ごとに `OK`・`FAIL`・`UNKNOWN` を出し、exit は 0・1・2。
+  `check <run-id> --rev <n>` は、run とジョブの結論（skip されたジョブは除く）と event、`already published` の行が 1 つあること、`Committed revision` の行が無いこと、warning・failure の annotation が無いこと、SVN の番号が変わっていないことを見て、ジョブごとの `GITHUB_TOKEN` の権限を出す。`--ref`（ブランチの先端で走ったか）・`--slug`・`--version` と、リポジトリごとの検査（`--secrets-only-in`・`--forbid`・`--expect`・`--same`）を足せる。項目ごとに `OK`・`FAIL`・`UNKNOWN` を出し、exit は 0・1・2。
   SKILL.md に手順 8（前提、実行のたびに承認を取ること、試しでは分からないこと）を、`wp-github-actions` の `release-workflow.md` にその案内を足した。
   issue の案から変えた点: 判定できない項目は `UNKNOWN`（exit 2）にする（run に無いジョブ名、ログの無いジョブ、消えたブランチなど）。`--same` は、2 つ以上のジョブに値が無ければ `FAIL`。ログに写される `run:` のスクリプトの行は、`--forbid` だけが見る。`--version` を足した。ログは `gh run view --log` でなく、ジョブごとの API（`gh api`）で取る。gh 2.102 の `gh run view --log` は、スクリプトの行を見分ける色の印を別の文字に変え、64 KB を超える行の後ろを、何も言わずに落とすため。
   できないこと: rsync・assets・`svn commit` は試せない。`SVN_USERNAME`・`SVN_PASSWORD` 以外の名前や `with:` で渡した資格情報は見ない。再実行した run は、最後の回だけを読む。`deploy.sh` の文言（2.3.0 で確かめた）が変わると `FAIL` になる。同じ名前のジョブは 1 つとして読む。手順の名前は見ない（ログに無い）。1 つの run で 2 つのプラグインを配るワークフローは、`already published` が 2 行になるので、いつも `FAIL` になる。

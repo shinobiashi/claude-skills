@@ -16,7 +16,8 @@
 #   the plugin's SVN directory, for check --rev.
 #
 # check: after the run, in the repository of the workflow (or with GH_REPO=OWNER/REPO). One line per item:
-#   - the run was started by workflow_dispatch and succeeded; with --ref, it ran that branch's tip
+#   - the run was started by workflow_dispatch and succeeded, and so did each job that was not skipped;
+#     with --ref, it ran that branch's tip
 #   - each job's GITHUB_TOKEN permissions (printed, not judged)
 #   - deploy.sh's "already published" line is there exactly once (with --version / --slug: for those),
 #     and no "Committed revision" line is
@@ -425,7 +426,7 @@ load_log() {
 		case "$conclusion" in
 			skipped) continue ;; # it has no log
 			success) ;;
-			*) say NOTE "'${name}' ended with: ${conclusion}" ;;
+			*) fail "'${name}' ended with: ${conclusion}" ;; # the run can succeed all the same (continue-on-error)
 		esac
 		if ! job_log "$id"; then
 			unknown "the log of '${name}' could not be read: $(first_line "$WORK/err")"
