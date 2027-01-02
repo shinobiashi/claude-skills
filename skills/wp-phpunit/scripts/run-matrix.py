@@ -532,7 +532,7 @@ class Shard:
         self.config = os.path.join(directory, "shard-%d.xml" % number)
         self.log = os.path.join(directory, "shard-%d.log" % number)
         self.report = os.path.join(directory, "shard-%d.json" % number)
-        self.plan = os.path.join(directory, "shard-%d.plan.json" % number)
+        self.missing = os.path.join(directory, "shard-%d.missing.json" % number)
         self.woocommerce = None
         self.database = None
         self.environment = {}
@@ -545,9 +545,6 @@ class Shard:
 
     def prepare(self, wordpress, woocommerce, library, database, data, args, php):
         self.database = database
-        mine = data["planned"][self.number - 1]
-        with open(self.plan, "w", encoding="utf-8") as file:
-            json.dump({"here": mine, "elsewhere": sorted(set(data["files"]) - set(mine))}, file)
         copy_tree(wordpress, self.core)
         copy_tree(library, self.lib)
         if woocommerce:
@@ -575,16 +572,17 @@ class Shard:
         with open(self.log, "wb") as log:
             self.process = start(self.command(php, phpunit, options), cwd=root, stdout=log,
                                  stderr=subprocess.STDOUT,
-                                 env=dict(os.environ, RUN_MATRIX_REPORT=self.report, RUN_MATRIX_PLAN=self.plan,
-                                          **self.environment))
+                                 env=dict(os.environ, RUN_MATRIX_REPORT=self.report, **self.environment))
         self.started = time.monotonic()
 
-    def finish(self, versions):
+    def finish(self, versions, alone):
         self.seconds = time.monotonic() - self.started
         # What a test left running in the background would use a dropped database.
         kill_group(self.process)
         self.judge_result(self.process.returncode)
         self.judge_loaded(versions)
+        if not alone:
+            self.judge_dependencies()
 
     def judge_result(self, code):
         """Both the exit status and the result line: a test that calls exit( 0 )
@@ -622,16 +620,24 @@ class Shard:
             self.problems.append("loaded %s, not %s" % (
                 "%s %s from %s" % (label, got, where) if got else "no " + label,
                 "%s from %s" % (want, place) if want else "none (--wc was not given)"))
-        # run-matrix.php keeps the files together that it sees depend on each other.
-        # PHPUnit only warns about a test whose dependency is missing, or skips it, and
-        # ends with 0. Without either, the tests in question were filtered out.
-        if loaded["depends"] and (self.skipped or self.warnings):
-            self.problems.append("a test was not run because it depends on %s, which is not in this shard: "
-                                 "use --shards 1" % ", ".join(loaded["depends"]))
         if loaded["wp_version"] and loaded["library"] != real(self.lib):
             self.problems.append("loaded the test library from %s, not from %s" % (loaded["library"], self.lib))
         if loaded["wp_version"] and loaded["db_name"] != self.database:
             self.problems.append("used the database %s, not %s" % (loaded["db_name"], self.database))
+
+    def judge_dependencies(self):
+        """PHPUnit leaves out a test whose dependency did not run, and ends with 0.
+        run-matrix-extension.php writes down which dependencies are not in this shard."""
+        try:
+            missing = json.loads(read_text(self.missing))
+        except (OSError, ValueError):
+            # A process that was killed has its own problem.
+            if not self.problems:
+                self.problems.append("could not see whether PHPUnit left out a test")
+            return
+        if missing:
+            self.problems.append("a test was not run because it depends on %s, which is not in this shard: "
+                                 "use --shards 1" % ", ".join(missing))
 
     def tail(self):
         lines = read_text(self.log).splitlines()
@@ -913,7 +919,7 @@ def wait_for(shards, versions):
         for shard in list(waiting):
             if shard.process.poll() is not None:
                 waiting.remove(shard)
-                shard.finish(versions)
+                shard.finish(versions, len(shards) == 1)
                 say("shard %d: %s  %s  (%ds)" % (shard.number, "FAILED" if shard.problems else "ok",
                                                  shard.summary or "-", shard.seconds))
         time.sleep(0.05)

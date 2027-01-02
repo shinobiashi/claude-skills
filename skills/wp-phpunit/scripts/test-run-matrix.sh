@@ -216,17 +216,10 @@ woocommerce 11.5.0-beta.1 7.1 7.4
 mkdir -p "$PLUGIN/vendor/bin" "$PLUGIN/tests/Unit/deep" "$PLUGIN/tests/Other"
 cat >"$PLUGIN/vendor/autoload.php" <<'E'
 <?php
-namespace PHPUnit\Framework { class TestCase {} }
-namespace PHPUnit\Util {
-	class Test {
-		static function getDependencies( $class, $method ) {
-			// As PHPUnit does, with the comments of the traits.
-			$comments = ( new \ReflectionMethod( $class, $method ) )->getDocComment();
-			foreach ( ( new \ReflectionClass( $class ) )->getTraits() as $trait ) { $comments .= $trait->getDocComment(); }
-			preg_match_all( '/@depends[ \t]*([^\s*]*)/', $comments, $found );
-			return $found[1];
-		}
-	}
+namespace PHPUnit\Runner {
+	interface BeforeTestHook {}
+	interface AfterSkippedTestHook {}
+	interface AfterTestWarningHook {}
 }
 namespace PHPUnit\Runner { class Version { static function id() { return getenv( 'FAKE_PHPUNIT' ) ?: '9.6.31'; } } }
 namespace SebastianBergmann\FileIterator {
@@ -314,6 +307,13 @@ foreach ( $argv as $i => $word ) {
 	if ( '--filter' === $word ) { $filter = $argv[ $i + 1 ]; }
 	if ( 0 === strpos( $word, '--filter=' ) ) { $filter = substr( $word, 9 ); }
 }
+$extension = null;
+foreach ( $config->xpath( 'extensions/extension[@class="Run_Matrix_Extension"]' ) as $node ) {
+	if ( getenv( 'NO_EXTENSION' ) ) { break; }
+	require_once getcwd() . '/vendor/autoload.php';
+	require_once (string) $node['file'];
+	$extension = new Run_Matrix_Extension( (string) $node->arguments->string[0], (string) $node->arguments->string[1] );
+}
 $tests = 0;
 $skipped = 0;
 $failed = 0;
@@ -321,9 +321,13 @@ $text = '';
 foreach ( $config->testsuites->testsuite->file as $file ) {
 	$text = file_get_contents( (string) $file );
 	if ( '' !== $filter && false === strpos( $text, $filter ) ) { continue; }
-	if ( false !== strpos( $text, 'LOADED' ) ) {
-		require_once getcwd() . '/vendor/autoload.php';
-		require_once (string) $file;
+	if ( false !== strpos( $text, 'LOADED' ) ) { require_once (string) $file; }
+	// What PHPUnit tells its extensions: "RUNS <test>", "SKIP <test>, <message>", "DEPENDS <test>, <message>".
+	preg_match_all( '/^# (RUNS|SKIP|DEPENDS) ([^,\n]+)(?:, (.*))?$/m', $text, $events, PREG_SET_ORDER );
+	foreach ( $extension ? $events : array() as $event ) {
+		$extension->executeBeforeTest( $event[2] );
+		if ( 'SKIP' === $event[1] ) { $extension->executeAfterSkippedTest( $event[2], $event[3], 0.0 ); }
+		if ( 'DEPENDS' === $event[1] ) { $extension->executeAfterTestWarning( $event[2], $event[3], 0.0 ); }
 	}
 	$tests += substr_count( $text, 'function test' );
 	$skipped += substr_count( $text, 'SKIP' );
@@ -560,7 +564,10 @@ for n in (1, 2):
     assert root.get("bootstrap").endswith("/run-matrix-bootstrap.php")
     assert root.get("failOnEmptyTestSuite") is None
     assert root.find("logging") is None and root.find("coverage") is None
-    assert [e.get("file") for e in root.iter("extension")] == [plugin + "/tests/bootstrap.php", "lib/on-include-path.php", None]
+    *own, added = root.iter("extension")
+    assert [e.get("file") for e in own] == [plugin + "/tests/bootstrap.php", "lib/on-include-path.php", None]
+    assert added.get("file").endswith("/run-matrix-extension.php")
+    assert [e.text for e in added.iter("string")] == ["%s/shard-%d.%s" % (kept, n, end) for end in ("xml", "missing.json")]
     assert root.find("php/includePath").text == plugin + "/tests/lib"
     assert root.find("php/env").get("name") == "KEEP_ME"
     assert len(root.findall("testsuites")) == 1
@@ -671,59 +678,63 @@ tests 6 "$PLUGIN/tests/Other/EOtherTest.php"
 run --wp 7.2 --shards 2 --dry-run
 expect "the heaviest file is placed first" out_line "shard 1: 1 files, 6"
 plugin
-# The annotation is in a trait, and nothing loads the other class: PHPUnit warns.
-echo '<?php trait Needs_Base { /** @depends Base_Test::class */ public function test_2() {} }' >"$PLUGIN/tests/Unit/trait.php"
-tests 4 "$PLUGIN/tests/Unit/test-b.php" "LOADED DEPENDS
-require_once __DIR__ . '/trait.php';
-class Cart_Test extends PHPUnit\\Framework\\TestCase { use Needs_Base; }"
+# What PHPUnit says about a test whose dependency did not run is in the text of the test file.
+needs() { tests 4 "$PLUGIN/tests/Unit/test-b.php" "$1"; }
+missing="a test was not run because it depends on Login_Test, which is not in this shard: use --shards 1 ==="
+clean_failed() { run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"; }
+
+needs '
+# DEPENDS Cart_Test::test_2, This test depends on "Login_Test::test_1" which does not exist.'
 run --wp 7.2 --shards 2
-expect "a test that misses its dependency fails the run" out_has "a test was not run because it depends on Base_Test, which is not in this shard: use --shards 1 ==="
+expect "a test that misses its dependency fails the run" out_has "$missing"
 expect "...with exit 1" status 1
-run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
+clean_failed
 expect "--clean removes the log of a failed shard too" no_leftovers
 run --wp 7.2 --shards 1
 expect "...but in one shard it is the plugin's own matter" status 0
 expect "...and the warnings are counted" out_like '^Total: 1 tests, 0 assertions, 0 skipped, 1 warnings in 1 shards, '
-plugin
-# The annotation is in a trait, and the other class can be loaded: PHPUnit only skips the test.
-tests 5 "$PLUGIN/tests/Unit/test-a.php" "
-class Login_Test extends PHPUnit\\Framework\\TestCase {}"
-echo '<?php trait Needs_Login { /** @depends Login_Test::test_1 */ public function test_2() {} }' >"$PLUGIN/tests/Unit/trait.php"
-needs_login() {
-	tests 4 "$PLUGIN/tests/Unit/test-b.php" "LOADED $1
-require_once __DIR__ . '/trait.php';
-require_once __DIR__ . '/test-a.php';
-class Cart_Test extends PHPUnit\\Framework\\TestCase { use Needs_Login; }"
-}
-needs_login SKIP
-run --wp 7.2 --shards 2
-expect "a test that is skipped for its dependency fails the run" out_has "a test was not run because it depends on Login_Test, which is not in this shard: use --shards 1 ==="
-expect "...with exit 1" status 1
-run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
+for target in Login_Test::test_1 Login_Test::class '\Login_Test::test_1'; do
+	needs "
+# SKIP Cart_Test::test_2, This test depends on \"$target\" to pass."
+	run --wp 7.2 --shards 2
+	expect "a test that is skipped for its dependency fails the run: $target" out_has "$missing"
+	expect "...with exit 1" status 1
+	clean_failed
+done
 run --wp 7.2 --shards 1
 expect "...but not in one shard" status 0
-needs_login ""
+needs '
+# SKIP Cart_Test::test_2, This test depends on "" to pass.
+# SKIP Cart_Test::test_3, another reason: Login_Test::test_1'
 run --wp 7.2 --shards 2
-expect "...nor when nothing was skipped" status 0
-# trait COMMENT CODE: the trait of Cart_Test, whose tests report one skipped test
-trait() { echo "<?php $1 trait Needs_Login { $2 }" >"$PLUGIN/tests/Unit/trait.php"; }
-needs_login SKIP
-trait '/** @depends Login_Test::test_1 */' 'public function test_2() {}'
+expect "a test skipped for another reason" status 0
+# The class of the dependency ran here: it was skipped or failed, or is in a file that no test suite lists.
+needs '
+# RUNS Login_Test::test_1 with data set "a"
+# SKIP Cart_Test::test_2, This test depends on "login_test::test_1" to pass.'
 run --wp 7.2 --shards 2
-expect "the annotation of a trait itself" out_has "it depends on Login_Test, which is not in this shard"
-run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
-trait '' '/** @depends */ public function test_2() {} /** @depends Cart_Test::test_2 */ public function test_3() {}'
+expect "a dependency that ran in the same shard" status 0
+# Login_Test is in a file of this shard, and --filter left it out.
+needs 'LOADED
+class Login_Test {}
+# SKIP Cart_Test::test_2, This test depends on "Login_Test::test_1" to pass.'
 run --wp 7.2 --shards 2
-expect "a dependency on nothing or on the class itself, and a test skipped for another reason" status 0
-# The classes of both tests are in files of no test suite.
-trait '' '/** @depends Login_Test::test_1 */ public function test_2() {}'
-echo '<?php class Cart_Test extends PHPUnit\Framework\TestCase { use Needs_Login; }' >"$PLUGIN/tests/Unit/cart.php"
-echo '<?php class Login_Test extends PHPUnit\Framework\TestCase {}' >"$PLUGIN/tests/Unit/login.php"
-tests 4 "$PLUGIN/tests/Unit/test-b.php" "LOADED SKIP
-foreach ( array( 'trait', 'login', 'cart' ) as \$file ) { require_once __DIR__ . \"/\$file.php\"; }"
+expect "a dependency that --filter left out" status 0
+# Its file was only loaded, and is not one of this shard.
+echo '<?php class Login_Test {}' >"$PLUGIN/tests/Unit/login.php"
+needs 'LOADED
+require_once __DIR__ . "/login.php";
+# SKIP Cart_Test::test_2, This test depends on "Login_Test::test_1" to pass.'
 run --wp 7.2 --shards 2
-expect "classes in files that are in no test suite" out_has "it depends on Login_Test, which is not in this shard"
-run --clean "$(basename "$(find "$CACHE/runs" -mindepth 1 -maxdepth 1)")"
+expect "a dependency that was loaded and did not run" out_has "$missing"
+clean_failed
+plugin
+NO_EXTENSION=1 run --wp 7.2 --shards 2
+expect "the extension of the script did not run" out_has "could not see whether PHPUnit left out a test"
+expect "...with exit 1" status 1
+clean_failed
+NO_EXTENSION=1 run --wp 7.2 --shards 1
+expect "...and one shard does not need it" status 0
 plugin
 run --wp 7.2 --testsuite unit,nope
 expect "--testsuite: an unknown name" refused 'could not divide the tests: there is no test suite "nope" (there is: unit, other)'

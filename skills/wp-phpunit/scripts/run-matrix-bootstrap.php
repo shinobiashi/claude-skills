@@ -9,7 +9,6 @@
  *    own, so this holds there too.
  * 2. When the main process ends, writes down what it really loaded, because
  *    every plugin's bootstrap has its own way to find WordPress and WooCommerce.
- *    And the test classes that a test of this shard depends on and that are not in it.
  */
 
 ( static function () {
@@ -38,38 +37,10 @@
 	// Only the main process reports, not the ones that it starts for a test.
 	putenv( 'RUN_MATRIX_REPORT' );
 	unset( $_ENV['RUN_MATRIX_REPORT'], $_SERVER['RUN_MATRIX_REPORT'] );
-	$plan = json_decode( file_get_contents( getenv( 'RUN_MATRIX_PLAN' ) ), true );
-	$pid  = getmypid();
-
-	$depends = static function () use ( $plan ) {
-		$here      = array_flip( $plan['here'] );
-		$elsewhere = array_flip( $plan['elsewhere'] );
-		$missing   = array();
-		foreach ( $elsewhere ? get_declared_classes() : array() as $name ) {
-			$class = new ReflectionClass( $name );
-			// A test file may load a test class from a file that is in no test suite: its tests run here.
-			if ( $class->isAbstract() || isset( $elsewhere[ $class->getFileName() ] ) || ! is_subclass_of( $name, 'PHPUnit\Framework\TestCase' ) ) {
-				continue;
-			}
-			foreach ( $class->getMethods( ReflectionMethod::IS_PUBLIC ) as $method ) {
-				foreach ( PHPUnit\Util\Test::getDependencies( $name, $method->getName() ) as $dependency ) {
-					// "Other_Test::test_a", or "Other_Test::class".
-					$target = ltrim( (string) strstr( (string) $dependency, '::', true ), '\\' );
-					if ( '' === $target || 0 === strcasecmp( $target, $name ) ) {
-						continue;
-					}
-					// PHPUnit does not even load the class for "::class".
-					if ( ! class_exists( $target, false ) || ! isset( $here[ ( new ReflectionClass( $target ) )->getFileName() ] ) ) {
-						$missing[ $target ] = true;
-					}
-				}
-			}
-		}
-		return array_keys( $missing );
-	};
+	$pid = getmypid();
 
 	register_shutdown_function(
-		static function () use ( $report, $pid, $depends ) {
+		static function () use ( $report, $pid ) {
 			if ( getmypid() !== $pid ) {
 				return;
 			}
@@ -80,7 +51,6 @@
 				'db_name'     => defined( 'DB_NAME' ) ? DB_NAME : null,
 				'wc_version'  => null,
 				'woocommerce' => null,
-				'depends'     => $depends(),
 			);
 			if ( defined( 'ABSPATH' ) && in_array( realpath( ABSPATH . 'wp-settings.php' ), get_included_files(), true ) ) {
 				// From the file and not from the global, which a test may have changed.

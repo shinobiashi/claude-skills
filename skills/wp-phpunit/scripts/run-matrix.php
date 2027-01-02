@@ -77,8 +77,8 @@ function find_test_files( $configuration, array $wanted ) {
 /**
  * Files that must stay together: PHPUnit does not run a test that depends on a
  * test in a file that it has not loaded ("@depends Other_Test::test_a"). An
- * annotation in a trait or a parent class is not seen here; run-matrix-bootstrap.php
- * finds it when the tests have ended.
+ * annotation in a trait or a parent class is not seen here; run-matrix-extension.php
+ * finds out which tests did not run for it.
  * Returns the number of its group for each file.
  */
 function group_files( array $texts ) {
@@ -201,6 +201,10 @@ function write_configurations( $source, array $lists, $dir ) {
 	$root->removeAttribute( 'failOnEmptyTestSuite' );
 	$root->removeAttribute( 'defaultTestSuite' );
 
+	$extensions = $xpath->query( '/phpunit/extensions' )->item( 0 );
+	if ( ! $extensions && count( $lists ) > 1 ) {
+		$extensions = $root->appendChild( $document->createElement( 'extensions' ) );
+	}
 	foreach ( $lists as $i => $list ) {
 		$number = $i + 1;
 		$suites = $document->createElement( 'testsuites' );
@@ -211,8 +215,20 @@ function write_configurations( $source, array $lists, $dir ) {
 		}
 		$root->setAttribute( 'cacheResultFile', "$dir/shard-$number.result.cache" );
 		$root->appendChild( $suites );
+		if ( count( $lists ) > 1 ) {
+			$extension = $extensions->appendChild( $document->createElement( 'extension' ) );
+			$extension->setAttribute( 'class', 'Run_Matrix_Extension' );
+			$extension->setAttribute( 'file', __DIR__ . '/run-matrix-extension.php' );
+			$arguments = $extension->appendChild( $document->createElement( 'arguments' ) );
+			foreach ( array( "$dir/shard-$number.xml", "$dir/shard-$number.missing.json" ) as $argument ) {
+				$arguments->appendChild( $document->createElement( 'string' ) )->appendChild( $document->createTextNode( $argument ) );
+			}
+		}
 		$document->save( "$dir/shard-$number.xml" );
 		$root->removeChild( $suites );
+		if ( isset( $extension ) ) {
+			$extensions->removeChild( $extension );
+		}
 	}
 	return $notes;
 }
