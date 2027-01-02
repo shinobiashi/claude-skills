@@ -1,7 +1,7 @@
 ---
 name: wp-phpunit
 version: "1.0.0"
-description: "Use when setting up, writing, or fixing PHPUnit tests for WordPress plugins: phpunit.xml configuration, bootstrap setup, WP_UnitTestCase patterns, tests for WooCommerce extensions (orders, products, payment gateways), factory classes, mock HTTP requests, and test database isolation."
+description: "Use when setting up, writing, or fixing PHPUnit tests for WordPress plugins: phpunit.xml configuration, bootstrap setup, WP_UnitTestCase patterns, tests for WooCommerce extensions (orders, products, payment gateways), factory classes, mock HTTP requests, test database isolation, and running the whole suite on chosen (for example the latest) WordPress and WooCommerce versions, in parallel (scripts/run-matrix.py)."
 compatibility: "Targets PHPUnit 9.x (the version the WordPress core test suite requires) for WP/WooCommerce integration tests; WordPress 6.7+, WooCommerce 9.0+ (current stable: WP 7.1, WC 11.1.0; verified 2026-09-09). PHPUnit 10+ only works for pure unit tests that do not load the WP suite. Requires wp-env or a local WordPress install for integration tests."
 ---
 
@@ -16,6 +16,7 @@ Use this skill when working on PHPUnit in a WordPress plugin codebase, for examp
 - Fixing broken test setup after dependency updates
 - Writing WooCommerce-specific tests (orders, products, customers)
 - Debugging test isolation issues (database rollback, hook cleanup)
+- Checking that all tests pass on other WordPress / WooCommerce versions, such as the latest ones
 
 ## Inputs required
 
@@ -212,6 +213,61 @@ composer test
 # or directly:
 vendor/bin/phpunit
 ```
+
+### 7) Run the whole suite on chosen WordPress and WooCommerce versions
+
+`scripts/run-matrix.py` downloads the versions you name, divides the test files over several processes, and gives each
+process its own copy of WordPress, WooCommerce and the test library, and its own database. Your usual test environment and
+its database are not used. Run it from the plugin's directory:
+
+```bash
+# Which versions "latest" is, and which shard runs which file. Needs no database.
+python3 ~/.claude/skills/wp-phpunit/scripts/run-matrix.py --wc latest --dry-run
+
+# The whole suite on the latest versions
+RUN_MATRIX_DB_PASS='<password>' python3 ~/.claude/skills/wp-phpunit/scripts/run-matrix.py --wc latest --db-host '127.0.0.1:<port>'
+
+# Chosen versions, and only some tests. What follows -- goes to phpunit.
+RUN_MATRIX_DB_PASS='<password>' python3 ~/.claude/skills/wp-phpunit/scripts/run-matrix.py --wp 7.2 --wc 11.4.1 --db-host '127.0.0.1:<port>' -- --filter '<pattern>'
+```
+
+Keep the single quotes when you fill in a value, and write a `'` inside a value as `'\''`.
+
+It needs Python 3.9+, `curl`, `svn`, PHP with mysqli, PHPUnit 9.3 to 9.6 from Composer, and a running MySQL or MariaDB whose user
+may create databases (default: `root` with an empty password on `localhost`). It starts no database server. If there is none:
+
+```bash
+docker run -d --name '<plugin>-phpunit-db' -e MYSQL_ROOT_PASSWORD=root -p '127.0.0.1:<free port>:3306' mysql:8.0
+```
+
+It takes some seconds until the server accepts connections; until then the script stops with `could not connect to MySQL`.
+
+- **Result**: exit 0 only when every shard passed and its process had loaded the versions asked for, from its own copy. Exit 1: a
+  test failed, a process ended without a result, no test ran, a test was not run because it depends on one in another shard, or
+  something else was loaded. Exit 2: nothing was run (a WordPress or
+  PHP older than WooCommerce requires, a version that does not exist, no database), or the run broke off. All options:
+  `run-matrix.py --help`.
+- **"loaded WooCommerce X from …, not Y"**: the plugin's `tests/bootstrap.php` looks somewhere else. The script puts WooCommerce in
+  `wp-content/plugins/woocommerce` of each copy and sets `WP_CORE_DIR`, `WP_TESTS_DIR` and `WC_DIR`. For a bootstrap that reads
+  another variable, add for example `--env WC_PLUGIN_DIR='{wc}/woocommerce.php'`.
+- **A test fails only here**: dividing changes which tests ran before it in the same process (constants, options, static properties
+  that another file left behind). Run again with `--shards 1`: one process, the same versions, the files in PHPUnit's usual order.
+  If it passes there, the test depends on another file; if it fails there too, suspect the version. The reverse also happens: a test
+  that passes divided and fails in one process. CI, which runs the suite in one process, has the last word.
+- **Looking closer**: a failed shard's full log stays under `~/.cache/wp-phpunit-matrix/runs/`. `--keep` also leaves the databases and
+  the copies, and prints how to run one shard again and how to remove everything (`--clean`). After `kill -9`, `--clean` with the
+  name of the directory under `runs/` removes what was left. While tests of that run still go on, it refuses and names the command
+  that lists them; end them first.
+- **Files that stay together**: a file with `@depends Other_Test::test_a` goes into the shard of `Other_Test`. The script does not see
+  such a line in a trait or a parent class beforehand. PHPUnit then leaves the test out and still ends with 0; the script fails the
+  run and asks for `--shards 1`.
+- **The totals differ from a plain run**: a test file that loads another test file with `require` makes PHPUnit run the other one's
+  tests in both shards.
+- **Not isolated**: the plugin's own files. Tests that write into the plugin's directory can disturb each other.
+- `WP_TESTS_CONFIG_FILE_PATH`, `ABSPATH` and `DB_*` in `<const>` elements of the configuration are left out, with a note. A
+  bootstrap that defines `ABSPATH`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` or `DB_HOST` itself is stopped before the library connects. A
+  configuration with its own `printerClass` may end in `no result line`, because the script reads the result that PHPUnit prints.
+- It does not work inside the wp-env containers. Logs and coverage reports of the configuration are not written.
 
 ## Verification
 
