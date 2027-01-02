@@ -711,7 +711,7 @@ expect "a test skipped for another reason" status 0
 # The class of the dependency ran here: it was skipped or failed, or is in a file that no test suite lists.
 needs '
 # RUNS Login_Test::test_1 with data set "a"
-# SKIP Cart_Test::test_2, This test depends on "login_test::test_1" to pass.'
+# SKIP Cart_Test::test_2, This test depends on "LOGIN_Test::test_1" to pass.'
 run --wp 7.2 --shards 2
 expect "a dependency that ran in the same shard" status 0
 # Login_Test is in a file of this shard, and --filter left it out.
