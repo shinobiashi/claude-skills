@@ -284,7 +284,9 @@ Step 2 works because the `wp-config.php` of the Docker image reads the prefix fr
 environment variable, and the copy keeps that line. Run with wp-env 12.4.1; 10.39.0 and 11.16.0 build the file the
 same way, but that was only read in their source. If step 4 shows that step 3 wiped the site, use the hook that the
 wp-env README documents: define `WP_TESTS_CONFIG_FILE_PATH` in `tests/bootstrap.php`, before loading the test
-library, with the path of a config file of your own that sets another `$table_prefix`.
+library, with the path of a config file of your own that sets another `$table_prefix`. Write it as
+`defined( 'WP_TESTS_CONFIG_FILE_PATH' ) || define( … )`: `scripts/run-matrix.py` defines it first, to keep the tests in its own
+databases, and a second `define()` raises a warning that fails the tests that run in a process of their own.
 
 - `<env>` does not override a variable that is already set, so
   `env WORDPRESS_TABLE_PREFIX=other_ vendor/bin/phpunit` still wins.
@@ -311,5 +313,6 @@ for a development site that was wiped from `cli`, run it with `cli` as its argum
 | `WP_TESTS_DIR` | `/tmp/wordpress-tests-lib` | Path to WP test library (functions.php, bootstrap.php) |
 | `WP_CORE_DIR` | `/tmp/wordpress` | Path to WordPress core installation |
 | `WC_DIR` | `woocommerce` next to the plugin | Path to WooCommerce plugin |
+| `RUN_MATRIX_DB_PASS` | empty | `scripts/run-matrix.py` only: the database password. The script sets `WP_TESTS_DIR`, `WP_CORE_DIR` and `WC_DIR` itself |
 | `WP_PHP_BINARY` | `php` | PHP binary to use when running tests |
 | `WORDPRESS_TABLE_PREFIX` | `wp_` | wp-env only: table prefix for the tests. The default is the site's own prefix; set `wptests_` |

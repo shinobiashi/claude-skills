@@ -5,6 +5,13 @@
 ## [Unreleased]
 
 ### Added
+- `wp-phpunit`: `scripts/run-matrix.py` を足した（issue #92）。WordPress と WooCommerce の版を指定した別の環境を作り、プラグインの全テストを分けて並列に流す。版を変えた環境の用意・複製・分割・後片付けを、毎回手で組んでいた。
+  `--wp`・`--wc` に `latest` か版を渡す。WooCommerce の `Requires at least`・`Requires PHP` に合わない組と、無い版は、本体を取得する前に断る（exit 2）。テストライブラリは WordPress と同じ版のタグから取る。版ごとに 1 度だけ `~/.cache/wp-phpunit-matrix/` に取得する。
+  組ごとに、WordPress・WooCommerce・テストライブラリの複製と、データベース（`wpmatrix_…`）を作る。普段の環境とデータベースは使わない。テストのプロセスが実際に読み込んだ WordPress・WooCommerce の版と場所を、そのプロセス自身から取り、指定と違えば exit 1 にする。結果の行が無い組と、1 件も流れなかった回も exit 1。落ちた組は、ログの末尾を出して全文を残す。
+  どのファイルがテストかは、PHPUnit 自身の設定の読み方で決める。組の設定は `phpunit.xml(.dist)` から作り、合計が見つけたファイルと一致することを確かめる。`--` の後ろは phpunit に渡す（`-c`・`--testsuite`・ファイル名など、分け方と食い違うものは断る）。終わったときと、Ctrl-C・TERM・HUP・QUIT で止めたときは、作ったデータベースと複製を消す。`--keep` で残し、`--clean <run>` で消す。
+  SKILL.md に手順 7（使い方、分けたときだけ落ちるテストの見分け方）を、`setup.md` に bootstrap で `WP_TESTS_CONFIG_FILE_PATH` を定義するときの書き方を足した。
+  issue の案から変えた点: シェルでなく Python（と PHP）で書いた。版は、用意したファイルだけでなく、テストのプロセスからも読む。組への割り振りは、行数でなくテストのメソッドの数で決める。
+  できないこと: PHPUnit は 9.3〜9.6 だけ。WordPress の beta・RC は指定できない。データベースのサーバーは起動しない（`--db-host` で渡す）。wp-env のコンテナの中では動かない。プラグイン自身のファイルは全組で共有する。設定にあるログとカバレッジの出力は書かない。`kill -9` で止めると、データベースと複製が残る（`--clean` で消す）。
 - `wp-org-release`: `scripts/deploy-trial.sh` を足した（issue #90）。WordPress.org へ配るワークフローを変えたとき、マージの前にブランチから、公開済みの版で試しに動かす。その前後の確認をする。読むだけで、ワークフローの実行はしない。
   `pre <slug> <版>` は、`tags/<版>/` が SVN にあるかを調べる。無ければ「本当に公開される」と出して exit 1。あれば、trunk の `Stable tag` と、SVN の最後の変更の番号（`REV=`）を出す。slug と版の形は、問い合わせる前に調べる（版が空だと `tags/` そのものを見て、いつも「ある」になる）。
   `check <run-id> --rev <n>` は、run とジョブの結論（skip されたジョブは除く）と event、`already published` の行が 1 つあること、`Committed revision` の行が無いこと、warning・failure の annotation が無いこと、SVN の番号が変わっていないことを見て、ジョブごとの `GITHUB_TOKEN` の権限を出す。`--ref`（ブランチの先端で走ったか）・`--slug`・`--version` と、リポジトリごとの検査（`--secrets-only-in`・`--forbid`・`--expect`・`--same`）を足せる。項目ごとに `OK`・`FAIL`・`UNKNOWN` を出し、exit は 0・1・2。
